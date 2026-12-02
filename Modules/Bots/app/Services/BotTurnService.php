@@ -1,0 +1,3280 @@
+<?php
+
+namespace Modules\Bots\Services;
+
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Modules\GalacticEvents\Models\GalaxyAnomaly;
+use Modules\GalacticEvents\Services\GalaxyAnomalyService;
+use Modules\ProjectOrion\Services\ControlCenterService;
+use Modules\ProjectOrion\Services\LithiumService;
+use Modules\ProjectOrion\Services\OrionAnomalyService;
+use Modules\ProjectOrion\Services\OrionGroupService;
+use OGame\Enums\CharacterClass;
+use OGame\Enums\LifeformType;
+use OGame\Factories\PlanetServiceFactory;
+use OGame\Factories\PlayerServiceFactory;
+use OGame\GameObjects\Models\Units\UnitCollection;
+use OGame\Models\Enums\PlanetType;
+use OGame\Models\FleetMission;
+use OGame\Models\Planet\Coordinate;
+use OGame\Models\PlanetActiveItem;
+use OGame\Models\Resources;
+use OGame\Models\User;
+use OGame\Models\UserItem;
+use OGame\Services\AllianceJumpBeaconService;
+use OGame\Services\AuctioneerService;
+use OGame\Services\BuildingQueueService;
+use OGame\Services\ExpeditionDepletionService;
+use OGame\Services\FleetMissionService;
+use OGame\Services\ImportExportService;
+use OGame\Services\ItemService;
+use OGame\Services\LifeformService;
+use OGame\Services\ObjectService;
+use OGame\Services\PlanetService;
+use OGame\Services\PlayerService;
+use OGame\Services\ResearchQueueService;
+use OGame\Services\SettingsService;
+use OGame\Services\UnitQueueService;
+use Throwable;
+
+/**
+ * Interface pour les évaluateurs de score d'action.
+ */
+interface ActionEvaluatorInterface
+{
+    /**
+     * @return BotAction[]
+     */
+    public function evaluate(BotContext $context): array;
+}
+
+/**
+ * Évaluateur des cas critiques et urgences (Énergie négative, Hangars saturés, Cases pleines).
+ */
+class CriticalStateEvaluator implements ActionEvaluatorInterface
+{
+    public function evaluate(BotContext $context): array
+    {
+        if ($context->planetService->isMoon()) {
+            return [];
+        }
+
+        $actions = [];
+
+        $solarLevel = $context->getBuildingLevel('solar_plant');
+        $fusionLevel = $context->getBuildingLevel('fusion_plant');
+        $totalMines = $context->getBuildingLevel('metal_mine')
+            + $context->getBuildingLevel('crystal_mine')
+            + $context->getBuildingLevel('deuterium_synthesizer');
+        $availableEnergy = $context->getEnergy();
+
+        // 1. Énergie critique (Urgence absolue : score 2500+)
+        if ($availableEnergy < 0 || ($totalMines >= 1 && $solarLevel === 0 && $fusionLevel === 0)) {
+            $energyTechLevel = $context->getResearchLevel('energy_technology');
+            $deutSynthLevel = $context->getBuildingLevel('deuterium_synthesizer');
+            $shipyardLevel = $context->getBuildingLevel('shipyard');
+            $severity = max(10.0, abs($availableEnergy));
+            $score = 2500.0 + $severity;
+
+            if ($availableEnergy < 0 && $shipyardLevel >= 1) {
+                $satEnergy = max(1, (int) floor(($context->planetService->getPlanetTempMax() + 140) / 6));
+                if ($satEnergy >= 15 && ($solarLevel >= 18 || abs($availableEnergy) >= 500)) {
+                    $satsNeeded = min(2500, (int) ceil((abs($availableEnergy) * 1.15) / $satEnergy));
+                    $actions[] = new BotAction('build_unit', 'solar_satellite', $satsNeeded, $score + 100.0, [
+                        'reason' => 'ENERGY_DEFICIT_SOLAR_SATELLITES',
+                    ]);
+                }
+            }
+
+            if (
+                ($solarLevel >= 18 || $context->planetService->getPlanetTempMax() <= 0 || abs($availableEnergy) >= 5000)
+                && $energyTechLevel >= 3
+                && $deutSynthLevel >= 5
+                && $context->getDeuterium() >= 10000
+            ) {
+                $fusionNextLevel = $fusionLevel + 1;
+                $actions[] = new BotAction('build_building', 'fusion_plant', $fusionNextLevel, $score + 50.0, [
+                    'reason' => 'ENERGY_DEFICIT_SMART_FUSION',
+                ]);
+            } else {
+                $actions[] = new BotAction('build_building', 'solar_plant', $solarLevel + 1, $score, [
+                    'reason' => 'ENERGY_DEFICIT_REROUTE',
+                ]);
+            }
+        } elseif ($availableEnergy < 15) {
+            // Buffer préventif stratégique d'énergie (au-dessus du ROI max des mines 260, sans verrouiller < 1000)
+            $actions[] = new BotAction('build_building', 'solar_plant', $solarLevel + 1, 280.0 + (15 - $availableEnergy) * 2.0, [
+                'reason' => 'ENERGY_BUFFER_PREVENTIVE',
+            ]);
+        }
+
+        // 2. Gestion intelligente des Hangars & Réservoirs : urgence réelle >= 90% seulement, tampon modéré >= 70%
+        $metal = $context->getMetal();
+        $crystal = $context->getCrystal();
+        $deut = $context->getDeuterium();
+
+        $metalMax = max(10000.0, $context->getMetalStorage());
+        $crystalMax = max(10000.0, $context->getCrystalStorage());
+        $deutMax = max(10000.0, $context->getDeuteriumStorage());
+
+        $metalStoreLevel = $context->getBuildingLevel('metal_store');
+        $crystalStoreLevel = $context->getBuildingLevel('crystal_store');
+        $deutStoreLevel = $context->getBuildingLevel('deuterium_store');
+
+        $metalMineLevel = $context->getBuildingLevel('metal_mine');
+        $crystalMineLevel = $context->getBuildingLevel('crystal_mine');
+        $deutSynthLevel = $context->getBuildingLevel('deuterium_synthesizer');
+
+        $metalRatio = $metal / $metalMax;
+        $crystalRatio = $crystal / $crystalMax;
+        $deutRatio = $deut / $deutMax;
+
+        if ($metalRatio >= 0.90 || ($metalStoreLevel === 0 && $metalMineLevel >= 6)) {
+            $actions[] = new BotAction('build_building', 'metal_store', $metalStoreLevel + 1, 1400.0 + ($metalRatio * 100.0), [
+                'reason' => 'CRITICAL_STORAGE_METAL_SATURATION',
+            ]);
+        } elseif ($metalRatio >= 0.70) {
+            $actions[] = new BotAction('build_building', 'metal_store', $metalStoreLevel + 1, 135.0 + ($metalRatio * 100.0), [
+                'reason' => 'STRATEGIC_STORAGE_BUFFER',
+            ]);
+        }
+
+        if ($crystalRatio >= 0.90 || ($crystalStoreLevel === 0 && $crystalMineLevel >= 6)) {
+            $actions[] = new BotAction('build_building', 'crystal_store', $crystalStoreLevel + 1, 1450.0 + ($crystalRatio * 100.0), [
+                'reason' => 'CRITICAL_STORAGE_CRYSTAL_SATURATION',
+            ]);
+        } elseif ($crystalRatio >= 0.70) {
+            $actions[] = new BotAction('build_building', 'crystal_store', $crystalStoreLevel + 1, 138.0 + ($crystalRatio * 100.0), [
+                'reason' => 'STRATEGIC_STORAGE_BUFFER',
+            ]);
+        }
+
+        if ($deutRatio >= 0.90 || ($deutStoreLevel === 0 && $deutSynthLevel >= 5)) {
+            $actions[] = new BotAction('build_building', 'deuterium_store', $deutStoreLevel + 1, 1420.0 + ($deutRatio * 100.0), [
+                'reason' => 'CRITICAL_STORAGE_DEUTERIUM_SATURATION',
+            ]);
+        } elseif ($deutRatio >= 0.70) {
+            $actions[] = new BotAction('build_building', 'deuterium_store', $deutStoreLevel + 1, 132.0 + ($deutRatio * 100.0), [
+                'reason' => 'STRATEGIC_STORAGE_BUFFER',
+            ]);
+        }
+
+        // 3. Espace planétaire / Terraformer
+        $freeFields = $context->getMaxFields() - $context->getUsedFields();
+        if ($freeFields <= 4 && $freeFields > 0) {
+            $terraformerLevel = $context->getBuildingLevel('terraformer') + 1;
+            $energyTechLevel = $context->getResearchLevel('energy_technology');
+            $nanoLevel = $context->getBuildingLevel('nano_factory');
+
+            if ($nanoLevel < 1) {
+                $actions[] = new BotAction('build_building', 'nano_factory', 1, 980.0, [
+                    'reason' => 'TERRAFORMER_PREREQ_NANO',
+                ]);
+            }
+            if ($energyTechLevel < 12 && !$context->isResearchInProgress()) {
+                $actions[] = new BotAction('launch_research', 'energy_technology', 12, 990.0, [
+                    'reason' => 'TERRAFORMER_PREREQ_ENERGY_TECH',
+                ]);
+            }
+
+            $score = 900.0 + ((5 - $freeFields) * 50);
+            $actions[] = new BotAction('build_building', 'terraformer', $terraformerLevel, $score, [
+                'reason' => 'CRITICAL_SPACE_TERRAFORMER_LOCK',
+            ]);
+        }
+
+        return $actions;
+    }
+}
+
+/**
+ * Évaluateur stratégique calculant les scores en fonction du profil d'IA.
+ */
+class ProfileStrategyEvaluator implements ActionEvaluatorInterface
+{
+    public function evaluate(BotContext $context): array
+    {
+        $actions = [];
+
+        $metalLevel = $context->getBuildingLevel('metal_mine');
+        $crystalLevel = $context->getBuildingLevel('crystal_mine');
+        $deutLevel = $context->getBuildingLevel('deuterium_synthesizer');
+        $solarLevel = $context->getBuildingLevel('solar_plant');
+        $fusionLevel = $context->getBuildingLevel('fusion_plant');
+        $labLevel = $context->getBuildingLevel('research_lab');
+        $robotLevel = $context->getBuildingLevel('robot_factory');
+        $shipyardLevel = $context->getBuildingLevel('shipyard');
+
+        $availableEnergy = $context->getEnergy();
+        $hasEnergyEmergency = $availableEnergy < 0 || (($metalLevel + $crystalLevel + $deutLevel) >= 1 && $solarLevel === 0 && $fusionLevel === 0);
+
+        $metalWeight = match ($context->profile) {
+            'MINEUR' => 1.08,
+            'SCIENTIFIQUE' => 0.85,
+            default => 1.02,
+        };
+        $crystalWeight = match ($context->profile) {
+            'MINEUR' => 1.04,
+            'SCIENTIFIQUE' => 1.12,
+            default => 0.95,
+        };
+        $deutWeight = match ($context->profile) {
+            'MINEUR' => 0.98,
+            'SCIENTIFIQUE' => 1.14,
+            default => 1.12,
+        };
+
+        if (!$hasEnergyEmergency) {
+            $needsProspectiveSolar = false;
+            $metalRoi = $this->calculateMineRoiScore($context, 'metal_mine', $metalWeight);
+            $crystalRoi = $this->calculateMineRoiScore($context, 'crystal_mine', $crystalWeight);
+            $deutRoi = $this->calculateMineRoiScore($context, 'deuterium_synthesizer', $deutWeight);
+
+            if ($metalLevel <= $crystalLevel + 4) {
+                if ($availableEnergy >= $this->calculateMineEnergyDelta('metal_mine', $metalLevel)) {
+                    $actions[] = new BotAction('build_building', 'metal_mine', $metalLevel + 1, $metalRoi['score'], ['roi' => $metalRoi['roi']]);
+                } else {
+                    $needsProspectiveSolar = true;
+                }
+            }
+            if ($crystalLevel <= $deutLevel + 3) {
+                if ($availableEnergy >= $this->calculateMineEnergyDelta('crystal_mine', $crystalLevel)) {
+                    $actions[] = new BotAction('build_building', 'crystal_mine', $crystalLevel + 1, $crystalRoi['score'], ['roi' => $crystalRoi['roi']]);
+                } else {
+                    $needsProspectiveSolar = true;
+                }
+            }
+            if ($deutLevel < $metalLevel - 1 || $context->profile !== 'MINEUR') {
+                if ($availableEnergy >= $this->calculateMineEnergyDelta('deuterium_synthesizer', $deutLevel)) {
+                    $actions[] = new BotAction('build_building', 'deuterium_synthesizer', $deutLevel + 1, $deutRoi['score'], ['roi' => $deutRoi['roi']]);
+                } else {
+                    $needsProspectiveSolar = true;
+                }
+            }
+
+            if ($needsProspectiveSolar) {
+                $actions[] = new BotAction('build_building', 'solar_plant', $solarLevel + 1, 275.0, [
+                    'reason' => 'PROSPECTIVE_ENERGY_REQUIRED',
+                ]);
+            }
+        }
+
+        switch ($context->profile) {
+            case 'MINEUR':
+                if ($robotLevel < 10) {
+                    $actions[] = new BotAction('build_building', 'robot_factory', $robotLevel + 1, 85.0);
+                }
+                if ($shipyardLevel < 8) {
+                    $actions[] = new BotAction('build_building', 'shipyard', $shipyardLevel + 1, 80.0);
+                }
+                if ($labLevel < 5) {
+                    $actions[] = new BotAction('build_building', 'research_lab', $labLevel + 1, 75.0);
+                }
+                break;
+
+            case 'SCIENTIFIQUE':
+                if ($labLevel < 14) {
+                    $actions[] = new BotAction('build_building', 'research_lab', $labLevel + 1, 125.0);
+                }
+                if ($shipyardLevel < 9) {
+                    $actions[] = new BotAction('build_building', 'shipyard', $shipyardLevel + 1, 85.0);
+                }
+                if ($robotLevel < 10) {
+                    $actions[] = new BotAction('build_building', 'robot_factory', $robotLevel + 1, 80.0);
+                }
+                break;
+
+            case 'RAIDEUR':
+                if ($shipyardLevel < 12) {
+                    $actions[] = new BotAction('build_building', 'shipyard', $shipyardLevel + 1, 120.0);
+                }
+                if ($shipyardLevel >= 4) {
+                    $actions[] = new BotAction('build_unit', 'light_fighter', 5, 85.0);
+                }
+                if ($labLevel < 6) {
+                    $actions[] = new BotAction('build_building', 'research_lab', $labLevel + 1, 75.0);
+                }
+                if ($robotLevel < 10) {
+                    $actions[] = new BotAction('build_building', 'robot_factory', $robotLevel + 1, 80.0);
+                }
+                break;
+        }
+
+        // Dynamic Astrophysics ROI (slot unlock check) & Plasma Technology ROI (mine multiplier)
+        if (!$context->isResearchInProgress() && $labLevel >= 3) {
+            $astroLevel = $context->getResearchLevel('astrophysics');
+            $planetCount = count($context->playerService->planets->all());
+            $maxColonies = 1 + (int) floor(($astroLevel + 1) / 2);
+            $astroBase = $context->profile === 'SCIENTIFIQUE' ? 145.0 : 110.0;
+            if ($planetCount >= $maxColonies) {
+                $astroBase += 45.0;
+            }
+            $actions[] = new BotAction('launch_research', 'astrophysics', $astroLevel + 1, $astroBase, [
+                'reason' => $planetCount >= $maxColonies ? 'ASTRO_COLONY_SLOT_UNLOCK' : 'ASTRO_EXPANSION_ROI',
+            ]);
+
+            if (
+                $labLevel >= 4
+                && ($metalLevel + $crystalLevel + $deutLevel) >= 12
+                && $context->getResearchLevel('energy_technology') >= 8
+                && $context->getResearchLevel('laser_technology') >= 10
+                && $context->getResearchLevel('ion_technology') >= 5
+            ) {
+                $plasmaLevel = $context->getResearchLevel('plasma_technology') + 1;
+                $plasmaScore = 80.0 + min(140.0, (($metalLevel * 1.0) + ($crystalLevel * 0.66)) * 2.5);
+                $actions[] = new BotAction('launch_research', 'plasma_technology', $plasmaLevel, $plasmaScore, [
+                    'reason' => 'PLASMA_PRODUCTION_MULTIPLIER_ROI',
+                ]);
+            }
+        }
+
+        // Subtype Modulators
+        if ($context->subType === 'DEFENSIF') {
+            if ($shipyardLevel >= 1) {
+                $actions[] = new BotAction('build_unit', 'rocket_launcher', 10, 105.0, ['reason' => 'DEFENSIVE_SUBTYPE_BUNKER']);
+                if ($shipyardLevel >= 2) {
+                    $actions[] = new BotAction('build_unit', 'light_laser', 5, 100.0, ['reason' => 'DEFENSIVE_SUBTYPE_LASER']);
+                }
+                if ($shipyardLevel >= 6) {
+                    $actions[] = new BotAction('build_unit', 'gauss_cannon', 2, 95.0, ['reason' => 'DEFENSIVE_SUBTYPE_GAUSS']);
+                }
+            }
+        } elseif ($context->subType === 'OFFENSIF') {
+            if ($shipyardLevel >= 4) {
+                $actions[] = new BotAction('build_unit', 'cruiser', 3, 110.0, ['reason' => 'OFFENSIVE_SUBTYPE_CRUISER']);
+                $actions[] = new BotAction('build_unit', 'light_fighter', 15, 105.0, ['reason' => 'OFFENSIVE_SUBTYPE_FODDER']);
+            }
+            if ($shipyardLevel >= 7) {
+                $actions[] = new BotAction('build_unit', 'battle_ship', 2, 115.0, ['reason' => 'OFFENSIVE_SUBTYPE_BATTLESHIP']);
+            }
+        }
+
+        $depotLevel = $context->getBuildingLevel('alliance_depot');
+        $userAllianceId = $context->playerService->getUser()->alliance_id;
+        if ($userAllianceId !== null && $shipyardLevel >= 2 && $depotLevel < 3) {
+            $actions[] = new BotAction('build_building', 'alliance_depot', $depotLevel + 1, 65.0);
+        }
+
+        if (!$context->hasCargoShips() && !$hasEnergyEmergency && $metalLevel >= 4 && $crystalLevel >= 2 && $deutLevel >= 1 && $solarLevel >= 4) {
+            if ($robotLevel < 2) {
+                $actions[] = new BotAction('build_building', 'robot_factory', 2, 380.0, [
+                    'reason' => 'ROBOT_REQUIRED_FOR_SHIPYARD',
+                ]);
+            }
+            if ($shipyardLevel < 2) {
+                $actions[] = new BotAction('build_building', 'shipyard', 2, 370.0, [
+                    'reason' => 'SHIPYARD_REQUIRED_FOR_CARGO',
+                ]);
+            }
+            if ($labLevel < 1) {
+                $actions[] = new BotAction('build_building', 'research_lab', 1, 360.0, [
+                    'reason' => 'LAB_REQUIRED_FOR_COMBUSTION',
+                ]);
+            }
+            $combustionLevel = $context->getResearchLevel('combustion_drive');
+            if ($combustionLevel < 1 && !$context->isResearchInProgress() && $labLevel >= 1) {
+                $actions[] = new BotAction('launch_research', 'combustion_drive', 1, 350.0, [
+                    'reason' => 'COMBUSTION_REQUIRED_FOR_CARGO',
+                ]);
+            }
+            if ($shipyardLevel >= 2 && $combustionLevel >= 1) {
+                $actions[] = new BotAction('build_unit', 'small_cargo', 2, 340.0, [
+                    'reason' => 'LOGISTICS_NO_CARGO_URGENT',
+                ]);
+            }
+        }
+
+        return $actions;
+    }
+
+    private function calculateMineEnergyDelta(string $machineName, int $currentLevel): int
+    {
+        $nextLevel = $currentLevel + 1;
+        $baseFactor = $machineName === 'deuterium_synthesizer' ? 20.0 : 10.0;
+        $nextConsumption = (int) ceil($baseFactor * $nextLevel * pow(1.1, $nextLevel));
+        $currentConsumption = $currentLevel > 0 ? (int) ceil($baseFactor * $currentLevel * pow(1.1, $currentLevel)) : 0;
+
+        return max(1, $nextConsumption - $currentConsumption);
+    }
+
+    /**
+     * Compute real OGame MSU-weighted hourly delta / cost ROI score for a resource mine.
+     *
+     * @return array{score: float, roi: float}
+     */
+    private function calculateMineRoiScore(BotContext $context, string $machineName, float $profileWeight): array
+    {
+        $level = $context->getBuildingLevel($machineName);
+        $nextLevel = $level + 1;
+
+        $price = ObjectService::getObjectPrice($machineName, $context->planetService);
+        $weightedCost = max(
+            1.0,
+            ($price->metal->get() * 1.0)
+            + ($price->crystal->get() * 1.5)
+            + ($price->deuterium->get() * 2.5)
+        );
+
+        $weightedDelta = match ($machineName) {
+            'metal_mine' => (
+                (30.0 * $nextLevel * pow(1.1, $nextLevel))
+                - ($level > 0 ? 30.0 * $level * pow(1.1, $level) : 0.0)
+            ) * 1.0,
+            'crystal_mine' => (
+                (20.0 * $nextLevel * pow(1.1, $nextLevel))
+                - ($level > 0 ? 20.0 * $level * pow(1.1, $level) : 0.0)
+            ) * 1.5,
+            default => (
+                (10.0 * $nextLevel * pow(1.1, $nextLevel) * max(0.2, 1.36 - 0.004 * $context->planetService->getPlanetTempAvg()))
+                - ($level > 0 ? 10.0 * $level * pow(1.1, $level) * max(0.2, 1.36 - 0.004 * $context->planetService->getPlanetTempAvg()) : 0.0)
+            ) * 2.5,
+        };
+
+        $roi = ($weightedDelta * 10000.0) / $weightedCost;
+        $baseScore = (80.0 + (log10(max(1.0, $roi * 100.0)) * 35.0)) * $profileWeight;
+
+        return [
+            'score' => round(max(75.0, min(260.0, $baseScore)), 2),
+            'roi' => round($roi, 4),
+        ];
+    }
+}
+
+/**
+ * Évaluateur pour l'arbre technologique réactif et les jalons stratégiques v2.
+ */
+class GoalOrientedTechTreeEvaluator implements ActionEvaluatorInterface
+{
+    public function __construct(private BotTechTreePlanner $planner)
+    {
+    }
+
+    public function evaluate(BotContext $context): array
+    {
+        return $this->planner->evaluateTechTreeGoals($context);
+    }
+}
+
+/**
+ * Évaluateur d'adaptation aux menaces et riposte défensive v2.
+ */
+class ThreatAdaptationEvaluator implements ActionEvaluatorInterface
+{
+    public function __construct(private BotThreatAdaptationService $threatService)
+    {
+    }
+
+    public function evaluate(BotContext $context): array
+    {
+        $actions = [];
+
+        $defRecs = $this->threatService->getThreatDefenseRecommendations($context);
+        foreach ($defRecs as $rec) {
+            $actions[] = new BotAction(
+                type: 'build_unit',
+                target: $rec['target'],
+                targetLevel: $rec['amount'],
+                score: $rec['score'],
+                payload: ['reason' => $rec['reason']]
+            );
+        }
+
+        $fleetRecs = $this->threatService->getThreatFleetRecommendations($context);
+        foreach ($fleetRecs as $rec) {
+            $actions[] = new BotAction(
+                type: 'build_unit',
+                target: $rec['target'],
+                targetLevel: $rec['amount'],
+                score: $rec['score'],
+                payload: ['reason' => $rec['reason']]
+            );
+        }
+
+        return $actions;
+    }
+}
+
+/**
+ * Moteur de décision dynamique : Agrège les actions et retient la meilleure action calculée.
+ */
+class DynamicDecisionEngine
+{
+    /** @var ActionEvaluatorInterface[] */
+    private array $evaluators;
+
+    private BotAiFfiService $aiFfiService;
+
+    public function __construct(
+        BotTechTreePlanner|null $planner = null,
+        BotThreatAdaptationService|null $threatService = null,
+        BotAiFfiService|null $aiFfiService = null
+    ) {
+        $this->evaluators = [
+            new CriticalStateEvaluator(),
+            new ThreatAdaptationEvaluator($threatService ?? resolve(BotThreatAdaptationService::class)),
+            new GoalOrientedTechTreeEvaluator($planner ?? resolve(BotTechTreePlanner::class)),
+            new ProfileStrategyEvaluator(),
+        ];
+        $this->aiFfiService = $aiFfiService ?? resolve(BotAiFfiService::class);
+    }
+
+    /**
+     * @return BotAction[]
+     */
+    public function evaluateRankedActions(BotContext $context): array
+    {
+        $mode = $this->aiFfiService->getMode();
+        if ($mode === 'autonomous') {
+            $prediction = $this->aiFfiService->predict($context);
+            if ($prediction !== null) {
+                $autonomousActions = $this->aiFfiService->buildAutonomousActions($context, $prediction);
+                if ($autonomousActions !== []) {
+                    $this->aiFfiService->logAutonomousDecision($context, $autonomousActions[0], $prediction, count($autonomousActions));
+                }
+
+                return $autonomousActions;
+            }
+        }
+
+        $allActions = [];
+
+        foreach ($this->evaluators as $evaluator) {
+            $actions = $evaluator->evaluate($context);
+            foreach ($actions as $action) {
+                $allActions[] = $action;
+            }
+        }
+
+        if (empty($allActions)) {
+            return [];
+        }
+
+        usort($allActions, function (BotAction $a, BotAction $b) {
+            return $b->score <=> $a->score;
+        });
+
+        $mode = $this->aiFfiService->getMode();
+        if ($mode !== 'off') {
+            $prediction = $this->aiFfiService->predict($context);
+            if ($prediction !== null) {
+                $phpBest = $allActions[0];
+                if ($mode === 'shadow') {
+                    $this->aiFfiService->logShadowDecision($context, $phpBest, $prediction);
+                } elseif ($mode === 'active') {
+                    foreach ($allActions as $action) {
+                        $boost = $this->aiFfiService->scoreActionBoost($action, $prediction);
+                        if ($boost !== 0.0) {
+                            $action->score += $boost;
+                            $action->payload['ai_boost'] = $boost;
+                        }
+                    }
+
+                    usort($allActions, function (BotAction $a, BotAction $b) {
+                        return $b->score <=> $a->score;
+                    });
+                    if (($allActions[0]->type . ':' . $allActions[0]->target) !== ($phpBest->type . ':' . $phpBest->target)) {
+                        $allActions[0]->payload['ai_overrode'] = true;
+                    }
+                    $this->aiFfiService->logShadowDecision($context, $phpBest, $prediction, $allActions[0]);
+                }
+            }
+        }
+
+        return $allActions;
+    }
+
+    public function evaluateBestAction(BotContext $context): BotAction|null
+    {
+        $ranked = $this->evaluateRankedActions($context);
+        if (empty($ranked)) {
+            return null;
+        }
+
+        $bestAction = $ranked[0];
+        $json = json_encode([
+            'timestamp' => now()->format('Y-m-d H:i:s'),
+            'event' => 'DECISION_MADE',
+            'bot_id' => $context->botId,
+            'bot' => $context->botName,
+            'planet' => $context->planetName,
+            'profile' => $context->profile,
+            'sub_type' => $context->subType,
+            'selected_action' => $bestAction->type,
+            'target' => $bestAction->target,
+            'target_level' => $bestAction->targetLevel,
+            'score' => $bestAction->score,
+            'payload' => $bestAction->payload
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        if ($json !== false) {
+            Log::channel('bots')->info($json);
+        }
+
+        return $bestAction;
+    }
+}
+
+class BotTurnService
+{
+    public const PROFILE_MINER = 'MINEUR';
+    public const PROFILE_RAIDER = 'RAIDEUR';
+    public const PROFILE_SCIENTIST = 'SCIENTIFIQUE';
+
+    public const SUBTYPE_DEFENSIVE = 'DEFENSIF';
+    public const SUBTYPE_BALANCED = 'EQUILIBRE';
+    public const SUBTYPE_OFFENSIVE = 'OFFENSIF';
+
+    /**
+     * Maximum units a bot can order in a single queue entry.
+     * Prevents BIGINT overflow and excessive queue flooding at x1000 speed.
+     */
+    public const MAX_UNITS_PER_ORDER = 500_000;
+
+    private DynamicDecisionEngine $decisionEngine;
+
+    /** @var array<int, Collection<int, UserItem>> */
+    private array $botInventoryCache = [];
+
+    private BotAiFfiService $botAiFfiService;
+
+    private BotAiTrajectoryLogger $trajectoryLogger;
+
+    private BotFleetDispatchGuard $fleetDispatchGuard;
+
+    public function __construct(
+        private ObjectService $objectService,
+        private BuildingQueueService $buildingQueueService,
+        private ResearchQueueService $researchQueueService,
+        private UnitQueueService $unitQueueService,
+        private FleetMissionService $fleetMissionService,
+        private BotCombatService $botCombatService,
+        private BotAcsService $botAcsService,
+        private BotColonizationService $botColonizationService,
+        private BotAllianceService $botAllianceService,
+        private BotAcsDefendService $botAcsDefendService,
+        private BotCommunicationService $botCommunicationService,
+        private BotMoonService $botMoonService,
+        private BotFleetsaveService $botFleetsaveService,
+        private BotTechTreePlanner $botTechTreePlanner,
+        private BotThreatAdaptationService $botThreatAdaptationService,
+        DynamicDecisionEngine|null $decisionEngine = null,
+        BotAiFfiService|null $botAiFfiService = null,
+        BotAiTrajectoryLogger|null $trajectoryLogger = null,
+        BotFleetDispatchGuard|null $fleetDispatchGuard = null
+    ) {
+        $this->botAiFfiService = $botAiFfiService ?? resolve(BotAiFfiService::class);
+        $this->trajectoryLogger = $trajectoryLogger ?? resolve(BotAiTrajectoryLogger::class);
+        $this->fleetDispatchGuard = $fleetDispatchGuard ?? resolve(BotFleetDispatchGuard::class);
+        $this->decisionEngine = $decisionEngine ?? new DynamicDecisionEngine(
+            $this->botTechTreePlanner,
+            $this->botThreatAdaptationService,
+            $this->botAiFfiService
+        );
+    }
+
+    /**
+     * Traite le tour d'un bot individuel avec verrouillage atomique anti-concurrence.
+     */
+    public function processBotTurn(int $botId, callable|null $logger = null, bool $force = false): void
+    {
+        $lock = Cache::lock("bot_turn_{$botId}", 120);
+
+        if (!$force && !$lock->get()) {
+            $this->logJson('BOT_TURN_LOCKED', [
+                'bot_id' => $botId,
+                'reason' => 'Another worker is processing this bot'
+            ]);
+            return;
+        }
+
+        try {
+            date_default_timezone_set('Europe/Paris');
+
+            $bot = User::where('id', $botId)->where('is_bot', true)->first();
+            if (!$bot) {
+                return;
+            }
+
+            $now = now();
+            $nowTime = time();
+
+            DB::table('users')->where('id', $bot->id)->update([
+                'updated_at' => $now,
+                'time' => (string)$nowTime
+            ]);
+
+            $profile = $bot->bot_profile ?? $this->determineProfile($bot->id);
+            $subType = $bot->bot_sub_type ?? $this->determineSubType($bot->id);
+
+            if ($logger) {
+                $logger("🤖 BOT : {$bot->username} (ID: {$bot->id}) - Profil : [{$profile}] - Posture : [{$subType}]");
+            }
+
+            $this->logJson('BOT_CYCLE_START', [
+                'bot' => $bot->username,
+                'bot_id' => $bot->id,
+                'profile' => $profile,
+                'sub_type' => $subType,
+            ]);
+
+            /** @var PlayerServiceFactory $playerServiceFactory */
+            $playerServiceFactory = app(PlayerServiceFactory::class);
+            $playerService = $playerServiceFactory->make($bot->id, true);
+            app()->instance(PlayerService::class, $playerService);
+
+            try {
+                if (method_exists($playerService, 'updateFleetMissions')) {
+                    $playerService->updateFleetMissions();
+                }
+            } catch (Throwable $e) {
+                $this->logJson('USER_FLEET_UPDATE_ERROR', ['bot' => $bot->username, 'bot_id' => $bot->id], $e);
+            }
+
+            try {
+                $playerService->updateResearchQueue();
+            } catch (Throwable $e) {
+                $this->logJson('USER_RESEARCH_UPDATE_ERROR', ['bot' => $bot->username, 'bot_id' => $bot->id], $e);
+            }
+
+            $playerService->load($bot->id);
+            $this->processBotCharacterClass($playerService, $profile, $logger);
+
+            // Pre-fetch player researches once per bot cycle
+            $researchesList = [
+                'energy_technology', 'laser_technology', 'ion_technology', 'hyperspace_technology',
+                'plasma_technology', 'combustion_drive', 'impulse_drive', 'hyperspace_drive',
+                'espionage_technology', 'computer_technology', 'astrophysics',
+                'intergalactic_research_network', 'graviton_technology', 'weapon_technology',
+                'shielding_technology', 'armor_technology'
+            ];
+            $researchesLevels = $this->collectResearchesLevels($playerService);
+
+            $maxActionsPerTurn = max(1, (int) config('bots.max_actions_per_turn', 15));
+            $maxTurnSeconds = max(2.0, (float) config('bots.max_turn_seconds', 8.0));
+            $turnDeadline = microtime(true) + $maxTurnSeconds;
+            $turnActions = 0;
+
+            $isAutonomousAi = $this->botAiFfiService->getMode() === 'autonomous' && $this->botAiFfiService->isAvailable();
+            if (!$isAutonomousAi) {
+                try {
+                    $this->processBotResearch($playerService, $profile, $subType, $researchesLevels, $logger, $turnActions, $maxActionsPerTurn, $turnDeadline);
+                } catch (Throwable $e) {
+                    $this->logJson('RESEARCH_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile, 'sub_type' => $subType], $e);
+                }
+            }
+
+            // Exécution pour chaque planète
+            $allBodyServices = $playerService->planets->all();
+            $allBodyIds = array_map(static fn (PlanetService $body): int => $body->getPlanetId(), $allBodyServices);
+            if ($allBodyIds !== []) {
+                app(LifeformService::class)->preloadForPlanets($allBodyServices);
+                BuildingQueueService::preloadForPlanets($allBodyIds);
+                UnitQueueService::preloadForPlanets($allBodyIds);
+                PlanetService::preloadActiveItemsForPlanets($allBodyServices);
+                $this->botFleetsaveService->preloadIncomingThreatsForPlanets($allBodyIds);
+            }
+
+            $planets = $playerService->planets->allPlanets();
+            $empireSavingResources = false;
+            foreach ($planets as $planetService) {
+                $planetName = $planetService->getPlanetName();
+                $planetId = $planetService->getPlanetId();
+
+                try {
+                    $planetService->update();
+                } catch (Throwable $e) {
+                    $this->logJson('PLANET_REFRESH_ERROR', ['bot' => $bot->username, 'planet' => $planetName], $e);
+                }
+
+                try {
+                    $this->manageBotCrawlerEnergy($planetService, $logger);
+                } catch (Throwable $e) {
+                    $this->logJson('CRAWLER_ENERGY_ERROR', ['bot' => $bot->username, 'planet' => $planetName], $e);
+                }
+
+                $fleetsaved = false;
+                try {
+                    $fleetsaved = $this->botFleetsaveService->processFleetsave($playerService, $planetService, $logger);
+                } catch (Throwable $e) {
+                    $this->logJson('FLEET_SAVE_ERROR', ['bot' => $bot->username, 'planet' => $planetName], $e);
+                }
+
+                if ($logger) {
+                    $logger("📍 [Planète : {$planetName} - Coordonnées : {$planetService->getPlanetCoordinates()->asString()}]");
+                }
+
+                $shouldSaveResources = false;
+                $anyExecutedBuilding = false;
+                $anyExecutedUnit = false;
+                $maxPlanetPasses = min(25, max(1, $maxActionsPerTurn - $turnActions));
+
+                for ($pass = 0; $pass < $maxPlanetPasses && $turnActions < $maxActionsPerTurn && microtime(true) < $turnDeadline; $pass++) {
+                    if ($pass > 0) {
+                        BuildingQueueService::clearCache($planetId);
+                        UnitQueueService::clearCache($planetId);
+                        try {
+                            $planetService->update();
+                            $this->manageBotCrawlerEnergy($planetService, $logger);
+                        } catch (Throwable) {
+                            break;
+                        }
+                    }
+
+                    try {
+                        $merchantUrgency = $isAutonomousAi ? (float) ($this->botAiFfiService->getLastStrategy()['merchant_urgency'] ?? 0.5) : 0.5;
+                        $this->processBotMerchantExchange($playerService, $planetService, $profile, $logger, $merchantUrgency, $isAutonomousAi);
+                    } catch (Throwable $e) {
+                        $this->logJson('MERCHANT_ERROR', ['bot' => $bot->username, 'planet' => $planetName], $e);
+                    }
+
+                    $context = new BotContext(
+                        botId: $bot->id,
+                        botName: $bot->username,
+                        planetId: $planetId,
+                        planetName: $planetName,
+                        profile: $profile,
+                        playerService: $playerService,
+                        planetService: $planetService,
+                        researches: $researchesLevels,
+                        characterClass: $bot->character_class ?? 0,
+                        subType: $subType
+                    );
+
+                    $recordTrajectory = $this->trajectoryLogger->isEnabled();
+                    $beforeFeatures = $recordTrajectory ? $this->botAiFfiService->extractFeatures($context) : [];
+                    $beforeEnergy = $recordTrajectory ? $context->getEnergy() : 0.0;
+                    $beforeProdMsu = $recordTrajectory
+                        ? ($planetService->getMetalProductionPerHour() + ($planetService->getCrystalProductionPerHour() * 1.5) + ($planetService->getDeuteriumProductionPerHour() * 2.5))
+                        : 0.0;
+
+                    $rankedActions = $this->decisionEngine->evaluateRankedActions($context);
+                    $executed = false;
+                    $executedTypes = [];
+                    $passExecutedActions = [];
+                    $blockLowerBuildings = false;
+
+                    foreach ($rankedActions as $action) {
+                        if ($turnActions >= $maxActionsPerTurn || count($executedTypes) >= 3) {
+                            break;
+                        }
+
+                        // Éviter de dupliquer le même type d'action dans une même passe (1 bâtiment max, 1 recherche max, 1 paquet d'unités max)
+                        if (in_array($action->type, $executedTypes, true)) {
+                            continue;
+                        }
+
+                        // Si un bâtiment critique (>= 1000) attend des ressources, ne pas dépenser sur un bâtiment moins prioritaire
+                        if ($blockLowerBuildings && $action->type === 'build_building') {
+                            continue;
+                        }
+
+                        // Do not queue new ships on a planet right after evacuating via fleetsave
+                        if ($fleetsaved && $action->type === 'build_unit') {
+                            continue;
+                        }
+
+                        // In autonomous ONNX mode, allow at most 1 unit batch pass per planet per turn so shipyard doesn't drain mine/research funds across multi-passes
+                        if ($isAutonomousAi && $anyExecutedUnit && $action->type === 'build_unit') {
+                            continue;
+                        }
+
+                        if ($action->type === 'strategic' && $action->target === 'save_resources') {
+                            $shouldSaveResources = true;
+                            $empireSavingResources = true;
+                            $executed = true;
+                            $executedTypes[] = $action->type;
+                            $passExecutedActions[] = $action;
+                            $turnActions++;
+                            if ($logger) {
+                                $aiVersion = BotAiFfiService::getModelBuildVersion();
+                                $logger("   💰 [IA {$aiVersion} Autonome] Économie stratégique des ressources activée (Score : {$action->score})");
+                            }
+                            break;
+                        }
+
+                        $actionExecuted = $this->executeDecisionAction($context, $action, $logger);
+                        if ($actionExecuted) {
+                            $executed = true;
+                            $executedTypes[] = $action->type;
+                            $passExecutedActions[] = $action;
+                            $turnActions++;
+                            if ($action->type === 'build_building') {
+                                $anyExecutedBuilding = true;
+                            } elseif ($action->type === 'build_unit') {
+                                $anyExecutedUnit = true;
+                            }
+                            $targetLvlStr = " (Niv. {$action->targetLevel})";
+                            if ($logger) {
+                                $logger("   🎯 [Utility System] Action exécutée : {$action->type} -> {$action->target}{$targetLvlStr} (Score : {$action->score})");
+                            }
+                        } elseif ($action->type === 'build_building' && $action->score >= 1000.0) {
+                            $blockLowerBuildings = true;
+                            $shouldSaveResources = true;
+                        } elseif (!$executed && ($action->score >= 1000.0 || ($action->score >= 200.0 && isset($action->payload['milestone_goal'])))) {
+                            $price = $this->objectService->getObjectPrice($action->target, $planetService);
+                            $reqMetal = $price->metal->get();
+                            $reqCrystal = $price->crystal->get();
+                            if ($reqMetal > 0 || $reqCrystal > 0) {
+                                $metalPct = $reqMetal > 0 ? ($planetService->metal()->get() / $reqMetal) : 1.0;
+                                $crystalPct = $reqCrystal > 0 ? ($planetService->crystal()->get() / $reqCrystal) : 1.0;
+                                if ($metalPct >= 0.25 || $crystalPct >= 0.25) {
+                                    $shouldSaveResources = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if ($passExecutedActions === []) {
+                        break;
+                    }
+                    if ($shouldSaveResources && $executedTypes === ['strategic']) {
+                        break;
+                    }
+
+                    BuildingQueueService::clearCache($planetId);
+                    UnitQueueService::clearCache($planetId);
+                    ResearchQueueService::clearCache();
+                    try {
+                        $planetService->update();
+                        $playerService->updateResearchQueue();
+                        if (in_array('launch_research', $executedTypes, true)) {
+                            $researchesLevels = $this->collectResearchesLevels($playerService);
+                        }
+                    } catch (Throwable) {
+                        // Safe continuation
+                    }
+
+                    if ($recordTrajectory) {
+                        $primary = $passExecutedActions[0];
+                        $bucket = $this->botAiFfiService->mapActionToBucket($primary) ?? 0;
+                        $afterContext = new BotContext(
+                            botId: $bot->id,
+                            botName: $bot->username,
+                            planetId: $planetId,
+                            planetName: $planetName,
+                            profile: $profile,
+                            playerService: $playerService,
+                            planetService: $planetService,
+                            researches: $researchesLevels,
+                            characterClass: $bot->character_class ?? 0,
+                            subType: $subType
+                        );
+                        $afterFeatures = $this->botAiFfiService->extractFeatures($afterContext);
+                        $afterEnergy = $afterContext->getEnergy();
+                        $afterProdMsu = $planetService->getMetalProductionPerHour()
+                            + ($planetService->getCrystalProductionPerHour() * 1.5)
+                            + ($planetService->getDeuteriumProductionPerHour() * 2.5);
+
+                        $this->trajectoryLogger->recordMacroTransition(
+                            $context,
+                            $beforeFeatures,
+                            $bucket,
+                            $primary->type . ':' . $primary->target,
+                            true,
+                            (bool) ($primary->payload['ai_overrode'] ?? false),
+                            $primary->score >= 1000.0,
+                            $afterFeatures,
+                            $afterProdMsu - $beforeProdMsu,
+                            $beforeEnergy,
+                            $afterEnergy,
+                            $isAutonomousAi ? $this->botAiFfiService->getLastAux() : null
+                        );
+                    }
+                }
+
+                if (!$isAutonomousAi && !$shouldSaveResources && !$anyExecutedBuilding) {
+                    try {
+                        $this->processBotMines($playerService, $planetService, $profile, $logger);
+                    } catch (Throwable $e) {
+                        $this->logJson('BUILDING_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
+                    }
+                }
+
+                if (!$isAutonomousAi && !$fleetsaved && !$shouldSaveResources && !$anyExecutedUnit) {
+                    try {
+                        $this->processBotShipyardAndDefense($playerService, $planetService, $profile, $subType, $logger);
+                    } catch (Throwable $e) {
+                        $this->logJson('UNIT_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile, 'sub_type' => $subType], $e);
+                    }
+                }
+
+                try {
+                    $this->processBotInventoryUsage($playerService, $planetService, $profile, $logger);
+                } catch (Throwable $e) {
+                    $this->logJson('INVENTORY_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
+                }
+
+                try {
+                    $this->manageFullPlanetFields($playerService, $planetService, $logger);
+                } catch (Throwable $e) {
+                    $this->logJson('PLANET_FIELD_RESCUE_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
+                }
+
+                try {
+                    $this->botCombatService->processCombatTurn($playerService, $planetService, $profile, $subType, $logger);
+                } catch (Throwable $e) {
+                    $this->logJson('COMBAT_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile, 'sub_type' => $subType], $e);
+                }
+
+                try {
+                    $this->processBotLifeforms($playerService, $planetService, $profile, $logger, $turnActions, $maxActionsPerTurn, $turnDeadline);
+                } catch (Throwable $e) {
+                    $this->logJson('LIFEFORM_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
+                }
+            }
+
+            if ($isAutonomousAi && !$empireSavingResources && !$playerService->isResearching()) {
+                try {
+                    $this->processBotResearch($playerService, $profile, $subType, $researchesLevels, $logger, $turnActions, $maxActionsPerTurn, $turnDeadline);
+                } catch (Throwable $e) {
+                    $this->logJson('RESEARCH_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile, 'sub_type' => $subType], $e);
+                }
+            }
+
+            try {
+                $this->processBotAnomalyExploration($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('ANOMALY_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            $lastStrategy = $isAutonomousAi ? $this->botAiFfiService->getLastStrategy() : [];
+
+            try {
+                $expAppetite = $isAutonomousAi ? (float) ($lastStrategy['expedition_appetite'] ?? 0.5) : 1.0;
+                $this->processBotGlobalFleetActions($playerService, $profile, $logger, $turnActions, $maxActionsPerTurn, $turnDeadline, $expAppetite, $isAutonomousAi);
+            } catch (Throwable $e) {
+                $this->logJson('GLOBAL_FLEET_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $colonizePriority = $isAutonomousAi ? (float) ($lastStrategy['colonize_priority'] ?? 0.5) : 1.0;
+                if (!$isAutonomousAi || $colonizePriority >= 0.25) {
+                    $this->botColonizationService->processColonization($playerService, $profile, $logger);
+                }
+            } catch (Throwable $e) {
+                $this->logJson('COLONIZATION_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->processBotResourceConsolidation($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('RESOURCE_CONSOLIDATION_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->processBotImportExport($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('IMPORT_EXPORT_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->processBotAuctionBidding($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('AUCTION_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->botAllianceService->processBotAlliance($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('ALLIANCE_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->processBotAcsCoordination($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('ACS_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->botAcsDefendService->coordinateAcsDefend($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('ACS_DEFEND_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->botAcsDefendService->processAllianceDepotSupply($playerService, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('ALLIANCE_DEPOT_SUPPLY_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->botCommunicationService->processBotCommunication($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('COMMUNICATION_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->botMoonService->processBotMoons($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('MOON_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->processBotOfficersAndDarkMatter($playerService, $profile, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('OFFICERS_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+        } catch (Throwable $e) {
+            $this->logJson('BOT_ERROR', [
+                'bot_id' => $botId,
+            ], $e);
+        } finally {
+            $this->botInventoryCache = [];
+            app()->forgetInstance(PlayerService::class);
+            app(PlayerServiceFactory::class)->clearInstances();
+            app(PlanetServiceFactory::class)->clearInstances();
+            LifeformService::clearCache();
+            AllianceJumpBeaconService::clearCache();
+            BotThreatAdaptationService::clearCache();
+            BuildingQueueService::clearCache();
+            UnitQueueService::clearCache();
+            ResearchQueueService::clearCache();
+            PlayerService::clearFleetSlotCache();
+            BotCombatService::clearCache();
+            BotFleetsaveService::clearCache();
+            BotAiFfiService::clearCache();
+            if (class_exists(GalaxyAnomalyService::class)) {
+                GalaxyAnomalyService::clearCache();
+            }
+            if (class_exists(ControlCenterService::class)) {
+                ControlCenterService::clearCache();
+            }
+            if (class_exists(LithiumService::class)) {
+                LithiumService::clearCache();
+            }
+            if (class_exists(OrionAnomalyService::class)) {
+                OrionAnomalyService::clearCache();
+            }
+            if (class_exists(OrionGroupService::class)) {
+                OrionGroupService::clearCache();
+            }
+
+            if (!$force) {
+                $lock->release();
+            }
+        }
+    }
+
+    /**
+     * Orchestre les attaques ACS pour le bot courant.
+     * Seuls les bots RAIDEUR éligibles avec une alliance lancent des ACS.
+     *
+     * @param PlayerService $playerService
+     * @param string $profile
+     * @param (callable(string): void)|null $logger
+     * @return void
+     */
+    private function processBotAcsCoordination(PlayerService $playerService, string $profile, callable|null $logger = null): void
+    {
+        $this->botAcsService->coordinateAcsAttacks($playerService, $profile, $logger);
+    }
+
+    public function determineProfile(int $botId): string
+    {
+        $profiles = [self::PROFILE_MINER, self::PROFILE_RAIDER, self::PROFILE_SCIENTIST];
+        return $profiles[$botId % 3];
+    }
+
+    public function determineSubType(int $botId): string
+    {
+        $subTypes = [self::SUBTYPE_DEFENSIVE, self::SUBTYPE_BALANCED, self::SUBTYPE_OFFENSIVE];
+        return $subTypes[intdiv($botId, 3) % 3];
+    }
+
+    private function executeDecisionAction(BotContext $context, BotAction $decision, callable|null $logger = null): bool
+    {
+        try {
+            $planet = $context->planetService;
+            $object = $this->objectService->getObjectByMachineName($decision->target);
+
+            switch ($decision->type) {
+                case 'build_building':
+                    if (in_array($decision->target, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)) {
+                        $totalMines = $planet->getObjectLevel('metal_mine')
+                            + $planet->getObjectLevel('crystal_mine')
+                            + $planet->getObjectLevel('deuterium_synthesizer');
+                        if (
+                            $context->getEnergy() < 0
+                            || ($planet->getObjectLevel('solar_plant') === 0 && $planet->getObjectLevel('fusion_plant') === 0 && $totalMines >= 1)
+                        ) {
+                            break;
+                        }
+                    }
+
+                    BuildingQueueService::clearCache($planet->getPlanetId());
+                    $buildQueue = $this->buildingQueueService->retrieveQueue($planet);
+                    $maxQueueFill = max(1, min(5, (int) config('bots.max_build_queue_fill', 2)));
+                    $queuedCount = $buildQueue->count();
+                    if (!$buildQueue->isQueueFull() && $queuedCount < $maxQueueFill) {
+                        $isMine = in_array($decision->target, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true);
+                        if ($isMine && $queuedCount > 0 && $context->getEnergy() < 50) {
+                            break;
+                        }
+
+                        $nextLevel = $planet->getObjectLevel($decision->target) + 1;
+                        $queueItems = $this->buildingQueueService->retrieveQueueItems($planet);
+                        foreach ($queueItems as $qItem) {
+                            if ((int) $qItem->object_id === $object->id) {
+                                $nextLevel = (int) $qItem->object_level_target + 1;
+                            }
+                        }
+
+                        $hasFreeField = !$object->consumesPlanetField || (($planet->getBuildingCount() + $queuedCount) < $planet->getPlanetFieldMax());
+                        $price = $this->objectService->getObjectPrice($decision->target, $planet);
+                        if ($hasFreeField && $planet->hasResources($price) && $this->objectService->objectRequirementsMetWithQueue($decision->target, $nextLevel, $planet)) {
+                            $this->buildingQueueService->add($planet, $object->id);
+                            if ($logger) {
+                                $logger("      🏗️ Action exécutée : Construction de {$object->title} (Niv. {$nextLevel})");
+                            }
+                            $this->logJson('BOT_ACTION_BUILDING', [
+                                'bot' => $context->botName,
+                                'planet' => $context->planetName,
+                                'building' => $object->title,
+                                'level' => $nextLevel,
+                                'score' => $decision->score,
+                            ]);
+                            return true;
+                        }
+                    }
+                    break;
+
+                case 'launch_research':
+                    if (!$context->isResearchInProgress()) {
+                        $price = $this->objectService->getObjectPrice($decision->target, $planet);
+                        if ($planet->hasResources($price) && $this->objectService->objectRequirementsMet($decision->target, $planet)) {
+                            $this->researchQueueService->add($context->playerService, $planet, $object->id);
+                            if ($logger) {
+                                $logger("      🔬 Action exécutée : Lancement de {$object->title} (Niv. {$decision->targetLevel})");
+                            }
+                            $this->logJson('BOT_ACTION_RESEARCH', [
+                                'bot' => $context->botName,
+                                'planet' => $context->planetName,
+                                'research' => $object->title,
+                                'level' => $decision->targetLevel,
+                                'score' => $decision->score,
+                            ]);
+                            return true;
+                        }
+                    }
+                    break;
+
+                case 'build_unit':
+                    $baseAmount = $decision->targetLevel > 0 ? $decision->targetLevel : 1;
+                    if ($this->objectService->objectRequirementsMet($decision->target, $planet) && ObjectService::objectCharacterClassMet($decision->target, $planet)) {
+                        $unitQueueItems = $this->unitQueueService->retrieveQueueItems($planet);
+
+                        // Limiter la file d'attente active pour éviter d'engorger la base de données
+                        $activeUnitQueues = $unitQueueItems->count();
+                        if ($activeUnitQueues >= 3) {
+                            break;
+                        }
+
+                        // Ne pas surcharger la file si le temps de construction cumulé dépasse déjà 2 heures
+                        $lastQueueTimeEnd = $this->unitQueueService->retrieveQueueTimeEnd($planet);
+                        if ($lastQueueTimeEnd && ($lastQueueTimeEnd - time()) > 7200) {
+                            break;
+                        }
+
+                        // Éviter la duplication des dômes de bouclier (max 1 par planète, vérifie aussi la file active)
+                        if ($decision->target === 'small_shield_dome' || $decision->target === 'large_shield_dome') {
+                            $alreadyQueued = $unitQueueItems->where('object_id', $object->id)->isNotEmpty();
+                            if ($alreadyQueued || $planet->getObjectAmount($decision->target) >= 1) {
+                                break;
+                            }
+                        }
+
+                        // Plafond souple pour les transporteurs par planète pour éviter l'accumulation infinie
+                        if (in_array($decision->target, ['small_cargo', 'large_cargo'], true)) {
+                            $cargoCap = match ($context->profile) {
+                                self::PROFILE_MINER => 4000,
+                                self::PROFILE_RAIDER => 8000,
+                                default => 5000,
+                            };
+                            $queuedCargos = (int) $unitQueueItems->whereIn('object_id', [202, 203])->sum('object_amount');
+                            $currentCargos = $planet->getObjectAmount('small_cargo') + $planet->getObjectAmount('large_cargo');
+                            if (($currentCargos + $queuedCargos) >= $cargoCap) {
+                                break;
+                            }
+                        }
+
+                        // Quotas défensifs pour éviter les bunkers démesurés (inclus les unités déjà en file)
+                        $defenseCap = match ($decision->target) {
+                            'rocket_launcher' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 15000 : 5000),
+                            'light_laser' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 8000 : 3000),
+                            'heavy_laser' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 2000 : 600),
+                            'gauss_cannon' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 600 : 200),
+                            'ion_cannon' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 400 : 150),
+                            'plasma_turret' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 200 : 50),
+                            'small_shield_dome', 'large_shield_dome' => 1,
+                            default => null,
+                        };
+
+                        if ($defenseCap !== null) {
+                            $queuedDefense = (int) $unitQueueItems->where('object_id', $object->id)->sum('object_amount');
+                            if (($planet->getObjectAmount($decision->target) + $queuedDefense) >= $defenseCap) {
+                                break;
+                            }
+                        }
+
+                        $maxBuildable = ObjectService::getObjectMaxBuildAmount($decision->target, $planet, true);
+                        if ($maxBuildable > 0) {
+                            $budgetRatio = match ($context->subType) {
+                                self::SUBTYPE_OFFENSIVE => 0.70,
+                                self::SUBTYPE_DEFENSIVE => 0.40,
+                                default => 0.50,
+                            };
+                            if ($decision->target === 'small_shield_dome' || $decision->target === 'large_shield_dome') {
+                                $amount = 1;
+                            } elseif ($decision->target === 'solar_satellite' && ($decision->payload['reason'] ?? '') === 'ENERGY_DEFICIT_SOLAR_SATELLITES') {
+                                $amount = min($maxBuildable, min(2500, max(1, $baseAmount)));
+                            } else {
+                                $maxBatch = match ($decision->target) {
+                                    'deathstar' => 1,
+                                    'reaper', 'destroyer', 'bomber', 'battlecruiser', 'battle_ship', 'plasma_turret', 'gauss_cannon' => 50,
+                                    'cruiser', 'recycler', 'large_cargo', 'heavy_fighter', 'heavy_laser', 'ion_cannon', 'anti_ballistic_missile' => 250,
+                                    default => 2500,
+                                };
+                                $isAutonomousUnit = str_starts_with(
+                                    (string) ($decision->payload['source'] ?? ''),
+                                    BotAiFfiService::DECISION_SOURCE_PREFIX
+                                );
+                                $scaledAmount = $isAutonomousUnit
+                                    ? $baseAmount
+                                    : (int) max($baseAmount, floor($maxBuildable * $budgetRatio));
+                                $amount = min($maxBuildable, min($maxBatch, max(1, $scaledAmount)));
+                            }
+                            $this->unitQueueService->add($planet, $object->id, $amount);
+                            if ($logger) {
+                                $logger("      🚀 Action exécutée : Production (Dynamique) de {$amount}x {$object->title} (Max finançable : {$maxBuildable})");
+                            }
+                            $this->logJson('BOT_ACTION_SHIPYARD', [
+                                'bot' => $context->botName,
+                                'planet' => $context->planetName,
+                                'unit' => $object->title,
+                                'amount' => $amount,
+                                'score' => $decision->score,
+                            ]);
+                            return true;
+                        }
+                    }
+                    break;
+            }
+        } catch (Throwable $e) {
+            $this->logJson('DECISION_EXECUTION_ERROR', [
+                'target' => $decision->target,
+                'type' => $decision->type,
+            ], $e);
+        }
+
+        return false;
+    }
+
+    /**
+     * Assigne automatiquement la classe de personnage optimale selon le profil du bot.
+     */
+    private function processBotCharacterClass(PlayerService $playerService, string $profile, callable|null $logger = null): void
+    {
+        $targetClass = match ($profile) {
+            self::PROFILE_MINER => CharacterClass::COLLECTOR,
+            self::PROFILE_RAIDER => CharacterClass::GENERAL,
+            self::PROFILE_SCIENTIST => CharacterClass::DISCOVERER,
+            default => CharacterClass::COLLECTOR,
+        };
+
+        $user = $playerService->getUser();
+        if ($user->character_class !== $targetClass->value) {
+            $user->character_class = $targetClass->value;
+            $user->character_class_free_used = true;
+            $user->character_class_changed_at = Date::now();
+            $user->save();
+
+            if ($logger) {
+                $logger("   👑 Classe de personnage adoptée : {$targetClass->getName()} ({$profile}) pour {$user->username}");
+            }
+        }
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private function collectResearchesLevels(PlayerService $playerService): array
+    {
+        $researchesList = [
+            'energy_technology', 'laser_technology', 'ion_technology', 'hyperspace_technology',
+            'plasma_technology', 'combustion_drive', 'impulse_drive', 'hyperspace_drive',
+            'espionage_technology', 'computer_technology', 'astrophysics',
+            'intergalactic_research_network', 'graviton_technology', 'weapon_technology',
+            'shielding_technology', 'armor_technology',
+        ];
+        $researchesLevels = [];
+        foreach ($researchesList as $rMachineName) {
+            $researchesLevels[$rMachineName] = $playerService->getResearchLevel($rMachineName);
+        }
+
+        return $researchesLevels;
+    }
+
+    /**
+     * @param array<string, int> $researchesLevels
+     */
+    private function processBotResearch(
+        PlayerService $playerService,
+        string $profile,
+        string $subType,
+        array &$researchesLevels,
+        callable|null $logger = null,
+        int &$turnActions = 0,
+        int $maxActionsPerTurn = 15,
+        float|null $turnDeadline = null
+    ): void {
+        if ($playerService->isResearching()) {
+            return;
+        }
+
+        $planets = $playerService->planets->allPlanets();
+        $bestLabPlanet = null;
+        $maxLabLevel = 0;
+
+        foreach ($planets as $planet) {
+            $labLevel = $planet->getObjectLevel('research_lab');
+            if ($labLevel > $maxLabLevel) {
+                $maxLabLevel = $labLevel;
+                $bestLabPlanet = $planet;
+            }
+        }
+
+        if (!$bestLabPlanet || $maxLabLevel === 0) {
+            return;
+        }
+
+        $priorities = match ($profile) {
+            self::PROFILE_SCIENTIST => match ($subType) {
+                self::SUBTYPE_OFFENSIVE => [
+                    'astrophysics', 'plasma_technology', 'energy_technology',
+                    'weapon_technology', 'hyperspace_technology', 'impulse_drive',
+                    'hyperspace_drive', 'shielding_technology', 'armor_technology',
+                    'espionage_technology', 'computer_technology', 'intergalactic_research_network',
+                    'laser_technology', 'ion_technology', 'combustion_drive', 'graviton_technology'
+                ],
+                self::SUBTYPE_DEFENSIVE => [
+                    'energy_technology', 'astrophysics', 'intergalactic_research_network',
+                    'shielding_technology', 'armor_technology', 'plasma_technology',
+                    'weapon_technology', 'computer_technology', 'hyperspace_technology',
+                    'espionage_technology', 'laser_technology', 'ion_technology',
+                    'combustion_drive', 'impulse_drive', 'hyperspace_drive', 'graviton_technology'
+                ],
+                default => [ // EQUILIBRE
+                    'astrophysics', 'energy_technology', 'plasma_technology',
+                    'espionage_technology', 'computer_technology', 'intergalactic_research_network',
+                    'hyperspace_technology', 'weapon_technology', 'shielding_technology',
+                    'armor_technology', 'combustion_drive', 'impulse_drive',
+                    'hyperspace_drive', 'laser_technology', 'ion_technology', 'graviton_technology'
+                ],
+            },
+            self::PROFILE_RAIDER => match ($subType) {
+                self::SUBTYPE_OFFENSIVE => [
+                    'weapon_technology', 'hyperspace_drive', 'impulse_drive',
+                    'combustion_drive', 'armor_technology', 'shielding_technology',
+                    'hyperspace_technology', 'energy_technology', 'laser_technology',
+                    'plasma_technology', 'astrophysics', 'computer_technology',
+                    'espionage_technology', 'ion_technology', 'intergalactic_research_network',
+                    'graviton_technology'
+                ],
+                self::SUBTYPE_DEFENSIVE => [
+                    'shielding_technology', 'armor_technology', 'weapon_technology',
+                    'combustion_drive', 'impulse_drive', 'hyperspace_drive',
+                    'espionage_technology', 'energy_technology', 'laser_technology',
+                    'plasma_technology', 'astrophysics', 'computer_technology',
+                    'hyperspace_technology', 'ion_technology', 'intergalactic_research_network',
+                    'graviton_technology'
+                ],
+                default => [ // EQUILIBRE
+                    'combustion_drive', 'impulse_drive', 'weapon_technology',
+                    'shielding_technology', 'armor_technology', 'hyperspace_drive',
+                    'energy_technology', 'hyperspace_technology', 'plasma_technology',
+                    'astrophysics', 'computer_technology', 'espionage_technology',
+                    'laser_technology', 'ion_technology', 'intergalactic_research_network',
+                    'graviton_technology'
+                ],
+            },
+            default => match ($subType) { // PROFILE_MINER
+                self::SUBTYPE_OFFENSIVE => [
+                    'plasma_technology', 'energy_technology', 'astrophysics',
+                    'combustion_drive', 'weapon_technology', 'impulse_drive',
+                    'hyperspace_drive', 'computer_technology', 'espionage_technology',
+                    'shielding_technology', 'armor_technology', 'hyperspace_technology',
+                    'laser_technology', 'ion_technology', 'intergalactic_research_network',
+                    'graviton_technology'
+                ],
+                self::SUBTYPE_DEFENSIVE => [
+                    'energy_technology', 'plasma_technology', 'shielding_technology',
+                    'armor_technology', 'astrophysics', 'computer_technology',
+                    'weapon_technology', 'combustion_drive', 'espionage_technology',
+                    'hyperspace_technology', 'laser_technology', 'ion_technology',
+                    'impulse_drive', 'hyperspace_drive', 'intergalactic_research_network',
+                    'graviton_technology'
+                ],
+                default => [ // EQUILIBRE
+                    'energy_technology', 'plasma_technology', 'astrophysics',
+                    'combustion_drive', 'computer_technology', 'espionage_technology',
+                    'shielding_technology', 'armor_technology', 'weapon_technology',
+                    'hyperspace_technology', 'impulse_drive', 'hyperspace_drive',
+                    'laser_technology', 'ion_technology', 'intergalactic_research_network',
+                    'graviton_technology'
+                ],
+            },
+        };
+
+        // Threat adaptation: if alert mode active, prioritize defensive techs & counter-espionage
+        $threat = $this->botThreatAdaptationService->analyzeThreatProfile($playerService->getId());
+        if ($threat['alert_mode']) {
+            array_unshift($priorities, 'espionage_technology', 'shielding_technology', 'weapon_technology', 'armor_technology');
+            $priorities = array_values(array_unique($priorities));
+        }
+
+        $maxPasses = 10;
+        for ($pass = 0; $pass < $maxPasses && $turnActions < $maxActionsPerTurn; $pass++) {
+            if ($turnDeadline !== null && microtime(true) >= $turnDeadline) {
+                break;
+            }
+            if ($playerService->isResearching()) {
+                break;
+            }
+
+            $launched = false;
+            foreach ($priorities as $techName) {
+                $object = $this->objectService->getObjectByMachineName($techName);
+
+                if ($this->objectService->objectRequirementsMet($techName, $bestLabPlanet)) {
+                    $price = $this->objectService->getObjectPrice($techName, $bestLabPlanet);
+                    if ($bestLabPlanet->hasResources($price)) {
+                        $this->researchQueueService->add($playerService, $bestLabPlanet, $object->id);
+                        $turnActions++;
+                        $launched = true;
+                        $nextTechLevel = ($researchesLevels[$techName] ?? 0) + 1;
+                        if ($logger) {
+                            $logger("   🔬 Recherche lancée : {$object->title} (Niv. {$nextTechLevel}) sur {$bestLabPlanet->getPlanetName()}");
+                        }
+                        $this->logJson('BOT_ACTION_RESEARCH', [
+                            'bot' => $playerService->getUsername(),
+                            'planet' => $bestLabPlanet->getPlanetName(),
+                            'research' => $object->title,
+                            'level' => $nextTechLevel,
+                            'source' => 'fallback',
+                        ]);
+                        break;
+                    }
+                }
+            }
+
+            if (!$launched) {
+                break;
+            }
+
+            ResearchQueueService::clearCache();
+            $playerService->updateResearchQueue();
+            $researchesLevels = $this->collectResearchesLevels($playerService);
+        }
+    }
+
+    private function processBotMerchantExchange(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        string $profile,
+        callable|null $logger = null,
+        float $merchantUrgency = 0.5,
+        bool $isAutonomousAi = false
+    ): void {
+        if ($isAutonomousAi && $merchantUrgency < 0.20) {
+            return;
+        }
+        $metal = (float) $planetService->metal()->get();
+        $crystal = (float) $planetService->crystal()->get();
+        $deut = (float) $planetService->deuterium()->get();
+
+        $metalMax = max(50000.0, (float) $planetService->metalStorage()->get());
+        $crystalMax = max(50000.0, (float) $planetService->crystalStorage()->get());
+        $deutMax = max(50000.0, (float) $planetService->deuteriumStorage()->get());
+
+        // 1. Resolve Deuterium shortage using Metal or Crystal surplus (3M = 2C = 1D)
+        if ($deut < 50000.0) {
+            $headroom = max(0, (int) floor(($deutMax * 0.65) - $deut));
+            if ($headroom >= 5000) {
+                if ($metal > 500000.0) {
+                    $sellMetal = min((int) floor($metal * 0.25), $headroom * 3);
+                    $gainedDeut = (int) floor($sellMetal / 3);
+                    if ($gainedDeut > 0 && $sellMetal > 0) {
+                        $planetService->deductResources(new Resources($sellMetal, 0, 0, 0));
+                        $planetService->addResources(new Resources(0, 0, $gainedDeut, 0));
+                        if ($logger) {
+                            $logger("   ⚖️ Marchand 3-voies : {$sellMetal} métal -> {$gainedDeut} deutérium");
+                        }
+                        return;
+                    }
+                } elseif ($crystal > 300000.0) {
+                    $sellCrystal = min((int) floor($crystal * 0.25), $headroom * 2);
+                    $gainedDeut = (int) floor($sellCrystal / 2);
+                    if ($gainedDeut > 0 && $sellCrystal > 0) {
+                        $planetService->deductResources(new Resources(0, $sellCrystal, 0, 0));
+                        $planetService->addResources(new Resources(0, 0, $gainedDeut, 0));
+                        if ($logger) {
+                            $logger("   ⚖️ Marchand 3-voies : {$sellCrystal} cristal -> {$gainedDeut} deutérium");
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 2. Resolve Crystal shortage using Metal or Deuterium surplus
+        if ($crystal < 50000.0) {
+            $headroom = max(0, (int) floor(($crystalMax * 0.65) - $crystal));
+            if ($headroom >= 5000) {
+                if ($metal > 500000.0) {
+                    $sellMetal = min((int) floor($metal * 0.25), (int) floor($headroom * 1.5));
+                    $gainedCrystal = (int) floor(($sellMetal * 2) / 3);
+                    if ($gainedCrystal > 0 && $sellMetal > 0) {
+                        $planetService->deductResources(new Resources($sellMetal, 0, 0, 0));
+                        $planetService->addResources(new Resources(0, $gainedCrystal, 0, 0));
+                        if ($logger) {
+                            $logger("   ⚖️ Marchand 3-voies : {$sellMetal} métal -> {$gainedCrystal} cristal");
+                        }
+                        return;
+                    }
+                } elseif ($deut > 300000.0) {
+                    $sellDeut = min((int) floor($deut * 0.25), (int) floor($headroom / 2));
+                    $gainedCrystal = $sellDeut * 2;
+                    if ($gainedCrystal > 0 && $sellDeut > 0) {
+                        $planetService->deductResources(new Resources(0, 0, $sellDeut, 0));
+                        $planetService->addResources(new Resources(0, $gainedCrystal, 0, 0));
+                        if ($logger) {
+                            $logger("   ⚖️ Marchand 3-voies : {$sellDeut} deutérium -> {$gainedCrystal} cristal");
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 3. Resolve Metal shortage using Crystal or Deuterium surplus
+        if ($metal < 50000.0) {
+            $headroom = max(0, (int) floor(($metalMax * 0.65) - $metal));
+            if ($headroom >= 5000) {
+                if ($crystal > 500000.0) {
+                    $sellCrystal = min((int) floor($crystal * 0.25), (int) floor($headroom / 1.5));
+                    $gainedMetal = (int) floor($sellCrystal * 1.5);
+                    if ($gainedMetal > 0 && $sellCrystal > 0) {
+                        $planetService->deductResources(new Resources(0, $sellCrystal, 0, 0));
+                        $planetService->addResources(new Resources($gainedMetal, 0, 0, 0));
+                        if ($logger) {
+                            $logger("   ⚖️ Marchand 3-voies : {$sellCrystal} cristal -> {$gainedMetal} métal");
+                        }
+                        return;
+                    }
+                } elseif ($deut > 300000.0) {
+                    $sellDeut = min((int) floor($deut * 0.25), (int) floor($headroom / 3));
+                    $gainedMetal = $sellDeut * 3;
+                    if ($gainedMetal > 0 && $sellDeut > 0) {
+                        $planetService->deductResources(new Resources(0, 0, $sellDeut, 0));
+                        $planetService->addResources(new Resources($gainedMetal, 0, 0, 0));
+                        if ($logger) {
+                            $logger("   ⚖️ Marchand 3-voies : {$sellDeut} deutérium -> {$gainedMetal} métal");
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 4. General surplus rebalancing when metal greatly outbalances crystal
+        if ($metal > 5000000.0 && $crystal < 500000.0) {
+            $tradeMetal = (int) floor($metal * 0.4);
+            $gainedCrystal = (int) floor($tradeMetal * 0.5);
+
+            $planetService->deductResources(new Resources($tradeMetal, 0, 0, 0));
+            $planetService->addResources(new Resources(0, $gainedCrystal, 0, 0));
+
+            if ($logger) {
+                $logger("   ⚖️ Échange marchand : {$tradeMetal} métal converti en {$gainedCrystal} cristal");
+            }
+        }
+    }
+
+    private function processBotMines(PlayerService $playerService, PlanetService $planetService, string $profile, callable|null $logger = null): void
+    {
+        if ($this->buildingQueueService->retrieveQueue($planetService)->count() > 0) {
+            return;
+        }
+
+        $isMoon = $planetService->getPlanetType() === PlanetType::Moon;
+        $hasNoPowerPlant = !$isMoon
+            && $planetService->getObjectLevel('solar_plant') === 0
+            && $planetService->getObjectLevel('fusion_plant') === 0;
+
+        // Si l'énergie est négative ou aucune centrale sur planète, ne JAMAIS construire de mines de ressources
+        // Priorité exclusive à la centrale solaire / fusion pour rétablir la production
+        if (!$isMoon && ($planetService->energy()->get() < 0 || $hasNoPowerPlant)) {
+            $solarObj = $this->objectService->getObjectByMachineName('solar_plant');
+            $price = $this->objectService->getObjectPrice('solar_plant', $planetService);
+            $hasFreeField = $planetService->getBuildingCount() < $planetService->getPlanetFieldMax();
+            if ($hasFreeField && $planetService->hasResources($price)) {
+                $this->buildingQueueService->add($planetService, $solarObj->id);
+                $nextLvl = $planetService->getObjectLevel('solar_plant') + 1;
+                if ($logger) {
+                    $logger("   ⚡ Centrale solaire d'urgence lancée (Niv. {$nextLvl}) sur {$planetService->getPlanetName()}");
+                }
+                return;
+            }
+
+            // Fallback Centrale à Fusion
+            if ($this->objectService->objectRequirementsMet('fusion_plant', $planetService)) {
+                $fusionPrice = $this->objectService->getObjectPrice('fusion_plant', $planetService);
+                if ($hasFreeField && $planetService->hasResources($fusionPrice)) {
+                    $fusionObj = $this->objectService->getObjectByMachineName('fusion_plant');
+                    $this->buildingQueueService->add($planetService, $fusionObj->id);
+                    $nextLvl = $planetService->getObjectLevel('fusion_plant') + 1;
+                    if ($logger) {
+                        $logger("   ⚡ Centrale à fusion d'urgence lancée (Niv. {$nextLvl}) sur {$planetService->getPlanetName()}");
+                    }
+                    return;
+                }
+            }
+            return;
+        }
+
+        if ($isMoon) {
+            $buildingPriorities = [
+                'lunar_base', 'sensor_phalanx', 'jump_gate', 'shipyard',
+                'metal_store', 'crystal_store', 'deuterium_store', 'robot_factory'
+            ];
+        } else {
+            $buildingPriorities = match ($profile) {
+                self::PROFILE_MINER => [
+                    'metal_mine', 'crystal_mine', 'solar_plant',
+                    'deuterium_synthesizer', 'robot_factory', 'research_lab', 'shipyard',
+                    'metal_store', 'crystal_store', 'deuterium_store', 'nano_factory',
+                    'fusion_plant', 'terraformer', 'missile_silo',
+                ],
+                self::PROFILE_SCIENTIST => [
+                    'research_lab', 'metal_mine', 'crystal_mine',
+                    'solar_plant', 'deuterium_synthesizer', 'robot_factory',
+                    'shipyard', 'metal_store', 'crystal_store', 'deuterium_store', 'nano_factory',
+                    'terraformer', 'fusion_plant', 'missile_silo',
+                ],
+                default => [ // PROFILE_RAIDER
+                    'metal_mine', 'crystal_mine', 'deuterium_synthesizer',
+                    'solar_plant', 'shipyard', 'robot_factory', 'nano_factory', 'research_lab',
+                    'metal_store', 'crystal_store', 'deuterium_store', 'missile_silo',
+                    'terraformer', 'fusion_plant',
+                ],
+            };
+        }
+
+        foreach ($buildingPriorities as $buildingName) {
+            if (in_array($buildingName, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)) {
+                $curLvl = $planetService->getObjectLevel($buildingName);
+                $nextLvl = $curLvl + 1;
+                $factor = $buildingName === 'deuterium_synthesizer' ? 20.0 : 10.0;
+                $deltaEnergy = (int) ceil($factor * $nextLvl * pow(1.1, $nextLvl))
+                    - ($curLvl > 0 ? (int) ceil($factor * $curLvl * pow(1.1, $curLvl)) : 0);
+                if ($planetService->energy()->get() < max(1, $deltaEnergy)) {
+                    continue;
+                }
+            }
+
+            $object = $this->objectService->getObjectByMachineName($buildingName);
+
+            if ($this->objectService->objectRequirementsMet($buildingName, $planetService)) {
+                $hasFreeField = !$object->consumesPlanetField || ($planetService->getBuildingCount() < $planetService->getPlanetFieldMax());
+                $price = $this->objectService->getObjectPrice($buildingName, $planetService);
+                if ($hasFreeField && $planetService->hasResources($price)) {
+                    $this->buildingQueueService->add($planetService, $object->id);
+                    $nextLvl = $planetService->getObjectLevel($buildingName) + 1;
+                    if ($logger) {
+                        $logger("   🏗️ Construction lancée : {$object->title} (Niv. {$nextLvl}) sur {$planetService->getPlanetName()}");
+                    }
+                    $this->logJson('BOT_ACTION_BUILDING', [
+                        'bot' => $playerService->getUsername(),
+                        'planet' => $planetService->getPlanetName(),
+                        'building' => $object->title,
+                        'level' => $nextLvl,
+                    ]);
+                    break;
+                }
+            }
+        }
+    }
+
+    private function processBotShipyardAndDefense(PlayerService $playerService, PlanetService $planetService, string $profile, string $subType = self::SUBTYPE_BALANCED, callable|null $logger = null): void
+    {
+        $currentQueue = $this->unitQueueService->retrieveQueue($planetService);
+        if (count($currentQueue->queue) >= 3) {
+            return;
+        }
+
+        $alreadyQueuedObjectIds = array_map(fn ($item) => $item->object->id, $currentQueue->queue);
+
+        $shipyardLevel = $planetService->getObjectLevel('shipyard');
+        if ($shipyardLevel === 0) {
+            return;
+        }
+
+        $budgetRatio = match ($subType) {
+            self::SUBTYPE_OFFENSIVE => 0.70,
+            self::SUBTYPE_DEFENSIVE => 0.40,
+            default => 0.50, // EQUILIBRE
+        };
+
+        // 1. Quotas défensifs par posture pour éviter les bunkers disproportionnés (ex: 600M de lanceurs)
+        $defenseCaps = match ($subType) {
+            self::SUBTYPE_DEFENSIVE => [
+                'rocket_launcher' => 15000,
+                'light_laser' => 8000,
+                'heavy_laser' => 2000,
+                'gauss_cannon' => 600,
+                'ion_cannon' => 400,
+                'plasma_turret' => 200,
+                'small_shield_dome' => 1,
+                'large_shield_dome' => 1,
+                'anti_ballistic_missile' => 50,
+                'interplanetary_missile' => 20,
+            ],
+            self::SUBTYPE_OFFENSIVE => [
+                'rocket_launcher' => 2500,
+                'light_laser' => 1500,
+                'heavy_laser' => 300,
+                'gauss_cannon' => 100,
+                'ion_cannon' => 80,
+                'plasma_turret' => 25,
+                'small_shield_dome' => 1,
+                'large_shield_dome' => 1,
+                'anti_ballistic_missile' => 20,
+                'interplanetary_missile' => 10,
+            ],
+            default => [ // BALANCED / EQUILIBRE
+                'rocket_launcher' => 5000,
+                'light_laser' => 3000,
+                'heavy_laser' => 600,
+                'gauss_cannon' => 200,
+                'ion_cannon' => 150,
+                'plasma_turret' => 50,
+                'small_shield_dome' => 1,
+                'large_shield_dome' => 1,
+                'anti_ballistic_missile' => 30,
+                'interplanetary_missile' => 15,
+            ],
+        };
+
+        // 2. Plafond souple pour les transporteurs par planète pour réinvestir les ressources dans les flottes de combat et la recherche
+        $cargoSoftCap = match ($profile) {
+            self::PROFILE_MINER => 4000,
+            self::PROFILE_RAIDER => 8000,
+            default => 5000,
+        };
+        $currentCargoCount = $planetService->getObjectAmount('small_cargo') + $planetService->getObjectAmount('large_cargo');
+
+        // 3. Évaluation des besoins prioritaires en sondes et recycleurs
+        $currentProbes = $planetService->getObjectAmount('espionage_probe');
+        $currentRecyclers = $planetService->getObjectAmount('recycler');
+        $combatShipsCount = $planetService->getObjectAmount('light_fighter')
+            + $planetService->getObjectAmount('heavy_fighter')
+            + $planetService->getObjectAmount('cruiser')
+            + $planetService->getObjectAmount('battle_ship')
+            + $planetService->getObjectAmount('battlecruiser')
+            + $planetService->getObjectAmount('destroyer')
+            + $planetService->getObjectAmount('reaper');
+
+        $desiredRecyclers = max(30, (int) ceil($combatShipsCount * 0.20));
+
+        // Injecter des priorités d'urgence si carence critique en sondes ou recycleurs
+        $urgentPriorities = [];
+        if ($shipyardLevel >= 3 && $currentProbes < 40 && ObjectService::objectRequirementsMet('espionage_probe', $planetService)) {
+            $urgentPriorities[] = ['espionage_probe', min(30, 40 - $currentProbes)];
+        }
+        if ($shipyardLevel >= 4 && $currentRecyclers < $desiredRecyclers && ObjectService::objectRequirementsMet('recycler', $planetService)) {
+            $urgentPriorities[] = ['recycler', min(50, $desiredRecyclers - $currentRecyclers)];
+        }
+
+        // Complete prioritized matrix of units (ships and defense) per profile and posture
+        $shipPriorities = match ($profile) {
+            self::PROFILE_RAIDER => match ($subType) {
+                self::SUBTYPE_OFFENSIVE => [
+                    ['reaper', 5],
+                    ['destroyer', 8],
+                    ['battlecruiser', 12],
+                    ['battle_ship', 15],
+                    ['bomber', 6],
+                    ['cruiser', 20],
+                    ['light_fighter', 50],
+                    ['heavy_fighter', 25],
+                    ['recycler', 25],
+                    ['small_cargo', 30],
+                    ['large_cargo', 15],
+                    ['espionage_probe', 20],
+                    ['deathstar', 1],
+                    ['plasma_turret', 3],
+                    ['gauss_cannon', 6],
+                    ['rocket_launcher', 30],
+                ],
+                self::SUBTYPE_DEFENSIVE => [
+                    ['large_shield_dome', 1],
+                    ['small_shield_dome', 1],
+                    ['plasma_turret', 4],
+                    ['gauss_cannon', 10],
+                    ['heavy_laser', 15],
+                    ['light_laser', 30],
+                    ['rocket_launcher', 50],
+                    ['anti_ballistic_missile', 10],
+                    ['cruiser', 10],
+                    ['battle_ship', 5],
+                    ['battlecruiser', 5],
+                    ['destroyer', 3],
+                    ['large_cargo', 15],
+                    ['small_cargo', 20],
+                    ['recycler', 15],
+                    ['espionage_probe', 10],
+                ],
+                default => [ // EQUILIBRE
+                    ['reaper', 2],
+                    ['battlecruiser', 8],
+                    ['battle_ship', 10],
+                    ['destroyer', 5],
+                    ['cruiser', 15],
+                    ['light_fighter', 35],
+                    ['heavy_fighter', 15],
+                    ['recycler', 20],
+                    ['small_cargo', 25],
+                    ['large_cargo', 10],
+                    ['espionage_probe', 15],
+                    ['large_shield_dome', 1],
+                    ['small_shield_dome', 1],
+                    ['plasma_turret', 2],
+                    ['gauss_cannon', 5],
+                    ['rocket_launcher', 20],
+                ],
+            },
+            self::PROFILE_SCIENTIST => match ($subType) {
+                self::SUBTYPE_OFFENSIVE => [
+                    ['pathfinder', 10],
+                    ['reaper', 3],
+                    ['battlecruiser', 8],
+                    ['cruiser', 12],
+                    ['recycler', 15],
+                    ['large_cargo', 20],
+                    ['small_cargo', 25],
+                    ['espionage_probe', 30],
+                    ['solar_satellite', 10],
+                    ['destroyer', 4],
+                    ['deathstar', 1],
+                    ['plasma_turret', 3],
+                    ['gauss_cannon', 5],
+                    ['rocket_launcher', 20],
+                ],
+                self::SUBTYPE_DEFENSIVE => [
+                    ['large_shield_dome', 1],
+                    ['small_shield_dome', 1],
+                    ['plasma_turret', 5],
+                    ['gauss_cannon', 10],
+                    ['heavy_laser', 15],
+                    ['light_laser', 25],
+                    ['rocket_launcher', 40],
+                    ['anti_ballistic_missile', 10],
+                    ['pathfinder', 5],
+                    ['recycler', 10],
+                    ['large_cargo', 15],
+                    ['solar_satellite', 10],
+                    ['espionage_probe', 15],
+                ],
+                default => [ // EQUILIBRE
+                    ['pathfinder', 8],
+                    ['espionage_probe', 25],
+                    ['recycler', 15],
+                    ['large_cargo', 15],
+                    ['small_cargo', 20],
+                    ['cruiser', 8],
+                    ['battlecruiser', 5],
+                    ['solar_satellite', 10],
+                    ['large_shield_dome', 1],
+                    ['small_shield_dome', 1],
+                    ['plasma_turret', 2],
+                    ['gauss_cannon', 5],
+                    ['rocket_launcher', 20],
+                ],
+            },
+            default => match ($subType) { // PROFILE_MINER
+                self::SUBTYPE_OFFENSIVE => [
+                    ['crawler', 10],
+                    ['large_cargo', 25],
+                    ['small_cargo', 30],
+                    ['cruiser', 10],
+                    ['light_fighter', 25],
+                    ['battle_ship', 5],
+                    ['recycler', 15],
+                    ['solar_satellite', 10],
+                    ['plasma_turret', 2],
+                    ['gauss_cannon', 5],
+                    ['rocket_launcher', 20],
+                ],
+                self::SUBTYPE_DEFENSIVE => [
+                    ['large_shield_dome', 1],
+                    ['small_shield_dome', 1],
+                    ['plasma_turret', 8],
+                    ['gauss_cannon', 15],
+                    ['heavy_laser', 25],
+                    ['light_laser', 50],
+                    ['rocket_launcher', 80],
+                    ['anti_ballistic_missile', 15],
+                    ['crawler', 10],
+                    ['large_cargo', 20],
+                    ['small_cargo', 20],
+                    ['recycler', 10],
+                    ['solar_satellite', 15],
+                ],
+                default => [ // EQUILIBRE
+                    ['crawler', 8],
+                    ['large_cargo', 15],
+                    ['small_cargo', 20],
+                    ['solar_satellite', 10],
+                    ['large_shield_dome', 1],
+                    ['small_shield_dome', 1],
+                    ['plasma_turret', 4],
+                    ['gauss_cannon', 8],
+                    ['light_laser', 20],
+                    ['rocket_launcher', 30],
+                    ['cruiser', 5],
+                    ['light_fighter', 15],
+                    ['recycler', 15],
+                ],
+            },
+        };
+
+        if ($planetService->energy()->get() < 0 && $planetService->getPlanetTempMax() > -40) {
+            $satEnergy = max(1, (int) floor(($planetService->getPlanetTempMax() + 140) / 6));
+            $satsNeeded = min(2500, (int) ceil((abs($planetService->energy()->get()) * 1.15) / $satEnergy));
+            array_unshift($urgentPriorities, ['solar_satellite', $satsNeeded]);
+        }
+
+        $allPriorities = array_merge($urgentPriorities, $shipPriorities);
+
+        foreach ($allPriorities as [$unitName, $baseAmount]) {
+            $object = $this->objectService->getObjectByMachineName($unitName);
+
+            // Ne pas empiler le même type d'unité s'il est déjà en file d'attente
+            if (in_array($object->id, $alreadyQueuedObjectIds, true)) {
+                continue;
+            }
+
+            // Vérification des quotas défensifs
+            if (isset($defenseCaps[$unitName])) {
+                $currentAmount = $planetService->getObjectAmount($unitName);
+                if ($currentAmount >= $defenseCaps[$unitName]) {
+                    continue;
+                }
+            }
+
+            // Plafonnement des transporteurs pour réinvestir dans le combat/tech
+            if (($unitName === 'small_cargo' || $unitName === 'large_cargo') && $currentCargoCount >= $cargoSoftCap) {
+                continue;
+            }
+
+            $reqMet = $this->objectService->objectRequirementsMet($unitName, $planetService)
+                && ObjectService::objectCharacterClassMet($unitName, $planetService);
+
+            if (!$reqMet) {
+                continue;
+            }
+
+            $maxBuildable = ObjectService::getObjectMaxBuildAmount($unitName, $planetService, true);
+            if ($maxBuildable <= 0) {
+                continue;
+            }
+
+            // Single build units (shield domes)
+            if ($unitName === 'small_shield_dome' || $unitName === 'large_shield_dome') {
+                $amountToBuild = 1;
+            } elseif ($unitName === 'crawler') {
+                $surplusEnergy = $planetService->energy()->get();
+                if ($surplusEnergy < 50) {
+                    continue;
+                }
+                // Crawler cap for planet bounded by both mine levels and surplus energy
+                $maxUsefulCrawlers = ($planetService->getObjectLevel('metal_mine')
+                    + $planetService->getObjectLevel('crystal_mine')
+                    + $planetService->getObjectLevel('deuterium_synthesizer')) * 8;
+                $currentCrawlers = $planetService->getObjectAmount('crawler');
+                if ($currentCrawlers >= $maxUsefulCrawlers) {
+                    continue;
+                }
+                $neededCrawlers = min($maxUsefulCrawlers - $currentCrawlers, (int) floor($surplusEnergy / 50));
+                if ($neededCrawlers <= 0) {
+                    continue;
+                }
+                $amountToBuild = min($maxBuildable, min($neededCrawlers, (int)max($baseAmount, floor($maxBuildable * $budgetRatio))));
+            } else {
+                $maxBatch = match ($unitName) {
+                    'deathstar' => 1,
+                    'reaper', 'destroyer', 'bomber', 'battlecruiser', 'battle_ship', 'plasma_turret', 'gauss_cannon' => 50,
+                    'cruiser', 'recycler', 'large_cargo', 'heavy_fighter', 'heavy_laser', 'anti_ballistic_missile' => 250,
+                    default => 2500, // light_fighter, small_cargo, espionage_probe, rocket_launcher, light_laser, solar_satellite
+                };
+                $scaledAmount = (int)max($baseAmount, floor($maxBuildable * $budgetRatio));
+                $amountToBuild = min($maxBuildable, min($maxBatch, max(1, $scaledAmount)));
+            }
+
+            if ($amountToBuild <= 0) {
+                continue;
+            }
+
+            $this->unitQueueService->add($planetService, $object->id, $amountToBuild);
+            if ($logger) {
+                $logger("   🚀 Production d'unités (Équilibrée) : {$amountToBuild}x {$object->title} sur {$planetService->getPlanetName()} (Max finançable : {$maxBuildable})");
+            }
+            $this->logJson('BOT_ACTION_SHIPYARD', [
+                'bot' => $playerService->getUsername(),
+                'planet' => $planetService->getPlanetName(),
+                'unit' => $object->title,
+                'amount' => $amountToBuild,
+            ]);
+            break;
+        }
+    }
+
+    /**
+     * Throttle or restore crawler percentage to avoid energy deficits caused by crawlers.
+     *
+     * @param PlanetService $planetService
+     * @param (callable(string): void)|null $logger
+     */
+    private function manageBotCrawlerEnergy(PlanetService $planetService, callable|null $logger = null): void
+    {
+        $crawlerCount = $planetService->getObjectAmount('crawler');
+        if ($crawlerCount <= 0) {
+            return;
+        }
+
+        $maxUseful = ($planetService->getObjectLevel('metal_mine')
+            + $planetService->getObjectLevel('crystal_mine')
+            + $planetService->getObjectLevel('deuterium_synthesizer')) * 8;
+        $effectiveCrawlers = min($crawlerCount, $maxUseful);
+        if ($effectiveCrawlers <= 0) {
+            return;
+        }
+
+        $energyPerStep = $effectiveCrawlers * 5;
+        $currentPct = $planetService->getBuildingPercent('crawler');
+        $energy = $planetService->energy()->get();
+        $crawlerObj = $this->objectService->getObjectByMachineName('crawler');
+
+        if ($energy < 0 && $currentPct > 0) {
+            $stepsToDrop = (int) ceil(abs($energy) / $energyPerStep);
+            $targetPct = max(0, $currentPct - $stepsToDrop);
+            if ($targetPct < $currentPct) {
+                $planetService->setBuildingPercent($crawlerObj->id, $targetPct, true);
+                if ($logger) {
+                    $logger("   ⚡ Régulation des foreuses : {$currentPct}0% -> {$targetPct}0% sur {$planetService->getPlanetName()}");
+                }
+            }
+        } elseif ($energy >= $energyPerStep && $currentPct < 10) {
+            $stepsToAdd = (int) floor($energy / $energyPerStep);
+            $targetPct = min(10, $currentPct + $stepsToAdd);
+            if ($targetPct > $currentPct) {
+                $planetService->setBuildingPercent($crawlerObj->id, $targetPct, true);
+            }
+        }
+    }
+
+    private function processBotInventoryUsage(PlayerService $playerService, PlanetService $planetService, string $profile, callable|null $logger = null): void
+    {
+        try {
+            $user = $playerService->getUser();
+            if (!isset($this->botInventoryCache[$user->id])) {
+                $this->botInventoryCache[$user->id] = UserItem::where('user_id', $user->id)
+                    ->where('amount', '>', 0)
+                    ->get();
+            }
+            $items = $this->botInventoryCache[$user->id];
+
+            if ($items->isEmpty()) {
+                return;
+            }
+
+            /** @var ItemService $itemService */
+            $itemService = resolve(ItemService::class);
+            $activeItems = array_map(
+                static fn (PlanetActiveItem $item): string => $item->item_ref,
+                $planetService->getActiveItems()->all()
+            );
+
+            $queuedBuildingsCount = $this->buildingQueueService->retrieveQueue($planetService)->count();
+            $remainingFields = $planetService->getPlanetFieldMax() - ($planetService->getBuildingCount() + $queuedBuildingsCount);
+
+            foreach ($items as $userItem) {
+                $itemInfo = $itemService->getItemByRef($userItem->item_ref);
+                if ($itemInfo === null) {
+                    continue;
+                }
+
+                $nameKey = $itemInfo['name_key'] ?? '';
+                $shouldActivate = false;
+
+                // 0. Field extensions when planet or moon is nearly saturated
+                if ($nameKey === 'fields_planet' && !$planetService->isMoon() && $remainingFields <= 2) {
+                    $shouldActivate = true;
+                } elseif ($nameKey === 'fields_moon' && $planetService->isMoon() && $remainingFields <= 1) {
+                    $shouldActivate = true;
+                }
+                // 1. Resource boosters
+                elseif (str_contains($nameKey, 'booster') || str_contains($nameKey, 'metal') || str_contains($nameKey, 'crystal') || str_contains($nameKey, 'deuterium')) {
+                    if (!in_array($userItem->item_ref, $activeItems, true)) {
+                        $shouldActivate = true;
+                    }
+                }
+                // 2. Kraken (Building acceleration)
+                elseif (str_contains($nameKey, 'kraken')) {
+                    if ($this->buildingQueueService->retrieveQueueItems($planetService)->isNotEmpty()) {
+                        $shouldActivate = true;
+                    }
+                }
+                // 3. Newtron (Research acceleration)
+                elseif (str_contains($nameKey, 'newtron')) {
+                    if ($this->researchQueueService->retrieveQueueItemsForPlayer($playerService)->isNotEmpty()) {
+                        $shouldActivate = true;
+                    }
+                }
+                // 4. Detroid (Shipyard acceleration)
+                elseif (str_contains($nameKey, 'detroid')) {
+                    if ($this->unitQueueService->retrieveQueueItems($planetService)->isNotEmpty()) {
+                        $shouldActivate = true;
+                    }
+                }
+
+                if ($shouldActivate) {
+                    $result = $itemService->activateItem($playerService, $planetService, $userItem->item_ref);
+                    if ($result['success']) {
+                        unset($this->botInventoryCache[$user->id]);
+                        $title = $itemInfo['title'] ?? $itemInfo['name_key'];
+                        if ($logger) {
+                            $logger("   🧪 [Inventaire] Activation d'objet : {$title} sur {$planetService->getPlanetName()}");
+                        }
+                        $this->logJson('BOT_ACTION_ITEM_ACTIVATION', [
+                            'bot' => $playerService->getUsername(),
+                            'planet' => $planetService->getPlanetName(),
+                            'item' => $title,
+                            'item_ref' => $userItem->item_ref,
+                        ]);
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable $e) {
+            $this->logJson('INVENTORY_USAGE_ERROR', ['bot_id' => $playerService->getId()], $e);
+        }
+    }
+
+    /**
+     * Débloque une planète saturée en achetant une extension de cases (AM) ou en démolissant un bâtiment redondant.
+     */
+    private function manageFullPlanetFields(PlayerService $playerService, PlanetService $planetService, callable|null $logger = null): void
+    {
+        if ($planetService->isMoon()) {
+            return;
+        }
+
+        $queue = $this->buildingQueueService->retrieveQueue($planetService);
+        $queuedCount = $queue->count();
+        $remainingFields = $planetService->getPlanetFieldMax() - ($planetService->getBuildingCount() + $queuedCount);
+        if ($remainingFields > 1) {
+            return;
+        }
+
+        $hasTerraformerUnlocked = $planetService->getObjectLevel('nano_factory') >= 1
+            && $playerService->getResearchLevel('energy_technology') >= 12
+            && $planetService->energy()->get() >= 0;
+
+        // If 1 field is reserved and terraformer is unlocked/already in queue, let normal build handle it
+        if ($remainingFields === 1 && $hasTerraformerUnlocked) {
+            return;
+        }
+
+        // 1. Purchase & activate Planet Fields item if Dark Matter reserve permits (keep >= 50k DM buffer)
+        /** @var ItemService $itemService */
+        $itemService = resolve(ItemService::class);
+        $economySpeed = max(1, $this->resolveEconomySpeed());
+        $user = $playerService->getUser();
+        foreach (['e103_planet_fields_gold', 'e102_planet_fields_silver', 'e101_planet_fields_bronze'] as $itemRef) {
+            $item = $itemService->getItemByRef($itemRef);
+            if ($item === null) {
+                continue;
+            }
+            $price = $itemService->getItemPrice($item, $economySpeed);
+            if ($playerService->getDarkMatter() < ($price + 50000)) {
+                continue;
+            }
+            $buy = $itemService->buyItem($playerService, $itemRef, $economySpeed);
+            if (!empty($buy['success'])) {
+                unset($this->botInventoryCache[$user->id]);
+                $activate = $itemService->activateItem($playerService, $planetService, $itemRef);
+                if (!empty($activate['success'])) {
+                    if ($logger) {
+                        $logger("   📦 [Boutique] Extension de cases {$itemRef} activée sur {$planetService->getPlanetName()}");
+                    }
+                    $this->logJson('BOT_ACTION_PLANET_FIELD_ITEM', [
+                        'bot' => $playerService->getUsername(),
+                        'planet' => $planetService->getPlanetName(),
+                        'item_ref' => $itemRef,
+                        'dm_cost' => $price,
+                    ]);
+                    return;
+                }
+            }
+        }
+
+        if ($queuedCount > 0) {
+            return;
+        }
+
+        // 2. Lossless downgrade when queue is empty: empty missile_silo >=2 first, then redundant solar_plant covered by fusion/satellites
+        $siloLevel = $planetService->getObjectLevel('missile_silo');
+        if (
+            $siloLevel >= 2
+            && $planetService->getObjectAmount('interplanetary_missile') === 0
+            && $planetService->getObjectAmount('anti_ballistic_missile') === 0
+            && $this->tryQueueBuildingDowngrade($playerService, $planetService, 'missile_silo', $siloLevel, $logger)
+        ) {
+            return;
+        }
+
+        $solarLevel = $planetService->getObjectLevel('solar_plant');
+        if ($solarLevel >= 1) {
+            $currSolarEnergy = (int) floor(20 * $solarLevel * pow(1.1, $solarLevel));
+            $prevSolarEnergy = ($solarLevel - 1) > 0 ? (int) floor(20 * ($solarLevel - 1) * pow(1.1, $solarLevel - 1)) : 0;
+            $solarDrop = max(1, $currSolarEnergy - $prevSolarEnergy);
+            if ($planetService->energy()->get() >= ($solarDrop + 250)) {
+                $this->tryQueueBuildingDowngrade($playerService, $planetService, 'solar_plant', $solarLevel, $logger);
+            }
+        }
+    }
+
+    private function tryQueueBuildingDowngrade(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        string $machineName,
+        int $currentLevel,
+        callable|null $logger = null
+    ): bool {
+        if ($currentLevel <= 0) {
+            return false;
+        }
+
+        $buildingObj = $this->objectService->getObjectByMachineName($machineName);
+        $downgradePrice = ObjectService::getObjectDowngradePrice($machineName, $planetService, $currentLevel);
+        if (!$planetService->hasResources($downgradePrice)) {
+            return false;
+        }
+
+        $this->buildingQueueService->addDowngrade($planetService, $buildingObj->id);
+        BuildingQueueService::clearCache($planetService->getPlanetId());
+        if ($logger) {
+            $logger("   🧨 [Démolition] {$machineName} nv.{$currentLevel} -> " . ($currentLevel - 1) . " sur {$planetService->getPlanetName()}");
+        }
+        $this->logJson('BOT_ACTION_DOWNGRADE', [
+            'bot' => $playerService->getUsername(),
+            'planet' => $planetService->getPlanetName(),
+            'building' => $machineName,
+            'from_level' => $currentLevel,
+        ]);
+
+        return true;
+    }
+
+    private function resolveEconomySpeed(): int
+    {
+        try {
+            return (int) resolve(SettingsService::class)->economySpeed();
+        } catch (Throwable) {
+            return 1;
+        }
+    }
+
+    /**
+     * Gère l'évolution des formes de vie sur la planète d'un bot.
+     * Règle : Humains par défaut avant d'en découvrir d'autres via exploration/expéditions.
+     */
+    private function processBotLifeforms(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        string $profile,
+        callable|null $logger = null,
+        int &$turnActions = 0,
+        int $maxActionsPerTurn = 15,
+        float|null $turnDeadline = null
+    ): void {
+        /** @var LifeformService $lifeformService */
+        $lifeformService = app(LifeformService::class);
+        $planet = $planetService->getPlanet();
+        $user = $playerService->getUser();
+
+        $lifeform = $lifeformService->getLifeform($planet);
+        $discovered = $lifeformService->getDiscoveredSpecies($user);
+
+        $preferredType = match ($profile) {
+            self::PROFILE_MINER => LifeformType::ROCKTAL,
+            self::PROFILE_RAIDER => LifeformType::MECHAS,
+            self::PROFILE_SCIENTIST => LifeformType::KAELESH,
+            default => LifeformType::HUMANS,
+        };
+
+        // 1. Choix / Transition de l'espèce
+        // Règle AGENTS.md : Défaut Humains avant découverte. Si l'espèce préférée est découverte, l'adopter.
+        if ($lifeform->lifeform_type === LifeformType::NONE) {
+            $chosenType = in_array($preferredType->value, $discovered, true) ? $preferredType : LifeformType::HUMANS;
+            $lifeformService->chooseSpecies($planet, $chosenType);
+            if ($logger) {
+                $logger("   🧬 [Forme de vie] Adoption initiale de l'espèce {$chosenType->getName()} sur {$planetService->getPlanetName()}");
+            }
+            $lifeform = $lifeformService->getLifeform($planet);
+        } elseif ($lifeform->lifeform_type === LifeformType::HUMANS && in_array($preferredType->value, $discovered, true)) {
+            // Le bot a découvert sa race de spécialité (Rock'tal / Méchas / Kaelesh) -> transition de la planète
+            $lifeformService->chooseSpecies($planet, $preferredType);
+            if ($logger) {
+                $logger("   🧬 [Forme de vie] Transition vers l'espèce spécialisée {$preferredType->getName()} sur {$planetService->getPlanetName()}");
+            }
+            $lifeform = $lifeformService->getLifeform($planet);
+        }
+
+        // 2. Développement des bâtiments de forme de vie essentiels et avancés
+        $maxLfUpgrades = max(1, (int) config('bots.max_lifeform_upgrades_per_planet', 1));
+        $buildingObjects = ObjectService::getLifeformBuildingObjectsByType($lifeform->lifeform_type);
+        if (!empty($buildingObjects)) {
+            usort($buildingObjects, fn ($a, $b) => $a->slot_index <=> $b->slot_index);
+
+            $lfBuildingUpgrades = 0;
+            for ($lfPass = 0; $lfPass < $maxLfUpgrades && $turnActions < $maxActionsPerTurn; $lfPass++) {
+                if ($turnDeadline !== null && microtime(true) >= $turnDeadline) {
+                    break;
+                }
+                $upgradedOne = false;
+                foreach ($buildingObjects as $candidate) {
+                    // Vérifier les prérequis de ce bâtiment
+                    $reqsMet = true;
+                    if (!empty($candidate->requirements)) {
+                        foreach ($candidate->requirements as $req) {
+                            $reqObj = ObjectService::getObjectByMachineName($req->object_machine_name);
+                            $curLvl = $lifeformService->getBuildingLevel($planet, $reqObj->id);
+                            if ($curLvl < $req->level) {
+                                $reqsMet = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!$reqsMet) {
+                        continue;
+                    }
+
+                    $cost = $lifeformService->getBuildingPrice($planet, $candidate->id);
+                    $hasResources = $planetService->metal()->get() >= $cost->metal->get()
+                        && $planetService->crystal()->get() >= $cost->crystal->get()
+                        && $planetService->deuterium()->get() >= $cost->deuterium->get();
+
+                    // Budget modéré : max 50% des réserves actuelles
+                    $isAffordable = ($cost->metal->get() <= $planetService->metal()->get() * 0.5)
+                        && ($cost->crystal->get() <= $planetService->crystal()->get() * 0.5);
+
+                    if ($hasResources && $isAffordable) {
+                        $planetService->deductResources($cost);
+                        $lifeformService->upgradeBuilding($planet, $candidate->id);
+                        $turnActions++;
+                        $lfBuildingUpgrades++;
+                        $upgradedOne = true;
+
+                        // Gain XP (1% des ressources dépensées)
+                        $xpGained = max(1, (int) floor($cost->sum() / 100));
+                        $lifeformService->addRaceXp($user, $lifeform->lifeform_type, $xpGained);
+
+                        $newLevel = $lifeformService->getBuildingLevel($planet, $candidate->id);
+                        if ($logger) {
+                            $logger("   🧬 [Forme de vie] Construction {$candidate->title} (Slot {$candidate->slot_index}) -> Niv. {$newLevel} (+{$xpGained} XP)");
+                        }
+                        break;
+                    }
+                }
+                if (!$upgradedOne || $lfBuildingUpgrades >= $maxLfUpgrades) {
+                    break;
+                }
+            }
+        }
+
+        // 3. Recherche des technologies de forme de vie débloquées
+        $slotsToEvaluate = range(1, 18);
+        $lfTechUpgrades = 0;
+        foreach ($slotsToEvaluate as $slotIndex) {
+            if ($lfTechUpgrades >= $maxLfUpgrades || $turnActions >= $maxActionsPerTurn) {
+                break;
+            }
+            if ($turnDeadline !== null && microtime(true) >= $turnDeadline) {
+                break;
+            }
+            if (!$lifeformService->isSlotUnlocked($planet, $slotIndex)) {
+                continue;
+            }
+
+            $info = $lifeformService->getTechSlotInfo($planet, $slotIndex);
+            if ($info['tech_id'] === null) {
+                $nativeTech = ObjectService::getLifeformTechObjectBySlot($lifeform->lifeform_type, $slotIndex);
+                if ($nativeTech !== null) {
+                    $lifeformService->selectTechForSlot($planet, $slotIndex, $nativeTech->id);
+                    $info = $lifeformService->getTechSlotInfo($planet, $slotIndex);
+                }
+            }
+
+            if ($info['tech_id'] === null) {
+                continue;
+            }
+
+            $techPrice = $lifeformService->getTechPrice($planet, $slotIndex);
+            $hasResources = $planetService->hasResources($techPrice);
+
+            // Pour le slot 1 : priorité maximale si niveau 0 (coût très bas, débloque l'ambassadeur)
+            $isPrioritarySlot1 = ($slotIndex === 1 && $info['level'] === 0);
+            $isAffordable = $isPrioritarySlot1
+                || ($techPrice->metal->get() <= $planetService->metal()->get() * 0.4
+                    && $techPrice->crystal->get() <= $planetService->crystal()->get() * 0.4
+                    && $techPrice->deuterium->get() <= $planetService->deuterium()->get() * 0.4);
+
+            if ($hasResources && $isAffordable) {
+                try {
+                    $planetService->deductResources($techPrice);
+                    $lifeformService->upgradeTech($planet, $slotIndex);
+                    $turnActions++;
+                    $lfTechUpgrades++;
+
+                    $xpGain = max(1, (int) floor($techPrice->sum() / 100));
+                    $lifeformService->addRaceXp($user, $lifeform->lifeform_type, $xpGain);
+
+                    $updatedInfo = $lifeformService->getTechSlotInfo($planet, $slotIndex);
+                    $techObj = ObjectService::getObjectById($info['tech_id']);
+                    $techTitle = $techObj->title;
+
+                    if ($logger) {
+                        $logger("   🔬 [Technologie FV] Recherche {$techTitle} (Slot {$slotIndex}) -> Niv. {$updatedInfo['level']}");
+                    }
+                    $this->logJson('BOT_ACTION_LIFEFORM_TECH', [
+                        'bot' => $playerService->getUsername(),
+                        'planet' => $planetService->getPlanetName(),
+                        'slot' => $slotIndex,
+                        'tech' => $techTitle,
+                        'level' => $updatedInfo['level'],
+                    ]);
+                } catch (Throwable $e) {
+                    // Erreur ignorée
+                }
+            }
+        }
+
+        // 4. Découverte de formes de vie dans la galaxie
+        if ($planetService->deuterium()->get() >= 5000
+            && $lifeformService->getDiscoveryCountToday($user) < 50
+            && $lifeformService->hasAmbassadorTech($user)
+        ) {
+            $discoveryCost = new Resources(5000, 1000, 500, 0);
+            for ($attempt = 0; $attempt < 2; $attempt++) {
+                if (!$planetService->hasResources($discoveryCost) || $lifeformService->getDiscoveryCountToday($user) >= 50) {
+                    break;
+                }
+
+                $target = null;
+                for ($t = 0; $t < 5; $t++) {
+                    $candidateTarget = new Coordinate(rand(1, 9), rand(1, 499), rand(1, 15));
+                    $check = $lifeformService->canDiscover($user, $candidateTarget);
+                    if ($check['can']) {
+                        $target = $candidateTarget;
+                        break;
+                    }
+                }
+
+                if ($target !== null) {
+                    try {
+                        $result = $lifeformService->executeDiscovery($planet, $target);
+                        $planetService->reloadPlanet();
+
+                        if ($logger) {
+                            $logger("   🛰️ [Exploration LF] Cible {$target->asString()} : {$result['message']}");
+                        }
+                        $this->logJson('BOT_ACTION_LIFEFORM_DISCOVERY', [
+                            'bot' => $playerService->getUsername(),
+                            'planet' => $planetService->getPlanetName(),
+                            'target' => $target->asString(),
+                            'result' => $result['result_type'],
+                            'message' => $result['message'],
+                        ]);
+                    } catch (Throwable $e) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private function processBotGlobalFleetActions(
+        PlayerService $playerService,
+        string $profile,
+        callable|null $logger = null,
+        int &$turnActions = 0,
+        int $maxActionsPerTurn = 15,
+        float|null $turnDeadline = null,
+        float $expeditionAppetite = 1.0,
+        bool $isAutonomousAi = false
+    ): void {
+        if ($isAutonomousAi && $expeditionAppetite < 0.15) {
+            return;
+        }
+        // 1. Keep at least 1 fleet slot reserved for emergency/fleetsave
+        $freeSlots = $playerService->getFleetSlotsMax() - $playerService->getFleetSlotsInUse();
+        if ($freeSlots <= 1) {
+            return;
+        }
+
+        $planets = $playerService->planets->allPlanets();
+        if ($planets === []) {
+            return;
+        }
+
+        // 2. Saturate available expedition slots in parallel up to configured turn limit (Astrophysics Lv.1+ required)
+        if ($playerService->getResearchLevel('astrophysics') < 1) {
+            return;
+        }
+
+        $expSlotsInUse = $playerService->getExpeditionSlotsInUse();
+        $maxExpSlots = $playerService->getExpeditionSlotsMax();
+        $baseExpCap = max(1, (int) config('bots.max_expeditions_per_turn', 1));
+        $maxExpThisTurn = $isAutonomousAi
+            ? max(1, (int) round($baseExpCap * (0.25 + 0.75 * $expeditionAppetite)))
+            : $baseExpCap;
+        $expLaunchedThisTurn = 0;
+
+        $planetCount = count($planets);
+        for ($wave = 0; $wave < $maxExpSlots && $expSlotsInUse < $maxExpSlots && $expLaunchedThisTurn < $maxExpThisTurn && $turnActions < $maxActionsPerTurn; $wave++) {
+            if ($turnDeadline !== null && microtime(true) >= $turnDeadline) {
+                break;
+            }
+            $launchedThisWave = false;
+
+            for ($idx = 0; $idx < $planetCount && $expSlotsInUse < $maxExpSlots && $expLaunchedThisTurn < $maxExpThisTurn && $turnActions < $maxActionsPerTurn; $idx++) {
+                $freeSlots = $playerService->getFleetSlotsMax() - $playerService->getFleetSlotsInUse();
+                if ($freeSlots <= 1) {
+                    break 2;
+                }
+
+                $planet = $planets[($idx + $wave) % $planetCount];
+                $cargos = $planet->getObjectAmount('small_cargo') + $planet->getObjectAmount('large_cargo');
+                if ($cargos <= 0) {
+                    continue;
+                }
+
+                $units = new UnitCollection();
+                if ($planet->getObjectAmount('large_cargo') > 0) {
+                    $units->addUnit($this->objectService->getUnitObjectByMachineName('large_cargo'), min(5, $planet->getObjectAmount('large_cargo')));
+                } elseif ($planet->getObjectAmount('small_cargo') > 0) {
+                    $units->addUnit($this->objectService->getUnitObjectByMachineName('small_cargo'), min(10, $planet->getObjectAmount('small_cargo')));
+                }
+
+                if ($planet->getObjectAmount('espionage_probe') > 0) {
+                    $units->addUnit($this->objectService->getUnitObjectByMachineName('espionage_probe'), 1);
+                }
+
+                if (($profile === self::PROFILE_SCIENTIST || $playerService->getUser()->character_class === CharacterClass::DISCOVERER->value)
+                    && $planet->getObjectAmount('pathfinder') > 0) {
+                    $units->addUnit($this->objectService->getUnitObjectByMachineName('pathfinder'), 1);
+                } elseif ($profile === self::PROFILE_RAIDER || $playerService->getUser()->character_class === CharacterClass::GENERAL->value) {
+                    if ($planet->getObjectAmount('cruiser') > 0) {
+                        $units->addUnit($this->objectService->getUnitObjectByMachineName('cruiser'), 1);
+                    } elseif ($planet->getObjectAmount('heavy_fighter') > 0) {
+                        $units->addUnit($this->objectService->getUnitObjectByMachineName('heavy_fighter'), 1);
+                    }
+                }
+
+                $depletionService = resolve(ExpeditionDepletionService::class);
+                $targetSystem = $depletionService->findBestExpeditionSystem(
+                    $planet->getPlanetCoordinates()->galaxy,
+                    $planet->getPlanetCoordinates()->system,
+                    3
+                );
+
+                $coord = new Coordinate(
+                    $planet->getPlanetCoordinates()->galaxy,
+                    $targetSystem,
+                    16
+                );
+
+                if (!$this->fleetDispatchGuard->canDispatch($planet, $coord, PlanetType::Planet, 15, $units, null, 10.0, 1)) {
+                    continue;
+                }
+
+                try {
+                    $this->fleetMissionService->createNewFromPlanet(
+                        planet: $planet,
+                        targetCoordinate: $coord,
+                        targetType: PlanetType::Planet,
+                        missionType: 15, // Expedition
+                        units: $units,
+                        resources: new Resources(0, 0, 0, 0),
+                        speedPercent: 10.0,
+                        holdingHours: 1,
+                        parent_id: 0,
+                        retreatAfterDefenderRetreat: false
+                    );
+                    PlayerService::clearFleetSlotCache();
+                    $expSlotsInUse++;
+                    $expLaunchedThisTurn++;
+                    $turnActions++;
+                    $launchedThisWave = true;
+
+                    if ($logger) {
+                        $logger("   🌌 Expédition lancée depuis {$planet->getPlanetName()} vers {$coord->asString()}");
+                    }
+                    $this->logJson('BOT_ACTION_EXPEDITION', [
+                        'bot' => $playerService->getUsername(),
+                        'planet' => $planet->getPlanetName(),
+                        'target' => $coord->asString(),
+                        'ships' => $units->getAmount(),
+                    ]);
+                } catch (Throwable $e) {
+                    $this->logJson('EXPEDITION_LAUNCH_ERROR', ['planet' => $planet->getPlanetName()], $e);
+                }
+            }
+
+            if (!$launchedThisWave) {
+                break;
+            }
+        }
+    }
+
+    /**
+     * Analyse et envoie des flottes d'exploration vers les anomalies spatiales locales actives.
+     */
+    private function processBotAnomalyExploration(PlayerService $playerService, string $profile, callable|null $logger = null): void
+    {
+        $allowedTypes = match ($profile) {
+            self::PROFILE_MINER => [GalaxyAnomaly::TYPE_ANCIENT_WRECKAGE],
+            default => [GalaxyAnomaly::TYPE_ANCIENT_WRECKAGE, GalaxyAnomaly::TYPE_GRAVITATIONAL_RIFT],
+        };
+
+        if ($playerService->getFleetSlotsInUse() >= $playerService->getFleetSlotsMax()) {
+            return;
+        }
+
+        if ($playerService->getResearchLevel('astrophysics') < 1) {
+            return;
+        }
+
+        if ($playerService->getExpeditionSlotsInUse() >= $playerService->getExpeditionSlotsMax()) {
+            return;
+        }
+
+        $planets = $playerService->planets->allPlanets();
+
+        foreach ($planets as $planet) {
+            $coords = $planet->getPlanetCoordinates();
+
+            $anomaly = GalaxyAnomaly::active()
+                ->forSystem($coords->galaxy, $coords->system)
+                ->notDepleted()
+                ->whereIn('type', $allowedTypes)
+                ->first();
+
+            if ($anomaly === null) {
+                continue;
+            }
+
+            $cargos = $planet->getObjectAmount('small_cargo') + $planet->getObjectAmount('large_cargo');
+            if ($cargos <= 0) {
+                continue;
+            }
+
+            $units = new UnitCollection();
+            if ($planet->getObjectAmount('large_cargo') > 0) {
+                $units->addUnit($this->objectService->getUnitObjectByMachineName('large_cargo'), min(5, $planet->getObjectAmount('large_cargo')));
+            } elseif ($planet->getObjectAmount('small_cargo') > 0) {
+                $units->addUnit($this->objectService->getUnitObjectByMachineName('small_cargo'), min(10, $planet->getObjectAmount('small_cargo')));
+            }
+
+            if ($planet->getObjectAmount('cruiser') > 0) {
+                $units->addUnit($this->objectService->getUnitObjectByMachineName('cruiser'), 1);
+            }
+
+            if ($planet->getObjectAmount('espionage_probe') > 0) {
+                $units->addUnit($this->objectService->getUnitObjectByMachineName('espionage_probe'), 1);
+            }
+
+            if ($units->getAmount() === 0 || !$units->hasNonEspionageUnit()) {
+                continue;
+            }
+
+            $targetCoord = new Coordinate(
+                $anomaly->galaxy,
+                $anomaly->system,
+                $anomaly->position
+            );
+
+            if (!$this->fleetDispatchGuard->canDispatch($planet, $targetCoord, PlanetType::Planet, 15, $units, null, 1.0, 1)) {
+                continue;
+            }
+
+            try {
+                retry(3, function () use ($planet, $targetCoord, $units): void {
+                    $this->fleetMissionService->createNewFromPlanet(
+                        planet: $planet,
+                        targetCoordinate: $targetCoord,
+                        targetType: PlanetType::Planet,
+                        missionType: 15, // Expedition
+                        units: $units,
+                        resources: new Resources(0, 0, 0, 0),
+                        speedPercent: 1.0,
+                        holdingHours: 1,
+                        parent_id: 0,
+                        retreatAfterDefenderRetreat: false
+                    );
+                });
+
+                PlayerService::clearFleetSlotCache();
+
+                if ($logger) {
+                    $logger("   🌌 [Anomalie] Exploration de '{$anomaly->type}' lancée depuis {$planet->getPlanetName()} vers {$targetCoord->asString()}");
+                }
+
+                if ($playerService->getFleetSlotsInUse() >= $playerService->getFleetSlotsMax() ||
+                    $playerService->getExpeditionSlotsInUse() >= $playerService->getExpeditionSlotsMax()) {
+                    break;
+                }
+            } catch (Throwable $e) {
+                $this->logJson('ANOMALY_EXPEDITION_LAUNCH_ERROR', [
+                    'planet' => $planet->getPlanetName(),
+                    'anomaly_id' => $anomaly->id,
+                ], $e);
+            }
+        }
+    }
+
+    private function processBotAuctionBidding(PlayerService $playerService, string $profile, callable|null $logger = null): void
+    {
+        try {
+            /** @var AuctioneerService $auctioneerService */
+            $auctioneerService = resolve(AuctioneerService::class);
+            $auction = $auctioneerService->getCurrentAuction();
+
+            // If bot is already highest bidder, skip
+            if ($auction->highest_bidder_user_id === $playerService->getId()) {
+                return;
+            }
+
+            // If current bid is already too high (> 50,000 pts), skip to prevent overbidding
+            if ($auction->current_bid > 50000) {
+                return;
+            }
+
+            $currentBid = $auction->current_bid;
+            $minRequired = ($currentBid === 0) ? AuctioneerService::MINIMUM_INITIAL_BID : ($currentBid + AuctioneerService::MINIMUM_INCREMENT);
+
+            // Find richest planet
+            $richestPlanet = null;
+            $maxScore = 0;
+            foreach ($playerService->planets->allPlanets() as $planet) {
+                $resources = $planet->getResources();
+                $metal = (int)$resources->metal->get();
+                $crystal = (int)$resources->crystal->get();
+                $deuterium = (int)$resources->deuterium->get();
+
+                $totalPoints = $auctioneerService->calculateBidPoints($metal, $crystal, $deuterium);
+                if ($totalPoints > $maxScore) {
+                    $maxScore = $totalPoints;
+                    $richestPlanet = $planet;
+                }
+            }
+
+            if ($richestPlanet === null || $maxScore < $minRequired * 3) {
+                // Keep reserves, don't bid if total resources aren't at least 3x the required bid
+                return;
+            }
+
+            // Distribute bid across resources: 50% metal, 30% crystal, 20% deuterium
+            $metalPart = (int)ceil($minRequired * 0.50 / AuctioneerService::METAL_RATIO);
+            $crystalPart = (int)ceil($minRequired * 0.30 / AuctioneerService::CRYSTAL_RATIO);
+            $deutPart = (int)ceil($minRequired * 0.20 / AuctioneerService::DEUTERIUM_RATIO);
+
+            $planetRes = $richestPlanet->getResources();
+            if ($planetRes->metal->get() >= $metalPart && $planetRes->crystal->get() >= $crystalPart && $planetRes->deuterium->get() >= $deutPart) {
+                $result = $auctioneerService->placeBid($playerService, $metalPart, $crystalPart, $deutPart);
+                if ($result['success'] && $logger) {
+                    $logger("   🏛️ [Hôtel des ventes] Enchère de {$minRequired} pts placée pour {$auction->item_ref} par {$playerService->getUsername()}");
+                }
+            }
+        } catch (Throwable $e) {
+            $this->logJson('AUCTION_BIDDING_ERROR', ['bot_id' => $playerService->getId()], $e);
+        }
+    }
+
+    private function processBotOfficersAndDarkMatter(PlayerService $playerService, string $profile, callable|null $logger = null): void
+    {
+        $dm = $playerService->getDarkMatter();
+        if ($dm >= 10000 && !$playerService->hasCommander()) {
+            // Activate Commander if dark matter permits
+            try {
+                DB::table('users')->where('id', $playerService->getId())->update([
+                    'officer_commander_until' => Date::now()->addDays(7),
+                    'dark_matter' => DB::raw('dark_matter - 10000')
+                ]);
+                if ($logger) {
+                    $logger("   👑 Commandant activé pour 7 jours");
+                }
+            } catch (Throwable $e) {
+                $this->logJson('OFFICER_ACTIVATE_ERROR', ['bot_id' => $playerService->getId()], $e);
+            }
+        }
+    }
+
+    /**
+     * Rapatrie les excédents de ressources des colonies secondaires vers la colonie principale (fret logistique).
+     */
+    private function processBotResourceConsolidation(PlayerService $playerService, string $profile, callable|null $logger = null): void
+    {
+        $planets = $playerService->planets->allPlanets();
+        if (count($planets) < 2) {
+            return;
+        }
+
+        $freeSlots = $playerService->getFleetSlotsMax() - $playerService->getFleetSlotsInUse();
+        if ($freeSlots <= 1) { // Conserve at least 1 slot for emergency/fleetsave
+            return;
+        }
+
+        // 0. Targeted colony relief for energy-starved / resource-starved colonies
+        $activeTransportTargets = array_fill_keys(
+            FleetMission::where('user_id', $playerService->getId())
+                ->where('mission_type', 3)
+                ->where('processed', 0)
+                ->where('canceled', 0)
+                ->whereNotNull('planet_id_to')
+                ->pluck('planet_id_to')
+                ->all(),
+            true
+        );
+
+        foreach ($planets as $needy) {
+            if (($playerService->getFleetSlotsMax() - $playerService->getFleetSlotsInUse()) <= 1) {
+                break;
+            }
+            if (isset($activeTransportTargets[$needy->getPlanetId()])) {
+                continue;
+            }
+
+            $needsCrystal = $needy->energy()->get() < 0 || $needy->crystal()->get() < 20000;
+            $needsDeut = $needy->energy()->get() < 0 || $needy->deuterium()->get() < 20000;
+            if (!$needsCrystal && !$needsDeut) {
+                continue;
+            }
+
+            foreach ($planets as $donor) {
+                if ($donor->getPlanetId() === $needy->getPlanetId()) {
+                    continue;
+                }
+                $donor->reloadPlanet();
+                $donor->updateResources();
+                if ($donor->getObjectAmount('large_cargo') === 0 && $donor->getObjectAmount('small_cargo') === 0) {
+                    continue;
+                }
+
+                $sendCrystal = $needsCrystal && $donor->crystal()->get() > 200000 ? 75000 : 0;
+                $sendDeut = $needsDeut && $donor->deuterium()->get() > 200000 ? 50000 : 0;
+                if ($sendCrystal === 0 && $sendDeut === 0) {
+                    continue;
+                }
+
+                $totalRelief = $sendCrystal + $sendDeut;
+                $largeCargoObj = ObjectService::getUnitObjectByMachineName('large_cargo');
+                $smallCargoObj = ObjectService::getUnitObjectByMachineName('small_cargo');
+                $largeCap = $largeCargoObj->properties->capacity->calculate($playerService)->totalValue;
+                $smallCap = $smallCargoObj->properties->capacity->calculate($playerService)->totalValue;
+
+                $units = new UnitCollection();
+                $allocated = 0;
+                $availLarge = $donor->getObjectAmount('large_cargo');
+                if ($availLarge > 0 && $largeCap > 0) {
+                    $sendL = min($availLarge, (int) ceil($totalRelief / $largeCap));
+                    $units->addUnit($largeCargoObj, $sendL);
+                    $allocated += $sendL * $largeCap;
+                }
+                $availSmall = $donor->getObjectAmount('small_cargo');
+                if ($allocated < $totalRelief && $availSmall > 0 && $smallCap > 0) {
+                    $sendS = min($availSmall, (int) ceil(($totalRelief - $allocated) / $smallCap));
+                    $units->addUnit($smallCargoObj, $sendS);
+                    $allocated += $sendS * $smallCap;
+                }
+
+                if ($units->getAmount() === 0 || $allocated < $totalRelief) {
+                    continue;
+                }
+
+                $needyCoord = $needy->getPlanetCoordinates();
+                $reliefRes = new Resources(0, $sendCrystal, $sendDeut, 0);
+                if (!$this->fleetDispatchGuard->canDispatch($donor, $needyCoord, $needy->getPlanetType(), 3, $units, $reliefRes, 10.0, 0)) {
+                    continue;
+                }
+
+                try {
+                    $this->fleetMissionService->createNewFromPlanet(
+                        planet: $donor,
+                        targetCoordinate: $needyCoord,
+                        targetType: $needy->getPlanetType(),
+                        missionType: 3,
+                        units: $units,
+                        resources: $reliefRes,
+                        speedPercent: 10.0,
+                        holdingHours: 0,
+                        parent_id: 0,
+                        retreatAfterDefenderRetreat: false
+                    );
+                    PlayerService::clearFleetSlotCache();
+                    $activeTransportTargets[$needy->getPlanetId()] = true;
+                    if ($logger) {
+                        $logger("   🚑 [Secours Colonie] {$sendCrystal}C / {$sendDeut}D envoyés vers {$needy->getPlanetName()} depuis {$donor->getPlanetName()}");
+                    }
+                    break;
+                } catch (Throwable) {
+                    continue;
+                }
+            }
+        }
+
+        // Choose main destination planet (richest facility planet or homeworld)
+        $mainPlanet = $planets[0];
+        $maxFacilityScore = 0;
+        foreach ($planets as $p) {
+            $score = $p->getObjectLevel('research_lab') * 2 + $p->getObjectLevel('shipyard') + $p->getObjectLevel('nano_factory') * 3;
+            if ($score > $maxFacilityScore) {
+                $maxFacilityScore = $score;
+                $mainPlanet = $p;
+            }
+        }
+
+        $mainCoords = $mainPlanet->getPlanetCoordinates();
+        $activeTransportOrigins = array_fill_keys(
+            FleetMission::where('user_id', $playerService->getId())
+                ->where('planet_id_to', $mainPlanet->getPlanetId())
+                ->where('mission_type', 3)
+                ->where('processed', 0)
+                ->where('canceled', 0)
+                ->whereNotNull('planet_id_from')
+                ->pluck('planet_id_from')
+                ->all(),
+            true
+        );
+
+        foreach ($planets as $colony) {
+            if ($colony->getPlanetId() === $mainPlanet->getPlanetId()) {
+                continue;
+            }
+
+            $freeSlots = $playerService->getFleetSlotsMax() - $playerService->getFleetSlotsInUse();
+            if ($freeSlots <= 1) {
+                break;
+            }
+
+            // Check if there is already an active transport mission from this colony to main planet
+            if (isset($activeTransportOrigins[$colony->getPlanetId()])) {
+                continue;
+            }
+
+            $colony->reloadPlanet();
+            $colony->updateResources();
+
+            $metal = (float) $colony->metal()->get();
+            $crystal = (float) $colony->crystal()->get();
+            $deut = (float) $colony->deuterium()->get();
+
+            // Reserve safety buffer for colony's own development
+            $bufferMetal = 20000.0;
+            $bufferCrystal = 10000.0;
+            $bufferDeut = 10000.0;
+
+            $sendMetal = max(0.0, $metal - $bufferMetal);
+            $sendCrystal = max(0.0, $crystal - $bufferCrystal);
+            $sendDeut = max(0.0, $deut - $bufferDeut);
+
+            $totalToSend = $sendMetal + $sendCrystal + $sendDeut;
+            if ($totalToSend < 40000.0) {
+                continue;
+            }
+
+            // Calculate cargo ships needed
+            $largeCargoCount = $colony->getObjectAmount('large_cargo');
+            $smallCargoCount = $colony->getObjectAmount('small_cargo');
+            if ($largeCargoCount === 0 && $smallCargoCount === 0) {
+                continue;
+            }
+
+            $largeCargoObj = ObjectService::getUnitObjectByMachineName('large_cargo');
+            $smallCargoObj = ObjectService::getUnitObjectByMachineName('small_cargo');
+            $largeCap = $largeCargoObj->properties->capacity->calculate($playerService)->totalValue;
+            $smallCap = $smallCargoObj->properties->capacity->calculate($playerService)->totalValue;
+
+            $units = new UnitCollection();
+            $allocatedCap = 0;
+
+            if ($largeCargoCount > 0 && $largeCap > 0) {
+                $neededLarge = (int) ceil($totalToSend / $largeCap);
+                $sendLarge = min($largeCargoCount, $neededLarge);
+                $units->addUnit($largeCargoObj, $sendLarge);
+                $allocatedCap += $sendLarge * $largeCap;
+            }
+
+            if ($allocatedCap < $totalToSend && $smallCargoCount > 0 && $smallCap > 0) {
+                $neededSmall = (int) ceil(($totalToSend - $allocatedCap) / $smallCap);
+                $sendSmall = min($smallCargoCount, $neededSmall);
+                $units->addUnit($smallCargoObj, $sendSmall);
+                $allocatedCap += $sendSmall * $smallCap;
+            }
+
+            if ($units->getAmount() === 0 || $allocatedCap === 0) {
+                continue;
+            }
+
+            // Scale resources to actual cargo capacity
+            $ratio = min(1.0, (float) $allocatedCap / $totalToSend);
+            $actualMetal = (int) floor($sendMetal * $ratio);
+            $actualCrystal = (int) floor($sendCrystal * $ratio);
+            $actualDeut = (int) floor($sendDeut * $ratio);
+
+            $resourcesToSend = new Resources($actualMetal, $actualCrystal, $actualDeut, 0);
+
+            $consumption = (float) $this->fleetMissionService->calculateConsumption($colony, $units, $mainCoords, 0, 10.0);
+            $availableDeut = (float) $colony->deuterium()->get();
+            if ($availableDeut < $consumption) {
+                continue;
+            }
+
+            if ($availableDeut < ($actualDeut + $consumption)) {
+                // Adjust deut to cover fuel and safety buffer
+                $actualDeut = max(0, (int) floor($availableDeut - $consumption - $bufferDeut));
+            }
+
+            $resourcesToSend = new Resources($actualMetal, $actualCrystal, $actualDeut, 0);
+
+            if ($resourcesToSend->sum() <= 0) {
+                continue;
+            }
+
+            if (!$this->fleetDispatchGuard->canDispatch($colony, $mainCoords, $mainPlanet->getPlanetType(), 3, $units, $resourcesToSend, 10.0, 0)) {
+                continue;
+            }
+
+            try {
+                retry(3, function () use ($colony, $mainCoords, $mainPlanet, $units, $resourcesToSend): void {
+                    $this->fleetMissionService->createNewFromPlanet(
+                        planet: $colony,
+                        targetCoordinate: $mainCoords,
+                        targetType: $mainPlanet->getPlanetType(),
+                        missionType: 3, // Transport
+                        units: $units,
+                        resources: $resourcesToSend,
+                        speedPercent: 10.0,
+                        holdingHours: 0,
+                        parent_id: 0,
+                        retreatAfterDefenderRetreat: false
+                    );
+                }, 50, static fn (Throwable $e): bool => $e instanceof QueryException);
+
+                PlayerService::clearFleetSlotCache();
+
+                if ($logger) {
+                    $logger("   🚛 [Fret logistique] Rapatriement de " . number_format($resourcesToSend->sum()) . " ressources depuis {$colony->getPlanetName()} vers le hub {$mainPlanet->getPlanetName()} ({$units->getAmount()} transporteurs)");
+                }
+
+                $this->logJson('BOT_ACTION_RESOURCE_CONSOLIDATION', [
+                    'bot' => $playerService->getUsername(),
+                    'origin' => $colony->getPlanetName(),
+                    'destination' => $mainPlanet->getPlanetName(),
+                    'resources' => $resourcesToSend->sum(),
+                    'cargos' => $units->getAmount(),
+                ]);
+            } catch (Throwable $e) {
+                $this->logJson('RESOURCE_CONSOLIDATION_DISPATCH_ERROR', ['colony' => $colony->getPlanetName()], $e);
+            }
+        }
+    }
+
+    /**
+     * Achète le conteneur journalier à l'Import/Export si les ressources le permettent.
+     */
+    private function processBotImportExport(PlayerService $playerService, string $profile, callable|null $logger = null): void
+    {
+        try {
+            /** @var ImportExportService $importExportService */
+            $importExportService = resolve(ImportExportService::class);
+            $crate = $importExportService->getDailyCrate($playerService);
+
+            if ($crate->is_bought) {
+                return;
+            }
+
+            // Find planet that can comfortably afford the daily crate
+            $planets = $playerService->planets->allPlanets();
+            foreach ($planets as $planet) {
+                $res = $planet->getResources();
+                if ($res->metal->get() >= $crate->cost_metal * 2
+                    && $res->crystal->get() >= $crate->cost_crystal * 2
+                    && $res->deuterium->get() >= $crate->cost_deuterium * 2
+                ) {
+                    $playerService->setCurrentPlanetId($planet->getPlanetId());
+
+                    $result = $importExportService->buyDailyCrate($playerService);
+                    if ($result['success']) {
+                        if ($logger) {
+                            $itemTitle = $result['item']['title'] ?? $crate->item_type;
+                            $logger("   📦 [Import/Export] Conteneur journalier acheté : {$itemTitle} sur {$planet->getPlanetName()}");
+                        }
+                        $this->logJson('BOT_ACTION_IMPORT_EXPORT_BUY', [
+                            'bot' => $playerService->getUsername(),
+                            'planet' => $planet->getPlanetName(),
+                            'item' => $crate->item_type,
+                        ]);
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable $e) {
+            $this->logJson('BOT_IMPORT_EXPORT_ERROR', ['bot_id' => $playerService->getId()], $e);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function logJson(string $eventType, array $data, Throwable|null $exception = null): void
+    {
+        $logEntry = array_merge([
+            'timestamp' => now()->format('Y-m-d H:i:s'),
+            'event' => $eventType,
+            'memory_mb' => round(memory_get_usage(true) / 1024 / 1024, 2),
+        ], $data);
+
+        if ($exception !== null) {
+            $logEntry['exception'] = [
+                'class' => get_class($exception),
+                'message' => $exception->getMessage(),
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+                'code' => $exception->getCode(),
+            ];
+        }
+
+        $json = json_encode($logEntry, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($json !== false) {
+            Log::channel('bots')->info($json);
+        }
+    }
+}

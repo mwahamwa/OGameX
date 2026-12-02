@@ -1,0 +1,15 @@
+{
+    "name": "Bots",
+    "alias": "bots",
+    "description": "Autonomous AI player bots engine, admin panel, and scheduler module for OGameX.",
+    "keywords": [
+        "ogamex",
+        "bots",
+        "ai"
+    ],
+    "priority": 0,
+    "providers": [
+        "Modules\\Bots\\Providers\\BotsServiceProvider"
+    ],
+    "files": []
+}

@@ -1,0 +1,2061 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Testing\PendingCommand;
+use Modules\Bots\Jobs\ExecuteBotTurnJob;
+use Modules\Bots\Services\BotAction;
+use Modules\Bots\Services\BotAiFfiService;
+use Modules\Bots\Services\BotAiTrajectoryLogger;
+use Modules\Bots\Services\BotCombatService;
+use Modules\Bots\Services\BotContext;
+use Modules\Bots\Services\BotTurnService;
+use Modules\Bots\Services\CriticalStateEvaluator;
+use Modules\Bots\Services\DynamicDecisionEngine;
+use Modules\Bots\Services\ProfileStrategyEvaluator;
+use OGame\Enums\CharacterClass;
+use OGame\GameObjects\Models\Units\UnitCollection;
+use OGame\Models\BattleReport;
+use OGame\Models\BuildingQueue;
+use OGame\Models\EspionageReport;
+use OGame\Models\FleetMission;
+use OGame\Models\Message;
+use OGame\Models\Planet;
+use OGame\Models\Resources;
+use OGame\Models\User;
+use OGame\Services\BuildingQueueService;
+use OGame\Services\ItemService;
+use OGame\Services\ObjectService;
+use OGame\Services\PlanetService;
+use OGame\Services\PlayerService;
+use OGame\Services\SettingsService;
+use ReflectionMethod;
+use Tests\IsolatedAccountTestCase;
+
+/**
+ * Tests for Phase 19 Bot AI v3 (Rust tract-onnx FFI, feature extraction, fallback & dataset export).
+ */
+class BotAiFfiTest extends IsolatedAccountTestCase
+{
+    private string $tempOnnxPath = '';
+
+    private string $tempDatasetPath = '';
+
+    protected function tearDown(): void
+    {
+        if ($this->tempOnnxPath !== '' && is_file($this->tempOnnxPath)) {
+            @unlink($this->tempOnnxPath);
+        }
+        if ($this->tempDatasetPath !== '' && is_file($this->tempDatasetPath)) {
+            @unlink($this->tempDatasetPath);
+        }
+        BotAiFfiService::resetFfiForTests();
+
+        parent::tearDown();
+    }
+
+    public function test_feature_extraction_produces_32_bounded_floats(): void
+    {
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'TestAiBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_RAIDER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['astrophysics' => 4, 'plasma_technology' => 3, 'weapon_technology' => 7],
+            characterClass: 0,
+            subType: BotTurnService::SUBTYPE_OFFENSIVE
+        );
+
+        $service = resolve(BotAiFfiService::class);
+        $features = $service->extractFeatures($context, [
+            'incoming_threat' => true,
+            'expected_loot' => 250000,
+            'expected_debris' => 75000,
+            'target_defense_units' => 120,
+            'target_ship_units' => 30,
+            'is_inactive' => true,
+            'is_war_target' => false,
+            'distance' => 2000,
+        ]);
+
+        $this->assertCount(BotAiFfiService::FEATURE_DIM, $features);
+        foreach ($features as $val) {
+            $this->assertIsFloat($val);
+            $this->assertGreaterThanOrEqual(-1.0, $val);
+            $this->assertLessThanOrEqual(2.0, $val);
+        }
+
+        // RAIDER one-hot at index 22, OFFENSIF at index 26, threat at 27, galaxy/empire/class indices
+        $this->assertSame(1.0, $features[22]);
+        $this->assertSame(0.0, $features[21]);
+        $this->assertSame(1.0, $features[26]);
+        $this->assertSame(1.0, $features[27]);
+        $this->assertGreaterThan(0.0, $features[28]);
+        $this->assertSame(0.0, $features[57]); // not a moon
+        $this->assertSame(0.0, $features[58]); // no class
+    }
+
+    public function test_graceful_fallback_when_model_is_missing(): void
+    {
+        BotAiFfiService::resetFfiForTests();
+        Config::set('bots.ai_mode', 'active');
+        Config::set('bots.ai_model_path', '/tmp/non_existent_ogamex_bot_brain.onnx');
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'FallbackBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $service = resolve(BotAiFfiService::class);
+        $this->assertFalse($service->isAvailable());
+        $this->assertNull($service->predict($context));
+
+        // PHP heuristic engine still decides normally
+        $engine = resolve(DynamicDecisionEngine::class);
+        $best = $engine->evaluateBestAction($context);
+        $this->assertNotNull($best);
+        $this->assertNotEmpty($best->target);
+    }
+
+    public function test_rust_ffi_onnx_inference_and_active_mode(): void
+    {
+        $libPath = base_path('storage/rust-libs/libbot_ai_ffi.so');
+        if (!is_file($libPath)) {
+            $this->markTestSkipped('libbot_ai_ffi.so not compiled yet.');
+        }
+
+        $fixturePath = base_path('tests/Fixtures/bot_brain_test.onnx');
+        $this->assertFileExists($fixturePath);
+
+        BotAiFfiService::resetFfiForTests();
+        Config::set('bots.ai_mode', 'active');
+        Config::set('bots.ai_model_path', $fixturePath);
+        Config::set('bots.ai_shadow_log', false);
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'OnnxBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_SCIENTIST,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $service = resolve(BotAiFfiService::class);
+        $this->assertTrue($service->isAvailable());
+
+        $prediction = $service->predict($context, [
+            'expected_loot' => 100000,
+            'expected_debris' => 25000,
+            'target_defense_units' => 10,
+            'is_inactive' => true,
+        ]);
+
+        $this->assertIsArray($prediction);
+        $this->assertCount(BotAiFfiService::MACRO_ACTION_DIM, $prediction['macro_probs']);
+        $this->assertEqualsWithDelta(1.0, array_sum($prediction['macro_probs']), 0.001);
+        $this->assertGreaterThanOrEqual(-1.0, $prediction['raid_score']);
+        $this->assertLessThanOrEqual(1.0, $prediction['raid_score']);
+        $this->assertGreaterThanOrEqual(0.0, $prediction['batch_scale']);
+        $this->assertLessThanOrEqual(1.0, $prediction['batch_scale']);
+        $this->assertCount(BotAiFfiService::STRATEGY_DIM, $prediction['strategy']);
+        $this->assertArrayHasKey('fleet_aggression', $prediction['strategy']);
+        $this->assertArrayHasKey('expedition_appetite', $prediction['strategy']);
+        $this->assertGreaterThan(0.0, $prediction['latency_us']);
+
+        // Safety invariant: emergency actions (>= 1000) never get distorted by AI boost
+        $emergencyAction = new BotAction('build_building', 'solar_plant', 1, 2500.0);
+        $this->assertSame(0.0, $service->scoreActionBoost($emergencyAction, $prediction));
+
+        $engine = resolve(DynamicDecisionEngine::class);
+        $ranked = $engine->evaluateRankedActions($context);
+        $this->assertNotEmpty($ranked);
+    }
+
+    public function test_export_ai_dataset_command_writes_valid_jsonl(): void
+    {
+        $report = new BattleReport();
+        $report->planet_galaxy = 1;
+        $report->planet_system = 1;
+        $report->planet_position = 2;
+        $report->planet_type = 1;
+        $report->planet_user_id = $this->currentUserId;
+        $report->general = ['moon_existed' => false];
+        $report->attacker = [
+            'player_id' => $this->currentUserId,
+            'resource_loss' => 0,
+            'weapon_technology' => 10,
+            'fleets' => [['units_result' => ['large_cargo' => 10]]],
+        ];
+        $report->defender = [
+            'player_id' => 999999,
+            'resource_loss' => 0,
+            'units' => [],
+            'fleets' => [['units_result' => []]],
+        ];
+        $report->loot = ['percentage' => 50, 'metal' => 50000, 'crystal' => 25000, 'deuterium' => 10000];
+        $report->debris = ['metal' => 0, 'crystal' => 0];
+        $report->rounds = [];
+        $report->save();
+
+        $this->tempDatasetPath = sys_get_temp_dir() . '/ogamex_bot_ai_test_' . uniqid('', true) . '.jsonl';
+
+        $command = $this->artisan('bot:export-ai-dataset', [
+            '--plain' => true,
+            '--limit-bots' => 2,
+            '--limit-battles' => 3,
+            '--output' => $this->tempDatasetPath,
+        ]);
+        $this->assertInstanceOf(PendingCommand::class, $command);
+        $exitCode = $command->execute();
+        $this->assertSame(0, $exitCode);
+
+        $this->assertFileExists($this->tempDatasetPath);
+        $lines = file($this->tempDatasetPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        $this->assertIsArray($lines);
+        $foundWonRaid = false;
+        foreach ($lines as $line) {
+            $decoded = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
+            $this->assertIsArray($decoded);
+            $this->assertArrayHasKey('features', $decoded);
+            $this->assertCount(BotAiFfiService::FEATURE_DIM, $decoded['features']);
+            if (($decoded['kind'] ?? null) === 'raid' && ($decoded['won'] ?? 0) === 1 && ($decoded['raid_target'] ?? 0.0) > 0.5) {
+                $foundWonRaid = true;
+            }
+        }
+        $this->assertTrue($foundWonRaid);
+    }
+
+    public function test_train_colab_command_prints_cli_plan_with_zero_credits(): void
+    {
+        $command = $this->artisan('bot:train-colab', ['--cli' => true]);
+        $this->assertInstanceOf(PendingCommand::class, $command);
+        $exitCode = $command->execute();
+        $this->assertSame(0, $exitCode);
+    }
+
+    public function test_colab_trained_bot_brain_onnx_runs_inference_cleanly(): void
+    {
+        $modelPath = base_path('Modules/Bots/resources/models/bot_brain.onnx');
+        if (!is_file($modelPath) || !is_file(base_path('storage/rust-libs/libbot_ai_ffi.so'))) {
+            $this->markTestSkipped('bot_brain.onnx or libbot_ai_ffi.so not present.');
+        }
+
+        BotAiFfiService::resetFfiForTests();
+        Config::set('bots.ai_mode', 'shadow');
+        Config::set('bots.ai_model_path', $modelPath);
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'ColabBrainBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $service = resolve(BotAiFfiService::class);
+        $prediction = $service->predict($context);
+
+        $this->assertIsArray($prediction);
+        $this->assertCount(BotAiFfiService::MACRO_ACTION_DIM, $prediction['macro_probs']);
+        $this->assertEqualsWithDelta(1.0, array_sum($prediction['macro_probs']), 0.001);
+        $this->assertGreaterThanOrEqual(-1.0, $prediction['raid_score']);
+        $this->assertLessThanOrEqual(1.0, $prediction['raid_score']);
+        $this->assertGreaterThanOrEqual(0.0, $prediction['batch_scale']);
+        $this->assertLessThanOrEqual(1.0, $prediction['batch_scale']);
+        $this->assertCount(BotAiFfiService::STRATEGY_DIM, $prediction['strategy']);
+    }
+
+    public function test_benchmark_ai_command_outputs_before_and_after_report(): void
+    {
+        $reportPath = sys_get_temp_dir() . '/ogamex_bot_bench_' . uniqid('', true) . '.json';
+        try {
+            $command = $this->artisan('bot:benchmark-ai', [
+                '--bots' => 2,
+                '--save-report' => $reportPath,
+            ]);
+            $this->assertInstanceOf(PendingCommand::class, $command);
+            $exitCode = $command->execute();
+            $this->assertSame(0, $exitCode);
+
+            $this->assertFileExists($reportPath);
+            $decoded = json_decode((string) file_get_contents($reportPath), true, 512, JSON_THROW_ON_ERROR);
+            $this->assertIsArray($decoded);
+            $this->assertArrayHasKey('before', $decoded);
+            $this->assertArrayHasKey('after', $decoded);
+            $this->assertSame($decoded['safety_total'], $decoded['safety_preserved']);
+        } finally {
+            if (is_file($reportPath)) {
+                @unlink($reportPath);
+            }
+        }
+    }
+
+    public function test_lot1_storage_critical_threshold_and_mine_roi_payload(): void
+    {
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 1, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 20, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 8, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 5, false);
+        $planet->updateResourceProductionStats(true);
+        $planet->addResources(new Resources(50000, 0, 0, 0));
+
+        // 65% of storage must NOT emit CRITICAL_STORAGE_METAL_SATURATION (>= 1000)
+        $metalMax = max(10000.0, (float) $planet->metalStorage()->get());
+        $planet->deductResources(new Resources($planet->metal()->get(), 0, 0, 0), false);
+        $planet->addResources(new Resources((int) floor($metalMax * 0.65), 0, 0, 0));
+
+        $context65 = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'RoiBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $criticalEvaluator = new CriticalStateEvaluator();
+        $actions65 = $criticalEvaluator->evaluate($context65);
+        $criticalStorage65 = array_filter(
+            $actions65,
+            fn (BotAction $a): bool => $a->target === 'metal_store' && $a->score >= 1000.0
+        );
+        $this->assertCount(0, $criticalStorage65);
+
+        // 92% of storage MUST emit CRITICAL_STORAGE_METAL_SATURATION (>= 1400)
+        $planet->addResources(new Resources((int) ceil($metalMax * 0.27), 0, 0, 0));
+        $actions92 = $criticalEvaluator->evaluate($context65);
+        $criticalStorage92 = array_filter(
+            $actions92,
+            fn (BotAction $a): bool => $a->target === 'metal_store' && $a->score >= 1400.0 && ($a->payload['reason'] ?? '') === 'CRITICAL_STORAGE_METAL_SATURATION'
+        );
+        $this->assertNotEmpty($criticalStorage92);
+
+        // ProfileStrategyEvaluator assigns computed OGame ROI payloads to mines
+        $profileEvaluator = new ProfileStrategyEvaluator();
+        $profileActions = $profileEvaluator->evaluate($context65);
+        $mineActions = array_filter(
+            $profileActions,
+            fn (BotAction $a): bool => in_array($a->target, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)
+        );
+        $this->assertNotEmpty($mineActions);
+        foreach ($mineActions as $mineAction) {
+            $this->assertArrayHasKey('roi', $mineAction->payload);
+            $this->assertGreaterThan(0.0, (float) $mineAction->payload['roi']);
+        }
+    }
+
+    public function test_lot2_defended_raid_uses_real_simulator_keys_and_defender_tech(): void
+    {
+        BotCombatService::clearCache();
+        Config::set('bots.ai_mode', 'off');
+
+        $attacker = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $attackerPlanet = $attacker->planets->current();
+
+        $attackerPlanet->addUnit('cruiser', 15, true);
+        $attackerPlanet->addUnit('large_cargo', 50, true);
+        $attackerPlanet->addResources(new Resources(0, 0, 100000, 0));
+
+        // Create an inactive defender planet with 20 rocket_launchers (more units than 15 cruisers!)
+        $defenderUser = User::factory()->create([
+            'username' => 'InactiveRaidTarget_' . uniqid(),
+            'time' => Date::now()->subDays(14)->timestamp,
+        ]);
+        $targetGalaxy = $attackerPlanet->getPlanetCoordinates()->galaxy;
+        $targetSystem = $attackerPlanet->getPlanetCoordinates()->system;
+        $targetPosition = 1;
+        for ($sys = $targetSystem; $sys <= 499; $sys++) {
+            for ($pos = 1; $pos <= 15; $pos++) {
+                if (!Planet::where('galaxy', $targetGalaxy)->where('system', $sys)->where('planet', $pos)->exists()) {
+                    $targetSystem = $sys;
+                    $targetPosition = $pos;
+                    break 2;
+                }
+            }
+        }
+
+        $defenderPlanet = Planet::factory()->create([
+            'user_id' => $defenderUser->id,
+            'name' => 'TargetColony',
+            'galaxy' => $targetGalaxy,
+            'system' => $targetSystem,
+            'planet' => $targetPosition,
+            'planet_type' => 1,
+            'rocket_launcher' => 20,
+            'metal' => 500000,
+            'crystal' => 250000,
+            'deuterium' => 0,
+        ]);
+
+        $report = new EspionageReport();
+        $report->planet_galaxy = $defenderPlanet->galaxy;
+        $report->planet_system = $defenderPlanet->system;
+        $report->planet_position = $defenderPlanet->planet;
+        $report->planet_type = 1;
+        $report->planet_user_id = $defenderUser->id;
+        $report->player_info = ['player_name' => $defenderUser->username];
+        $report->resources = ['metal' => 500000, 'crystal' => 250000, 'deuterium' => 0];
+        $report->buildings = [];
+        $report->ships = [];
+        $report->defense = ['rocket_launcher' => 20];
+        $report->research = [
+            'weapon_technology' => 8,
+            'shielding_technology' => 6,
+            'armor_technology' => 6,
+        ];
+        $report->save();
+
+        $message = new Message();
+        $message->user_id = $this->currentUserId;
+        $message->key = 'espionage_report';
+        $message->params = [];
+        $message->espionage_report_id = $report->id;
+        $message->save();
+
+        $combatService = resolve(BotCombatService::class);
+        $plan = $combatService->evaluateRaidProfitability($attacker, $attackerPlanet, BotTurnService::PROFILE_RAIDER);
+
+        $this->assertIsArray($plan);
+        $this->assertSame($defenderUser->id, $plan['target_user_id']);
+        $this->assertGreaterThan(0, $plan['expected_loot']);
+        $this->assertGreaterThan(0, $plan['units']->getAmountByMachineName('cruiser'));
+    }
+
+    public function test_lot3_shadow_log_records_override_and_safety_flags(): void
+    {
+        Config::set('bots.ai_shadow_log', true);
+
+        $captured = [];
+        Log::listen(function (MessageLogged $event) use (&$captured): void {
+            $decoded = json_decode($event->message, true);
+            if (is_array($decoded) && ($decoded['event'] ?? null) === 'BOT_AI_SHADOW') {
+                $captured[] = $decoded;
+            }
+        });
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'ShadowAuditBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $prediction = [
+            'macro_probs' => array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 1.0 / BotAiFfiService::MACRO_ACTION_DIM),
+            'raid_score' => 0.25,
+            'batch_scale' => 0.5,
+            'strategy' => [
+                'expedition_appetite' => 0.5,
+                'merchant_urgency' => 0.5,
+                'colonize_priority' => 0.5,
+                'fleet_aggression' => 0.5,
+            ],
+            'top_bucket_index' => 5,
+            'top_bucket' => BotAiFfiService::MACRO_ACTIONS[5],
+            'top_prob' => 0.85,
+            'latency_us' => 42.5,
+        ];
+
+        $service = resolve(BotAiFfiService::class);
+
+        $phpBest = new BotAction('build_building', 'crystal_store', 2, 110.0);
+        $aiOverride = new BotAction('launch_research', 'astrophysics', 3, 185.0);
+        $service->logShadowDecision($context, $phpBest, $prediction, $aiOverride);
+
+        $safetyPhp = new BotAction('build_building', 'solar_plant', 4, 2500.0);
+        $service->logShadowDecision($context, $safetyPhp, $prediction, $safetyPhp);
+
+        $this->assertCount(2, $captured);
+        $this->assertSame('launch_research:astrophysics', $captured[0]['final_action']);
+        $this->assertTrue($captured[0]['ai_overrode']);
+        $this->assertFalse($captured[0]['safety_locked']);
+
+        $this->assertSame('build_building:solar_plant', $captured[1]['final_action']);
+        $this->assertFalse($captured[1]['ai_overrode']);
+        $this->assertTrue($captured[1]['safety_locked']);
+    }
+
+    public function test_bot_never_builds_mines_without_energy_and_persists_queue_energy_stats(): void
+    {
+        Config::set('bots.ai_mode', 'off');
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        // Simulate instant-finished solar_plant upgrade via BuildingQueue & verify DB persistence
+        $solarId = ObjectService::getObjectByMachineName('solar_plant')->id;
+        $queueItem = new BuildingQueue();
+        $queueItem->planet_id = $planet->getPlanetId();
+        $queueItem->object_id = $solarId;
+        $queueItem->object_level_target = 1;
+        $queueItem->time_duration = 0;
+        $queueItem->time_start = (int) Date::now()->timestamp - 10;
+        $queueItem->time_end = (int) Date::now()->timestamp - 5;
+        $queueItem->building = 1;
+        $queueItem->processed = 0;
+        $queueItem->save();
+
+        $planet->updateBuildingQueue();
+
+        $freshAfterSolar = Planet::findOrFail($planet->getPlanetId());
+        $this->assertSame(1, $freshAfterSolar->solar_plant);
+        $this->assertGreaterThan(0, $freshAfterSolar->energy_max);
+        $this->assertGreaterThan(0, $freshAfterSolar->metal_production);
+
+        // Now force metal_mine=4 with solar_plant=0 (Krypton_Unit_23 scenario) & ensure mines are blocked while solar_plant ranks #1
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 0, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 4, false);
+        $planet->updateResourceProductionStats(true);
+
+        $this->assertLessThan(0, $planet->energy()->get());
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'EnergyGuardBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_SCIENTIST,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $engine = resolve(DynamicDecisionEngine::class);
+        $ranked = $engine->evaluateRankedActions($context);
+        $this->assertNotEmpty($ranked);
+        $this->assertSame('build_building', $ranked[0]->type);
+        $this->assertSame('solar_plant', $ranked[0]->target);
+        $this->assertGreaterThanOrEqual(2500.0, $ranked[0]->score);
+
+        $mineActions = array_filter(
+            $ranked,
+            fn (BotAction $a): bool => in_array($a->target, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)
+        );
+        $this->assertCount(0, $mineActions);
+
+        // Even with 400M/400C (enough for metal_mine=0->? or robot_factory 1=400M/120C/200D), solar_plant 1 (75M/30C) is picked by BotTurnService
+        $user = User::findOrFail($this->currentUserId);
+        $user->is_bot = true;
+        $user->bot_profile = BotTurnService::PROFILE_SCIENTIST;
+        $user->bot_sub_type = BotTurnService::SUBTYPE_DEFENSIVE;
+        $user->save();
+
+        // Give insufficient resources for solar_plant 1 (75M/30C): 60M / 30C -> must NOT downgrade to lower building
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        $planet->addResources(new Resources(60, 30, 0, 0));
+
+        /** @var BotTurnService $turnService */
+        $turnService = resolve(BotTurnService::class);
+        $turnService->processBotTurn($this->currentUserId, null, true);
+
+        $queuedCount = BuildingQueue::where('planet_id', $planet->getPlanetId())->where('processed', 0)->count();
+        $freshAfterSaveLock = Planet::findOrFail($planet->getPlanetId());
+        $this->assertSame(0, $queuedCount);
+        $this->assertSame(4, $freshAfterSaveLock->metal_mine);
+        $this->assertSame(0, $freshAfterSaveLock->robot_factory);
+    }
+
+    public function test_fresh_bot_builds_solar_plant_before_mines_and_robot_factory(): void
+    {
+        Config::set('bots.ai_mode', 'off');
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 0, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 0, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 0, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 0, false);
+        $planet->updateResourceProductionStats(true);
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'FreshBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $engine = resolve(DynamicDecisionEngine::class);
+        $ranked = $engine->evaluateRankedActions($context);
+        $this->assertNotEmpty($ranked);
+        $this->assertSame('build_building', $ranked[0]->type);
+        $this->assertSame('solar_plant', $ranked[0]->target);
+        $this->assertSame(1, $ranked[0]->targetLevel);
+    }
+
+    public function test_bot_throttles_crawlers_and_queues_emergency_solar_satellites_on_energy_deficit(): void
+    {
+        Config::set('bots.ai_mode', 'off');
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        // Enable crawler class (Collector) or default 100% crawlers causing energy deficit
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 8, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 6, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 4, false);
+        $planet->addUnit('crawler', 60, false);
+        $planet->setBuildingPercent(ObjectService::getObjectByMachineName('crawler')->id, 10, true);
+
+        $deficitBefore = $planet->energy()->get();
+        $this->assertLessThan(0, $deficitBefore);
+
+        $user = User::findOrFail($this->currentUserId);
+        $user->is_bot = true;
+        $user->bot_profile = BotTurnService::PROFILE_MINER;
+        $user->bot_sub_type = BotTurnService::SUBTYPE_BALANCED;
+        $user->save();
+
+        /** @var BotTurnService $turnService */
+        $turnService = resolve(BotTurnService::class);
+        $turnService->processBotTurn($this->currentUserId, null, true);
+
+        $freshPlanet = resolve(PlanetService::class, ['player' => $playerService, 'planet_id' => $planet->getPlanetId()]);
+        $this->assertGreaterThanOrEqual(0, $freshPlanet->energy()->get());
+        $this->assertLessThan(10, $freshPlanet->getBuildingPercent('crawler'));
+
+        // Verify warm planet with solar_plant >= 18 and negative energy recommends ENERGY_DEFICIT_SOLAR_SATELLITES
+        $planet->removeUnit('crawler', 60, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 20, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 4, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 35, false);
+        $planet->updateResourceProductionStats(true);
+
+        if ($planet->getPlanetTempMax() >= -50 && $planet->energy()->get() < 0) {
+            $context = new BotContext(
+                botId: $this->currentUserId,
+                botName: 'SatBot',
+                planetId: $planet->getPlanetId(),
+                planetName: $planet->getPlanetName(),
+                profile: BotTurnService::PROFILE_MINER,
+                playerService: $playerService,
+                planetService: $planet,
+            );
+            $critical = (new CriticalStateEvaluator())->evaluate($context);
+            $satActions = array_filter(
+                $critical,
+                fn (BotAction $a): bool => $a->target === 'solar_satellite' && ($a->payload['reason'] ?? '') === 'ENERGY_DEFICIT_SOLAR_SATELLITES'
+            );
+            $this->assertNotEmpty($satActions);
+        }
+    }
+
+    public function test_phase21_multi_action_burst_and_trajectory_logging(): void
+    {
+        $trajPath = sys_get_temp_dir() . '/ogamex_traj_test_' . uniqid('', true) . '.jsonl';
+        $datasetPath = sys_get_temp_dir() . '/ogamex_traj_ds_' . uniqid('', true) . '.jsonl';
+
+        try {
+            resolve(SettingsService::class)->set('economy_speed', 100000);
+            Config::set('bots.ai_mode', 'off');
+            Config::set('bots.max_actions_per_turn', 10);
+            Config::set('bots.max_turn_seconds', 10.0);
+            Config::set('bots.max_build_queue_fill', 5);
+            Config::set('bots.trajectory_log_enabled', true);
+            Config::set('bots.trajectory_log_path', $trajPath);
+
+            $user = User::findOrFail($this->currentUserId);
+            $user->is_bot = true;
+            $user->bot_profile = BotTurnService::PROFILE_MINER;
+            $user->bot_sub_type = BotTurnService::SUBTYPE_BALANCED;
+            $user->save();
+
+            $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+            $planet = $playerService->planets->current();
+            $planet->addResources(new Resources(500000, 500000, 100000, 0));
+
+            /** @var BotTurnService $turnService */
+            $turnService = resolve(BotTurnService::class);
+            $turnService->processBotTurn($this->currentUserId, null, true);
+
+            $freshPlanet = Planet::findOrFail($planet->getPlanetId());
+            $totalLevels = $freshPlanet->solar_plant + $freshPlanet->metal_mine + $freshPlanet->crystal_mine + $freshPlanet->deuterium_synthesizer;
+            $queuedBuildings = BuildingQueue::where('planet_id', $planet->getPlanetId())->where('processed', 0)->count();
+            $this->assertGreaterThan(1, $totalLevels + $queuedBuildings, 'Burst turn should complete or queue multiple upgrades in one cycle');
+
+            $this->assertFileExists($trajPath);
+            $lines = file($trajPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($lines);
+            $this->assertGreaterThan(1, count($lines));
+
+            $first = json_decode($lines[0], true, 512, JSON_THROW_ON_ERROR);
+            $this->assertSame('macro_transition', $first['kind']);
+            $this->assertCount(BotAiFfiService::FEATURE_DIM, $first['features']);
+            $this->assertCount(BotAiFfiService::FEATURE_DIM, $first['next_features']);
+            $this->assertArrayHasKey('reward', $first);
+
+            $command = $this->artisan('bot:export-ai-dataset', [
+                '--plain' => true,
+                '--limit-bots' => 1,
+                '--limit-battles' => 0,
+                '--limit-trajectories' => 50,
+                '--output' => $datasetPath,
+            ]);
+            $this->assertInstanceOf(PendingCommand::class, $command);
+            $this->assertSame(0, $command->execute());
+
+            $exported = file_get_contents($datasetPath);
+            $this->assertIsString($exported);
+            $this->assertStringContainsString('"kind":"macro_transition"', $exported);
+        } finally {
+            if (is_file($trajPath)) {
+                @unlink($trajPath);
+            }
+            if (is_file($trajPath . '.1')) {
+                @unlink($trajPath . '.1');
+            }
+            if (is_file($datasetPath)) {
+                @unlink($datasetPath);
+            }
+        }
+    }
+
+    public function test_phase21_three_way_smart_merchant_resolves_deuterium_and_crystal_shortages(): void
+    {
+        $user = User::findOrFail($this->currentUserId);
+        $user->is_bot = true;
+        $user->bot_profile = BotTurnService::PROFILE_RAIDER;
+        $user->bot_sub_type = BotTurnService::SUBTYPE_OFFENSIVE;
+        $user->save();
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        // Storage high enough to hold exchanged resources, massive metal, near-zero deut
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 8, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 12, true);
+        $planet->updateResourceStorageStats(true);
+
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        $planet->addResources(new Resources(5000000, 1000000, 100, 0));
+
+        Config::set('bots.ai_mode', 'off');
+        Config::set('bots.max_actions_per_turn', 1);
+        Config::set('bots.trajectory_log_enabled', false);
+
+        /** @var BotTurnService $turnService */
+        $turnService = resolve(BotTurnService::class);
+        $turnService->processBotTurn($this->currentUserId, null, true);
+
+        $freshPlanet = Planet::findOrFail($planet->getPlanetId());
+        $this->assertGreaterThan(10000, $freshPlanet->deuterium);
+        $this->assertLessThanOrEqual($freshPlanet->deuterium_max, $freshPlanet->deuterium);
+    }
+
+    public function test_phase22_autonomous_mode_decides_directly_with_legal_action_masking(): void
+    {
+        $libPath = base_path('storage/rust-libs/libbot_ai_ffi.so');
+        if (!is_file($libPath)) {
+            $this->markTestSkipped('libbot_ai_ffi.so not compiled yet.');
+        }
+
+        $fixturePath = base_path('tests/Fixtures/bot_brain_test.onnx');
+        $this->assertFileExists($fixturePath);
+
+        BotAiFfiService::resetFfiForTests();
+        Config::set('bots.ai_mode', 'autonomous');
+        Config::set('bots.ai_model_path', $fixturePath);
+        Config::set('bots.ai_shadow_log', true);
+
+        $capturedEvents = [];
+        Log::listen(function (MessageLogged $event) use (&$capturedEvents): void {
+            $decoded = json_decode($event->message, true);
+            if (is_array($decoded) && isset($decoded['event'])) {
+                $capturedEvents[] = $decoded['event'];
+            }
+        });
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        // Give planet legal baseline (solar_plant=2, enough energy surplus)
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 2, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 1, false);
+        $planet->updateResourceProductionStats(true);
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'AutonomousBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $engine = resolve(DynamicDecisionEngine::class);
+        $ranked = $engine->evaluateRankedActions($context);
+        $this->assertNotEmpty($ranked);
+        $this->assertSame(BotAiFfiService::DECISION_SOURCE, $ranked[0]->payload['source'] ?? null);
+        $this->assertContains('BOT_AI_DECISION', $capturedEvents);
+        $this->assertNotContains('BOT_AI_SHADOW', $capturedEvents);
+        $this->assertTrue(collect($capturedEvents)->isNotEmpty());
+
+        // Energy deficit action masking: NO mines may be selected by autonomous ONNX
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 0, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 4, false);
+        $planet->updateResourceProductionStats(true);
+
+        $deficitActions = $engine->evaluateRankedActions($context);
+        $this->assertNotEmpty($deficitActions);
+        $minesOnDeficit = array_filter(
+            $deficitActions,
+            fn (BotAction $a): bool => in_array($a->target, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)
+        );
+        $this->assertCount(0, $minesOnDeficit);
+        $this->assertSame('solar_plant', $deficitActions[0]->target);
+
+        // Missing ONNX gracefully falls back to PHP decision engine
+        BotAiFfiService::resetFfiForTests();
+        Config::set('bots.ai_model_path', '/tmp/non_existent_autonomous_model.onnx');
+        $fallbackActions = $engine->evaluateRankedActions($context);
+        $this->assertNotEmpty($fallbackActions);
+    }
+
+    public function test_discoverer_bot_with_astrophysics_zero_never_logs_expedition_launch_error(): void
+    {
+        Config::set('bots.ai_mode', 'off');
+        Config::set('bots.trajectory_log_enabled', false);
+
+        $user = User::findOrFail($this->currentUserId);
+        $user->is_bot = true;
+        $user->character_class = CharacterClass::DISCOVERER->value;
+        $user->bot_profile = BotTurnService::PROFILE_SCIENTIST;
+        $user->bot_sub_type = BotTurnService::SUBTYPE_BALANCED;
+        $user->save();
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $playerService->load($this->currentUserId);
+        $planet = $playerService->planets->current();
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 5, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 2, false);
+        $planet->addUnit('small_cargo', 10, false);
+        $planet->addResources(new Resources(0, 0, 50000, 0));
+
+        $expeditionErrors = [];
+        Log::listen(function (MessageLogged $event) use (&$expeditionErrors): void {
+            if (
+                str_contains($event->message, 'EXPEDITION_LAUNCH_ERROR')
+                || str_contains($event->message, 'ANOMALY_EXPEDITION_LAUNCH_ERROR')
+            ) {
+                $expeditionErrors[] = $event->message;
+            }
+        });
+
+        /** @var BotTurnService $turnService */
+        $turnService = resolve(BotTurnService::class);
+        $turnService->processBotTurn($this->currentUserId, null, true);
+
+        $this->assertCount(0, $expeditionErrors);
+    }
+
+    public function test_autonomous_mode_skips_unaffordable_astrophysics_and_keeps_emergency_saves(): void
+    {
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('research_lab')->id, 4, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 5, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 2, false);
+        $planet->updateResourceProductionStats(true);
+
+        $playerService->setResearchLevel('espionage_technology', 4);
+        $playerService->setResearchLevel('impulse_drive', 3);
+
+        // Enough for metal_mine 3 (135M / 33C), NOT enough for astrophysics 1 (4000M / 8000C / 4000D)
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        $planet->addResources(new Resources(300, 300, 0, 0));
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'AutonomousFilterBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_SCIENTIST,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['espionage_technology' => 4, 'impulse_drive' => 3],
+        );
+
+        $probs = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 0.001);
+        $probs[13] = 0.90; // launch_research:astrophysics (unaffordable)
+        $probs[0] = 0.05;  // build_building:metal_mine (affordable)
+        $prediction = [
+            'macro_probs' => $probs,
+            'raid_score' => 0.0,
+            'batch_scale' => 0.5,
+            'strategy' => [
+                'expedition_appetite' => 0.5,
+                'merchant_urgency' => 0.5,
+                'colonize_priority' => 0.5,
+                'fleet_aggression' => 0.5,
+            ],
+            'top_bucket_index' => 13,
+            'top_bucket' => BotAiFfiService::MACRO_ACTIONS[13],
+            'top_prob' => 0.90,
+            'latency_us' => 50.0,
+        ];
+
+        $ffiService = resolve(BotAiFfiService::class);
+        $actions = $ffiService->buildAutonomousActions($context, $prediction);
+
+        $this->assertNotEmpty($actions);
+        $actionKeys = array_map(static fn (BotAction $a): string => $a->type . ':' . $a->target, $actions);
+        $this->assertNotContains('launch_research:astrophysics', $actionKeys);
+        $this->assertContains('build_building:metal_mine', $actionKeys);
+
+        // True energy deficit MUST keep solar_plant emergency even when resources are insufficient (60M < 75M)
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 0, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 4, false);
+        $planet->updateResourceProductionStats(true);
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        $planet->addResources(new Resources(60, 30, 0, 0));
+
+        $emergencyActions = $ffiService->buildAutonomousActions($context, $prediction);
+        $this->assertNotEmpty($emergencyActions);
+        $this->assertSame('solar_plant', $emergencyActions[0]->target);
+        $this->assertGreaterThanOrEqual(2000.0, $emergencyActions[0]->score);
+    }
+
+    public function test_v4_autonomous_picks_granular_tech_unit_and_save_resources_with_neural_batch_scale(): void
+    {
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('research_lab')->id, 2, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 3, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 6, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 2, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 8, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_store')->id, 8, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 8, false);
+        $planet->updateResourceStorageStats(false);
+        $planet->updateResourceProductionStats(true);
+        $playerService->setResearchLevel('combustion_drive', 2);
+
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        $planet->addResources(new Resources(60000, 60000, 10000, 0));
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'V4GranularBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_SCIENTIST,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['combustion_drive' => 2],
+        );
+
+        $ffiService = resolve(BotAiFfiService::class);
+
+        // 1. Direct granular research pick (energy_technology, bucket 14) + dynamic unit sizing (small_cargo, bucket 28)
+        $probs = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 0.001);
+        $probs[14] = 0.70; // launch_research:energy_technology
+        $probs[28] = 0.20; // build_unit:small_cargo
+        $pred = [
+            'macro_probs' => $probs,
+            'raid_score' => 0.1,
+            'batch_scale' => 0.85,
+            'strategy' => [
+                'expedition_appetite' => 0.5,
+                'merchant_urgency' => 0.5,
+                'colonize_priority' => 0.5,
+                'fleet_aggression' => 0.5,
+            ],
+            'top_bucket_index' => 14,
+            'top_bucket' => BotAiFfiService::MACRO_ACTIONS[14],
+            'top_prob' => 0.70,
+            'latency_us' => 45.0,
+        ];
+
+        $actions = $ffiService->buildAutonomousActions($context, $pred);
+        $this->assertNotEmpty($actions);
+        $this->assertSame('launch_research', $actions[0]->type);
+        $this->assertSame('energy_technology', $actions[0]->target);
+
+        $unitActions = array_values(array_filter(
+            $actions,
+            static fn (BotAction $a): bool => $a->type === 'build_unit' && $a->target === 'small_cargo'
+        ));
+        $this->assertCount(1, $unitActions);
+        $this->assertGreaterThan(5, $unitActions[0]->targetLevel);
+
+        // 2. strategic:save_resources (bucket 47) emitted as #1 when storages are < 88% and no energy emergency
+        $saveProbs = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 0.001);
+        $saveProbs[47] = 0.88;
+        $saveProbs[0] = 0.05;
+        $predSave = $pred;
+        $predSave['macro_probs'] = $saveProbs;
+        $predSave['top_bucket_index'] = 47;
+        $predSave['top_bucket'] = BotAiFfiService::MACRO_ACTIONS[47];
+        $predSave['top_prob'] = 0.88;
+
+        $saveActions = $ffiService->buildAutonomousActions($context, $predSave);
+        $this->assertNotEmpty($saveActions);
+        $this->assertSame('strategic', $saveActions[0]->type);
+        $this->assertSame('save_resources', $saveActions[0]->target);
+    }
+
+    public function test_cleanup_bot_ai_data_purges_bak_and_expired_rotations_while_preserving_active_trajectories(): void
+    {
+        $tmpDir = sys_get_temp_dir() . '/ogamex_bot_ai_cleanup_' . uniqid('', true);
+        mkdir($tmpDir, 0775, true);
+
+        try {
+            $active = $tmpDir . '/trajectories.jsonl';
+            $oldRot = $tmpDir . '/trajectories.jsonl.1';
+            $freshRot = $tmpDir . '/trajectories.jsonl.2';
+            $bakFile = $tmpDir . '/trajectories.v40.jsonl.bak';
+            $staleDataset = $tmpDir . '/dataset.jsonl.gz';
+
+            file_put_contents($active, "{\"kind\":\"macro_transition\"}\n");
+            file_put_contents($oldRot, "{\"kind\":\"macro_transition\"}\n");
+            file_put_contents($freshRot, "{\"kind\":\"macro_transition\"}\n");
+            file_put_contents($bakFile, "{\"kind\":\"macro_transition\"}\n");
+            file_put_contents($staleDataset, 'old-gz');
+
+            $nowTs = (int) Date::now()->timestamp;
+            touch($oldRot, $nowTs - 10 * 86400);
+            touch($freshRot, $nowTs - 3600);
+            touch($staleDataset, $nowTs - 2 * 86400);
+
+            config(['bots.trajectory_log_path' => $active]);
+
+            $exitCode = Artisan::call('ogamex:scheduler:cleanup-bot-ai-data', ['--retention-days' => 7]);
+            $this->assertSame(0, $exitCode);
+
+            $this->assertFileExists($active);
+            $this->assertFileExists($freshRot);
+            $this->assertFileDoesNotExist($oldRot);
+            $this->assertFileDoesNotExist($bakFile);
+            $this->assertFileDoesNotExist($staleDataset);
+        } finally {
+            foreach (glob($tmpDir . '/*') ?: [] as $leftover) {
+                @unlink($leftover);
+            }
+            @rmdir($tmpDir);
+        }
+    }
+
+    public function test_trajectory_logger_subsamples_unit_spam_while_preserving_tech_and_raids(): void
+    {
+        $tmpDir = sys_get_temp_dir() . '/ogamex_traj_sample_' . uniqid('', true);
+        mkdir($tmpDir, 0775, true);
+        $logPath = $tmpDir . '/trajectories.jsonl';
+
+        try {
+            config([
+                'bots.trajectory_log_enabled' => true,
+                'bots.trajectory_log_path' => $logPath,
+                'bots.trajectory_unit_sample_rate' => 100000,
+            ]);
+
+            $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+            $planet = $playerService->planets->current();
+            $context = new BotContext(
+                botId: $this->currentUserId,
+                botName: 'TestAiBot',
+                planetId: $planet->getPlanetId(),
+                planetName: $planet->getPlanetName(),
+                profile: BotTurnService::PROFILE_SCIENTIST,
+                playerService: $playerService,
+                planetService: $planet,
+                researches: [],
+                characterClass: 0,
+                subType: BotTurnService::SUBTYPE_BALANCED
+            );
+
+            $feats = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.1);
+            $logger = resolve(BotAiTrajectoryLogger::class);
+
+            // Tech (bucket 13) + Building (bucket 0) + Save (bucket 47) + Raid Dispatch must be logged 100%.
+            $logger->recordMacroTransition($context, $feats, 13, 'launch_research:astrophysics', true, false, false, $feats, 100.0, 10.0, 10.0);
+            $logger->recordMacroTransition($context, $feats, 0, 'build_building:metal_mine', true, false, false, $feats, 150.0, 10.0, 5.0);
+            $logger->recordMacroTransition($context, $feats, 47, 'strategic:save_resources', true, false, false, $feats, 0.0, 10.0, 10.0);
+            $logger->recordRaidDispatch($this->currentUserId, $planet->getPlanetId(), '1:2:3', $feats, 50000, 10000, 0.75);
+
+            // Repetitive unit transitions (bucket 32) are sub-sampled at 1 / 100000.
+            for ($i = 0; $i < 25; $i++) {
+                $logger->recordMacroTransition($context, $feats, 32, 'build_unit:light_fighter', true, false, false, $feats, 0.0, 10.0, 10.0);
+            }
+
+            $lines = file($logPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($lines);
+            $this->assertGreaterThanOrEqual(4, count($lines));
+            $this->assertLessThanOrEqual(5, count($lines));
+
+            $techFound = false;
+            $raidFound = false;
+            foreach ($lines as $raw) {
+                $row = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                if (($row['action_bucket'] ?? null) === 13) {
+                    $techFound = true;
+                }
+                if (($row['kind'] ?? null) === 'raid_dispatch') {
+                    $raidFound = true;
+                }
+            }
+            $this->assertTrue($techFound);
+            $this->assertTrue($raidFound);
+        } finally {
+            foreach (glob($tmpDir . '/*') ?: [] as $leftover) {
+                @unlink($leftover);
+            }
+            @rmdir($tmpDir);
+        }
+    }
+
+    public function test_execute_bot_turn_job_skips_when_per_bot_execution_lock_is_held(): void
+    {
+        $lock = Cache::lock('bot_turn_exec_' . $this->currentUserId, 240);
+        $this->assertTrue($lock->get());
+
+        try {
+            $mockTurnService = $this->createMock(BotTurnService::class);
+            $mockTurnService->expects($this->never())->method('processBotTurn');
+
+            $job = new ExecuteBotTurnJob($this->currentUserId);
+            $job->handle($mockTurnService);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_autonomous_enforces_unit_probe_storage_caps_and_dataset_drops_blind_suicides(): void
+    {
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 4, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 5, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 5, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 4, false);
+        $planet->updateResourceStorageStats(false);
+        $planet->updateResourceProductionStats(true);
+        $playerService->setResearchLevel('combustion_drive', 3);
+        $playerService->setResearchLevel('espionage_technology', 2);
+
+        // Already at probe cap (75) -> espionage_probe MUST NOT be emitted by buildAutonomousActions()
+        $planet->addUnit('espionage_probe', 80, false);
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        // Set resources to ~60% of storage (< 72% gate) -> metal_store / deuterium_store must NOT be emitted
+        $m60 = (int) floor(max(10000.0, (float) $planet->metalStorage()->get()) * 0.60);
+        $d60 = (int) floor(max(10000.0, (float) $planet->deuteriumStorage()->get()) * 0.60);
+        $planet->addResources(new Resources($m60, 40000, $d60, 0));
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'CapCheckBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['combustion_drive' => 3, 'espionage_technology' => 2],
+        );
+
+        $probs = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 0.001);
+        $probs[38] = 0.40; // espionage_probe (capped)
+        $probs[5] = 0.25;  // metal_store (< 72%)
+        $probs[7] = 0.20;  // deuterium_store (< 72%)
+        $probs[0] = 0.10;  // metal_mine
+        $pred = [
+            'macro_probs' => $probs,
+            'raid_score' => 0.0,
+            'batch_scale' => 0.25,
+            'strategy' => [
+                'expedition_appetite' => 0.5,
+                'merchant_urgency' => 0.5,
+                'colonize_priority' => 0.5,
+                'fleet_aggression' => 0.5,
+            ],
+            'top_bucket_index' => 38,
+            'top_bucket' => BotAiFfiService::MACRO_ACTIONS[38],
+            'top_prob' => 0.40,
+            'latency_us' => 30.0,
+        ];
+
+        $ffiService = resolve(BotAiFfiService::class);
+        $actions = $ffiService->buildAutonomousActions($context, $pred);
+        $keys = array_map(static fn (BotAction $a): string => $a->type . ':' . $a->target, $actions);
+        $this->assertNotContains('build_unit:espionage_probe', $keys);
+        $this->assertNotContains('build_building:metal_store', $keys);
+        $this->assertNotContains('build_building:deuterium_store', $keys);
+
+        // Dataset export populates features[45]/[47] on valid raids & drops legacy blind 0-combat cargo suicides
+        $blindSuicide = new BattleReport();
+        $blindSuicide->planet_galaxy = 1;
+        $blindSuicide->planet_system = 1;
+        $blindSuicide->planet_position = 3;
+        $blindSuicide->planet_type = 1;
+        $blindSuicide->planet_user_id = $this->currentUserId;
+        $blindSuicide->general = ['moon_existed' => false];
+        $blindSuicide->attacker = [
+            'player_id' => $this->currentUserId,
+            'resource_loss' => 4000,
+            'weapon_technology' => 6,
+            'fleets' => [['units' => ['small_cargo' => 1], 'units_result' => []]],
+        ];
+        $blindSuicide->defender = [
+            'player_id' => 999999,
+            'resource_loss' => 0,
+            'units' => ['rocket_launcher' => 500],
+            'fleets' => [['units_result' => ['rocket_launcher' => 500]]],
+        ];
+        $blindSuicide->loot = ['percentage' => 50, 'metal' => 0, 'crystal' => 0, 'deuterium' => 0];
+        $blindSuicide->debris = ['metal' => 0, 'crystal' => 0];
+        $blindSuicide->rounds = [];
+        $blindSuicide->save();
+
+        $validFleetBattle = new BattleReport();
+        $validFleetBattle->planet_galaxy = 1;
+        $validFleetBattle->planet_system = 1;
+        $validFleetBattle->planet_position = 4;
+        $validFleetBattle->planet_type = 1;
+        $validFleetBattle->planet_user_id = $this->currentUserId;
+        $validFleetBattle->general = ['moon_existed' => false];
+        $validFleetBattle->attacker = [
+            'player_id' => $this->currentUserId,
+            'resource_loss' => 30000,
+            'weapon_technology' => 8,
+            'fleets' => [['units' => ['cruiser' => 25, 'small_cargo' => 15], 'units_result' => ['cruiser' => 24, 'small_cargo' => 15]]],
+        ];
+        $validFleetBattle->defender = [
+            'player_id' => 999998,
+            'resource_loss' => 50000,
+            'units' => ['light_fighter' => 10],
+            'fleets' => [['units_result' => []]],
+        ];
+        $validFleetBattle->loot = ['percentage' => 50, 'metal' => 60000, 'crystal' => 30000, 'deuterium' => 10000];
+        $validFleetBattle->debris = ['metal' => 12000, 'crystal' => 6000];
+        $validFleetBattle->rounds = [];
+        $validFleetBattle->save();
+
+        $tmpDs = sys_get_temp_dir() . '/ogamex_ds_filter_' . uniqid('', true) . '.jsonl';
+        try {
+            $exitCode = Artisan::call('bot:export-ai-dataset', [
+                '--plain' => true,
+                '--limit-bots' => 1,
+                '--limit-battles' => 2,
+                '--limit-trajectories' => 0,
+                '--output' => $tmpDs,
+            ]);
+            $this->assertSame(0, $exitCode);
+            $lines = file($tmpDs, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($lines);
+            $raidRows = [];
+            foreach ($lines as $raw) {
+                $d = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                if (($d['kind'] ?? null) === 'raid') {
+                    $raidRows[] = $d;
+                }
+            }
+            $this->assertCount(1, $raidRows);
+            $this->assertSame(1, $raidRows[0]['won']);
+            $this->assertGreaterThan(0.0, $raidRows[0]['features'][45]);
+            $this->assertGreaterThan(0.0, $raidRows[0]['features'][47]);
+        } finally {
+            if (is_file($tmpDs)) {
+                @unlink($tmpDs);
+            }
+        }
+    }
+
+    public function test_skips_double_queued_deuterium_store_and_export_drops_parasitic_transitions_and_tiny_acs_suicides(): void
+    {
+        // 1. Verify autonomous mode skips queueing a storage already present in the active building queue
+        $buildingQueueService = resolve(BuildingQueueService::class);
+        $deutStoreObj = ObjectService::getBuildingObjectByMachineName('deuterium_store');
+        $this->planetService->setObjectLevel($deutStoreObj->id, 1, false);
+        $this->planetService->addResources(new Resources(500000, 500000, 500000, 0));
+        $this->planetService->save();
+
+        $queueRow = new BuildingQueue();
+        $queueRow->planet_id = $this->planetService->getPlanetId();
+        $queueRow->object_id = $deutStoreObj->id;
+        $queueRow->object_level_target = 2;
+        $queueRow->time_start = (int) now()->timestamp;
+        $queueRow->time_end = (int) now()->addMinutes(5)->timestamp;
+        $queueRow->building = 1;
+        $queueRow->processed = 0;
+        $queueRow->save();
+
+        BuildingQueueService::clearCache($this->planetService->getPlanetId());
+        $this->planetService->reloadPlanet();
+
+        $player = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'StorageGuardBot',
+            planetId: $this->planetService->getPlanetId(),
+            planetName: $this->planetService->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $player,
+            planetService: $this->planetService,
+        );
+
+        $mockFfi = new class () extends BotAiFfiService {
+            public function predict(BotContext $context, array $raidContext = [], string|null $modelPathOverride = null): array
+            {
+                $probs = array_fill(0, self::MACRO_ACTION_DIM, 0.001);
+                $probs[7] = 0.99; // Force deuterium_store as top neural choice
+
+                return [
+                    'macro_probs' => $probs,
+                    'raid_score' => 0.0,
+                    'batch_scale' => 0.5,
+                    'strategy' => [
+                        'expedition_appetite' => 0.5,
+                        'merchant_urgency' => 0.5,
+                        'colonize_priority' => 0.5,
+                        'fleet_aggression' => 0.5,
+                    ],
+                    'top_bucket_index' => 7,
+                    'top_bucket' => self::MACRO_ACTIONS[7],
+                    'top_prob' => 0.99,
+                    'latency_us' => 10.0,
+                ];
+            }
+        };
+
+        $prediction = $mockFfi->predict($context);
+        $actions = $mockFfi->buildAutonomousActions($context, $prediction);
+        $actionTargets = array_map(static fn (BotAction $a): string => $a->type . ':' . $a->target, $actions);
+        $this->assertNotContains('build_building:deuterium_store', $actionTargets);
+
+        // 2. Verify ExportBotAiDataset drops parasitic transitions (b=38 f54>0.45, b=37 f53>0.55, b=39 f6>=0.05)
+        //    AND drops tiny 1-heavy_fighter ACS suicide BattleReports.
+        $baseFeatures = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.25);
+        $baseFeatures[8] = 0.20;
+        $baseFeatures[6] = 0.15;
+
+        $makeTrans = static function (int $bucket, array $feats): string {
+            return json_encode([
+                'kind' => 'macro_transition',
+                'ts' => time(),
+                'bot_id' => 1,
+                'planet_id' => 1,
+                'profile' => BotTurnService::PROFILE_RAIDER,
+                'sub_type' => BotTurnService::SUBTYPE_BALANCED,
+                'features' => $feats,
+                'action_bucket' => $bucket,
+                'action_key' => BotAiFfiService::MACRO_ACTIONS[$bucket] ?? 'unknown',
+                'executed' => true,
+                'reward' => 0.30,
+                'next_features' => $feats,
+            ], JSON_THROW_ON_ERROR);
+        };
+
+        $fProbeSpam = $baseFeatures;
+        $fProbeSpam[54] = 0.65;
+        $fRecyclerSpam = $baseFeatures;
+        $fRecyclerSpam[53] = 0.70;
+        $fSatSurplus = $baseFeatures;
+        $fSatSurplus[6] = 0.30;
+        $fValidMine = $baseFeatures;
+
+        $tmpTraj = sys_get_temp_dir() . '/ogamex_traj_parasite_' . uniqid('', true) . '.jsonl';
+        $tmpOut = sys_get_temp_dir() . '/ogamex_ds_parasite_' . uniqid('', true) . '.jsonl';
+        file_put_contents($tmpTraj, implode("\n", [
+            $makeTrans(38, $fProbeSpam),
+            $makeTrans(37, $fRecyclerSpam),
+            $makeTrans(39, $fSatSurplus),
+            $makeTrans(0, $fValidMine),
+        ]) . "\n");
+
+        $hfSuicide = new BattleReport();
+        $hfSuicide->planet_galaxy = 1;
+        $hfSuicide->planet_system = 1;
+        $hfSuicide->planet_position = 5;
+        $hfSuicide->planet_type = 1;
+        $hfSuicide->planet_user_id = $this->currentUserId;
+        $hfSuicide->general = ['moon_existed' => false];
+        $hfSuicide->attacker = [
+            'player_id' => $this->currentUserId,
+            'resource_loss' => 10000,
+            'weapon_technology' => 8,
+            'fleets' => [['units' => ['heavy_fighter' => 1], 'units_result' => []]],
+        ];
+        $hfSuicide->defender = [
+            'player_id' => 999997,
+            'resource_loss' => 0,
+            'units' => ['rocket_launcher' => 800, 'light_laser' => 100],
+            'fleets' => [['units_result' => ['rocket_launcher' => 800]]],
+        ];
+        $hfSuicide->loot = ['percentage' => 50, 'metal' => 0, 'crystal' => 0, 'deuterium' => 0];
+        $hfSuicide->debris = ['metal' => 0, 'crystal' => 0];
+        $hfSuicide->rounds = [];
+        $hfSuicide->save();
+
+        Config::set('bots.trajectory_log_enabled', true);
+        Config::set('bots.trajectory_log_path', $tmpTraj);
+
+        try {
+            $exitCode = Artisan::call('bot:export-ai-dataset', [
+                '--plain' => true,
+                '--limit-bots' => 1,
+                '--limit-battles' => 1,
+                '--limit-trajectories' => 50,
+                '--output' => $tmpOut,
+            ]);
+            $this->assertSame(0, $exitCode);
+
+            $lines = file($tmpOut, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($lines);
+            $transBuckets = [];
+            $raidCount = 0;
+            foreach ($lines as $raw) {
+                $d = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                if (($d['kind'] ?? null) === 'macro_transition') {
+                    $transBuckets[] = (int) $d['action_bucket'];
+                } elseif (($d['kind'] ?? null) === 'raid') {
+                    $raidCount++;
+                }
+            }
+            $this->assertSame([0], $transBuckets);
+            $this->assertSame(0, $raidCount);
+        } finally {
+            @unlink($tmpTraj);
+            @unlink($tmpOut);
+            BuildingQueueService::clearCache($this->planetService->getPlanetId());
+        }
+    }
+
+    public function test_v5_predict_returns_logits_masked_softmax_rescores_legal_actions_and_export_emits_return_5step(): void
+    {
+        $libPath = base_path('storage/rust-libs/libbot_ai_ffi.so');
+        if (!is_file($libPath)) {
+            $this->markTestSkipped('libbot_ai_ffi.so not compiled yet.');
+        }
+
+        // 1. Live Rust bot_ai_predict_v5 returns raw macro_logits and softmax macro_probs
+        $fixturePath = base_path('tests/Fixtures/bot_brain_test.onnx');
+        $this->assertFileExists($fixturePath);
+
+        BotAiFfiService::resetFfiForTests();
+        Config::set('bots.ai_mode', 'active');
+        Config::set('bots.ai_model_path', $fixturePath);
+        Config::set('bots.ai_shadow_log', false);
+
+        $player = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $player->planets->current();
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('research_lab')->id, 4, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 5, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 2, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 1, false);
+        $planet->updateResourceProductionStats(true);
+
+        $player->setResearchLevel('espionage_technology', 4);
+        $player->setResearchLevel('impulse_drive', 3);
+
+        // Enough for metal_mine/crystal_mine, NOT astrophysics (4000M / 8000C / 4000D)
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        $planet->addResources(new Resources(400, 400, 0, 0));
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'V5MaskedSoftmaxBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_SCIENTIST,
+            playerService: $player,
+            planetService: $planet,
+            researches: ['espionage_technology' => 4, 'impulse_drive' => 3],
+        );
+
+        $ffiService = resolve(BotAiFfiService::class);
+        $livePrediction = $ffiService->predict($context);
+        $this->assertNotNull($livePrediction);
+        $this->assertArrayHasKey('macro_logits', $livePrediction);
+        $macroLogits = $livePrediction['macro_logits'] ?? [];
+        $this->assertCount(BotAiFfiService::MACRO_ACTION_DIM, $macroLogits);
+        $this->assertEqualsWithDelta(1.0, array_sum($livePrediction['macro_probs']), 0.01);
+
+        // 2. Masked softmax over macro_logits gives legal candidate metal_mine sharp mass > 0.90
+        //    even when illegal astrophysics dominates raw logits (+45.0).
+        $logits = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, -15.0);
+        $logits[13] = 45.0; // astrophysics (illegal: unaffordable)
+        $logits[0] = 3.0;   // metal_mine (legal)
+        $logits[1] = -1.0;  // crystal_mine (legal)
+        $syntheticPred = [
+            'macro_logits' => $logits,
+            'macro_probs' => array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 0.0),
+            'raid_score' => 0.0,
+            'batch_scale' => 0.5,
+            'strategy' => [
+                'expedition_appetite' => 0.5,
+                'merchant_urgency' => 0.5,
+                'colonize_priority' => 0.5,
+                'fleet_aggression' => 0.5,
+            ],
+            'top_bucket_index' => 13,
+            'top_bucket' => BotAiFfiService::MACRO_ACTIONS[13],
+            'top_prob' => 1.0,
+            'latency_us' => 25.0,
+        ];
+
+        $actions = $ffiService->buildAutonomousActions($context, $syntheticPred);
+        $this->assertNotEmpty($actions);
+        $metalAction = null;
+        foreach ($actions as $act) {
+            if ($act->type === 'build_building' && $act->target === 'metal_mine') {
+                $metalAction = $act;
+                break;
+            }
+        }
+        $this->assertNotNull($metalAction);
+        $this->assertGreaterThan(0.90, $metalAction->payload['ai_prob'] ?? 0.0);
+
+        // 3. ExportBotAiDataset computes 5-step discounted return_5step over trajectory sequence
+        $tmpTraj = tempnam(sys_get_temp_dir(), 'ogx_v5_traj_') . '.jsonl';
+        $tmpOut = tempnam(sys_get_temp_dir(), 'ogx_v5_out_') . '.jsonl';
+        $baseFeatures = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.25);
+        $baseFeatures[6] = 0.25;
+        $baseFeatures[8] = 0.25;
+
+        $trajLines = [
+            json_encode([
+                'kind' => 'macro_transition',
+                'bot_id' => 999888,
+                'planet_id' => 777666,
+                'ts' => 1000,
+                'features' => $baseFeatures,
+                'action_bucket' => 0,
+                'reward' => 0.10,
+                'next_features' => $baseFeatures,
+                'executed' => true,
+            ], JSON_THROW_ON_ERROR),
+            json_encode([
+                'kind' => 'macro_transition',
+                'bot_id' => 999888,
+                'planet_id' => 777666,
+                'ts' => 1300,
+                'features' => $baseFeatures,
+                'action_bucket' => 1,
+                'reward' => 0.40,
+                'next_features' => $baseFeatures,
+                'executed' => true,
+            ], JSON_THROW_ON_ERROR),
+            json_encode([
+                'kind' => 'macro_transition',
+                'bot_id' => 999888,
+                'planet_id' => 777666,
+                'ts' => 1600,
+                'features' => $baseFeatures,
+                'action_bucket' => 2,
+                'reward' => 0.50,
+                'next_features' => $baseFeatures,
+                'executed' => true,
+            ], JSON_THROW_ON_ERROR),
+        ];
+        file_put_contents($tmpTraj, implode("\n", $trajLines) . "\n");
+
+        Config::set('bots.trajectory_log_enabled', true);
+        Config::set('bots.trajectory_log_path', $tmpTraj);
+
+        try {
+            $exitCode = Artisan::call('bot:export-ai-dataset', [
+                '--plain' => true,
+                '--limit-bots' => 0,
+                '--limit-battles' => 0,
+                '--limit-trajectories' => 50,
+                '--output' => $tmpOut,
+            ]);
+            $this->assertSame(0, $exitCode);
+
+            $lines = file($tmpOut, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($lines);
+            $returnsByBucket = [];
+            foreach ($lines as $raw) {
+                $d = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                if (($d['kind'] ?? null) === 'macro_transition') {
+                    $returnsByBucket[(int) $d['action_bucket']] = (float) ($d['return_5step'] ?? -999.0);
+                }
+            }
+            // G_0 = 0.10 + 0.90 * 0.40 + 0.81 * 0.50 = 0.865
+            $this->assertArrayHasKey(0, $returnsByBucket);
+            $this->assertEqualsWithDelta(0.865, $returnsByBucket[0], 0.0001);
+        } finally {
+            @unlink($tmpTraj);
+            @unlink($tmpOut);
+            BuildingQueueService::clearCache($this->planetService->getPlanetId());
+        }
+    }
+
+    public function test_v6_72_features_empire_tactical_escort_and_legacy_64d_export_padding(): void
+    {
+        $player = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $player->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 6, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('research_lab')->id, 6, false);
+        $player->setResearchLevel('intergalactic_research_network', 3);
+
+        // 1. Verify 72D features (empire econ ratio, IG network, heavy fleet ratio, target heavy/cap, fuel, dist)
+        $planet->addUnit('cruiser', 50);
+        $planet->addUnit('battle_ship', 50);
+        $planet->addUnit('bomber', 10);
+        $planet->save();
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'V6FeatureBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_RAIDER,
+            playerService: $player,
+            planetService: $planet,
+        );
+
+        $ffiService = resolve(BotAiFfiService::class);
+        $feats = $ffiService->extractFeatures($context, [
+            'expected_loot' => 250000,
+            'expected_debris' => 50000,
+            'target_defense_units' => 100,
+            'target_ship_units' => 20,
+            'heavy_defense_units' => 25,
+            'capital_ship_units' => 4,
+            'fuel_cost' => 12000,
+            'distance' => 5000,
+        ]);
+
+        $this->assertCount(BotAiFfiService::FEATURE_DIM, $feats);
+        $this->assertSame(72, BotAiFfiService::FEATURE_DIM);
+        $this->assertGreaterThanOrEqual(0.45, $feats[64]);
+        $this->assertLessThanOrEqual(1.0, $feats[64]);
+        $this->assertGreaterThan(0.25, $feats[65]);
+        $this->assertGreaterThan(0.45, $feats[67]);
+        $this->assertEqualsWithDelta(0.25, $feats[68], 0.001);
+        $this->assertEqualsWithDelta(0.20, $feats[69], 0.001);
+        $this->assertGreaterThan(0.5, $feats[70]);
+        $this->assertEqualsWithDelta(0.25, $feats[71], 0.001);
+
+        // 2. Verify counter-prioritized allocateCombatEscort excludes slow bombers vs swarm targets & obeys desiredCap
+        $combatService = resolve(BotCombatService::class);
+        $raidUnits = new UnitCollection();
+        $method = new ReflectionMethod(BotCombatService::class, 'allocateCombatEscort');
+        $escortCount = $method->invoke(
+            $combatService,
+            $planet,
+            $raidUnits,
+            ['light_fighter' => 10],
+            ['rocket_launcher' => 20],
+            BotTurnService::PROFILE_RAIDER,
+            10,
+            20,
+            0.5
+        );
+        $this->assertGreaterThan(0, $escortCount);
+        $this->assertLessThanOrEqual(50, $escortCount);
+        $this->assertSame(0, $raidUnits->getAmountByMachineName('bomber'));
+        $this->assertGreaterThan(0, $raidUnits->getAmountByMachineName('cruiser'));
+
+        // 3. Verify ExportBotAiDataset zero-pads legacy 64-float records to 72 floats cleanly
+        $tmpTraj = tempnam(sys_get_temp_dir(), 'ogx_v6_64d_') . '.jsonl';
+        $tmpOut = tempnam(sys_get_temp_dir(), 'ogx_v6_72d_') . '.jsonl';
+        $legacyFeatures = array_fill(0, 64, 0.25);
+        $legacyFeatures[6] = 0.25;
+        $legacyFeatures[8] = 0.25;
+
+        file_put_contents($tmpTraj, json_encode([
+            'kind' => 'macro_transition',
+            'bot_id' => 999889,
+            'planet_id' => 777667,
+            'ts' => 2000,
+            'features' => $legacyFeatures,
+            'action_bucket' => 0,
+            'reward' => 0.35,
+            'next_features' => $legacyFeatures,
+            'executed' => true,
+        ], JSON_THROW_ON_ERROR) . "\n");
+
+        Config::set('bots.trajectory_log_enabled', true);
+        Config::set('bots.trajectory_log_path', $tmpTraj);
+
+        try {
+            $exitCode = Artisan::call('bot:export-ai-dataset', [
+                '--plain' => true,
+                '--limit-bots' => 0,
+                '--limit-battles' => 0,
+                '--limit-trajectories' => 50,
+                '--output' => $tmpOut,
+            ]);
+            $this->assertSame(0, $exitCode);
+
+            $lines = file($tmpOut, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($lines);
+            $transitionRow = null;
+            foreach ($lines as $raw) {
+                $d = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                if (($d['kind'] ?? null) === 'macro_transition') {
+                    $transitionRow = $d;
+                    break;
+                }
+            }
+            $this->assertIsArray($transitionRow);
+            $this->assertCount(72, $transitionRow['features']);
+            $this->assertCount(72, $transitionRow['next_features']);
+        } finally {
+            @unlink($tmpTraj);
+            @unlink($tmpOut);
+            BuildingQueueService::clearCache($this->planetService->getPlanetId());
+        }
+    }
+
+    public function test_autonomous_mode_reserves_field_for_terraformer_and_saves_for_top_target(): void
+    {
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('robot_factory')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('nano_factory')->id, 1, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 27, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 25, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 4, false);
+        $planet->updateResourceProductionStats(true);
+
+        $playerService->setResearchLevel('computer_technology', 10);
+        $playerService->setResearchLevel('energy_technology', 12);
+
+        $usedBuildings = $planet->getBuildingCount();
+        Planet::where('id', $planet->getPlanetId())->update(['field_max' => $usedBuildings + 1]);
+        $planet->reloadPlanet();
+
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        $planet->addResources(new Resources(200000, 150000, 100000, 0));
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'TerraformSaveBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['computer_technology' => 10, 'energy_technology' => 12],
+        );
+
+        // 1. With 1 field remaining, regular buildings (metal_mine) are blocked so terraformer stays queueable
+        $probs = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 0.001);
+        $probs[0] = 0.70;  // metal_mine
+        $probs[12] = 0.20; // terraformer
+        $prediction = [
+            'macro_probs' => $probs,
+            'raid_score' => 0.0,
+            'batch_scale' => 0.5,
+            'strategy' => [
+                'expedition_appetite' => 0.5,
+                'merchant_urgency' => 0.5,
+                'colonize_priority' => 0.5,
+                'fleet_aggression' => 0.5,
+            ],
+            'top_bucket_index' => 0,
+            'top_bucket' => BotAiFfiService::MACRO_ACTIONS[0],
+            'top_prob' => 0.70,
+            'latency_us' => 40.0,
+        ];
+
+        $ffiService = resolve(BotAiFfiService::class);
+        $actions = $ffiService->buildAutonomousActions($context, $prediction);
+        $actionKeys = array_map(static fn (BotAction $a): string => $a->type . ':' . $a->target, $actions);
+
+        $this->assertNotContains('build_building:metal_mine', $actionKeys);
+        $this->assertContains('build_building:terraformer', $actionKeys);
+
+        // 2. When free fields exist and metal_mine 26 is >=25% funded (unaffordable), suppress cheap filler units & save
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 12, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_store')->id, 12, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 12, false);
+        $planet->updateResourceStorageStats(true);
+        $planet->updateResourceProductionStats(true);
+        Planet::where('id', $planet->getPlanetId())->update(['field_max' => $planet->getBuildingCount() + 20]);
+        $planet->reloadPlanet();
+
+        $mine26Price = ObjectService::getObjectPrice('metal_mine', $planet);
+        $planet->deductResources(new Resources($planet->metal()->get(), $planet->crystal()->get(), $planet->deuterium()->get(), 0), false);
+        $planet->addResources(new Resources(
+            max(3000, (int) floor($mine26Price->metal->get() * 0.60)),
+            max(1500, (int) floor($mine26Price->crystal->get() * 0.60)),
+            0,
+            0
+        ));
+
+        $probs2 = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 0.001);
+        $probs2[0] = 0.65;  // metal_mine (unaffordable yet, 60% funded)
+        $probs2[41] = 0.20; // rocket_launcher (affordable filler)
+        $probs2[47] = 0.10; // save_resources
+        $logits2 = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, -6.0);
+        $logits2[0] = 2.5;
+        $logits2[41] = 1.3;
+        $logits2[47] = 0.6;
+        $prediction2 = array_merge($prediction, [
+            'macro_probs' => $probs2,
+            'macro_logits' => $logits2,
+        ]);
+
+        $context2 = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'TerraformSaveBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['computer_technology' => 10, 'energy_technology' => 12],
+        );
+
+        $saveActions = $ffiService->buildAutonomousActions($context2, $prediction2);
+        $saveKeys = array_map(static fn (BotAction $a): string => $a->type . ':' . $a->target, $saveActions);
+
+        $this->assertNotContains('build_unit:rocket_launcher', $saveKeys);
+        $this->assertContains('strategic:save_resources', $saveKeys);
+        $this->assertSame('strategic:save_resources', $saveKeys[0]);
+    }
+
+    public function test_defensive_bot_without_fleet_skips_espionage_and_caps_non_raider_probes(): void
+    {
+        Config::set('bots.ai_mode', 'off');
+        Config::set('bots.scan_system_range', 50);
+
+        $targetPlanet = $this->createForeignPlanet();
+        $targetCoords = $targetPlanet->getPlanetCoordinates();
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 3, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('research_lab')->id, 3, false);
+        $playerService->setResearchLevel('espionage_technology', 8);
+        $playerService->setResearchLevel('computer_technology', 5);
+        $playerService->setResearchLevel('combustion_drive', 5);
+
+        $this->planetAddUnit('espionage_probe', 40);
+        $this->planetAddResources(new Resources(0, 0, 50000, 0));
+
+        $combatService = resolve(BotCombatService::class);
+        $combatService->processCombatTurn(
+            $playerService,
+            $planet,
+            BotTurnService::PROFILE_MINER,
+            BotTurnService::SUBTYPE_DEFENSIVE
+        );
+
+        // Passive DEFENSIF bot with <5 combat ships and <20 cargos must NOT burn probes
+        $this->assertDatabaseMissing('fleet_missions', [
+            'user_id' => $this->currentUserId,
+            'mission_type' => 6,
+        ]);
+
+        // Even when a non-raider does spy manually, conservative probe cap is 5 (not 12)
+        $method = new ReflectionMethod(BotCombatService::class, 'processEspionage');
+        $method->setAccessible(true);
+        $method->invoke(
+            $combatService,
+            $planet,
+            $playerService,
+            [[
+                'coordinate' => $targetCoords,
+                'user_id' => $targetPlanet->getPlayer()?->getId() ?? 0,
+                'username' => $targetPlanet->getPlayer()?->getUsername() ?? 'Target',
+                'is_inactive' => false,
+                'distance' => 1,
+            ]],
+            null,
+            true
+        );
+
+        $this->assertDatabaseHas('fleet_missions', [
+            'user_id' => $this->currentUserId,
+            'mission_type' => 6,
+            'galaxy_to' => $targetCoords->galaxy,
+            'system_to' => $targetCoords->system,
+            'position_to' => $targetCoords->position,
+            'espionage_probe' => 5,
+        ]);
+    }
+
+    public function test_full_planet_uses_field_item_and_safely_downgrades_redundant_solar_plant(): void
+    {
+        $botTurnService = resolve(BotTurnService::class);
+        $itemService = resolve(ItemService::class);
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $solarObj = ObjectService::getObjectByMachineName('solar_plant');
+        $planet->setObjectLevel($solarObj->id, 10, true);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 2, true);
+        $this->planetAddUnit('solar_satellite', 120);
+        $this->planetAddResources(new Resources(100000, 100000, 50000, 0));
+        $planet->updateResourceProductionStats(true);
+
+        // 1. Owned fields_planet inventory item activates automatically when planet fields are full
+        $baseMax = $planet->getBuildingCount();
+        Planet::where('id', $planet->getPlanetId())->update(['field_max' => $baseMax]);
+        $planet->reloadPlanet();
+        $itemService->addItemToUser($this->currentUserId, 'e101_planet_fields_bronze', 1);
+
+        $invMethod = new ReflectionMethod(BotTurnService::class, 'processBotInventoryUsage');
+        $invMethod->setAccessible(true);
+        $invMethod->invoke($botTurnService, $playerService, $planet, BotTurnService::PROFILE_MINER);
+        $planet->reloadPlanet();
+        $this->assertSame($baseMax + 4, $planet->getPlanetFieldMax());
+
+        // 2. When no inventory item exists and DM buffer suffices, buys & activates fields_planet item
+        $fullMax = $planet->getBuildingCount();
+        Planet::where('id', $planet->getPlanetId())->update(['field_max' => $fullMax]);
+        $planet->reloadPlanet();
+        User::where('id', $this->currentUserId)->update(['dark_matter' => 250000]);
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $rescueMethod = new ReflectionMethod(BotTurnService::class, 'manageFullPlanetFields');
+        $rescueMethod->setAccessible(true);
+        $rescueMethod->invoke($botTurnService, $playerService, $planet);
+        $planet->reloadPlanet();
+        $this->assertGreaterThan($fullMax, $planet->getPlanetFieldMax());
+        $this->assertLessThan(250000, User::findOrFail($this->currentUserId)->dark_matter);
+
+        // 3. When DM buffer is low and solar_satellites provide abundant surplus energy, safely downgrades solar_plant
+        $satOnlyMax = $planet->getBuildingCount();
+        Planet::where('id', $planet->getPlanetId())->update(['field_max' => $satOnlyMax]);
+        $planet->reloadPlanet();
+        User::where('id', $this->currentUserId)->update(['dark_matter' => 10000]);
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $rescueMethod->invoke($botTurnService, $playerService, $planet);
+
+        $this->assertDatabaseHas('building_queues', [
+            'planet_id' => $planet->getPlanetId(),
+            'object_id' => $solarObj->id,
+            'is_downgrade' => 1,
+            'processed' => 0,
+        ]);
+    }
+
+    public function test_evaluate_top_raid_plans_blocks_stale_reports_and_enforces_cooldown_bashing_guard(): void
+    {
+        Config::set('bots.ai_mode', 'off');
+        Config::set('bots.raid_target_cooldown_seconds', 900);
+        Config::set('bots.max_raids_per_target_24h', 6);
+
+        $targetPlanet = $this->createForeignPlanet();
+        $targetCoords = $targetPlanet->getPlanetCoordinates();
+
+        $this->planetAddUnit('large_cargo', 50);
+        $this->planetAddUnit('light_fighter', 5);
+        $this->planetAddResources(new Resources(0, 0, 100000, 0));
+
+        /** @var PlayerService $playerService */
+        $playerService = app(PlayerService::class);
+        $playerService->load($this->currentUserId);
+        $planet = $this->planetService;
+
+        // 1. Create a fresh espionage report on rich undefended frigo
+        $report = new EspionageReport();
+        $report->planet_galaxy = $targetCoords->galaxy;
+        $report->planet_system = $targetCoords->system;
+        $report->planet_position = $targetCoords->position;
+        $report->planet_type = 1;
+        $report->planet_user_id = $targetPlanet->getPlayer()?->getId() ?? 1;
+        $report->player_info = [
+            'player_id' => (string) ($targetPlanet->getPlayer()?->getId() ?? 1),
+            'player_name' => 'TargetUser',
+        ];
+        $report->resources = ['metal' => 200000, 'crystal' => 100000, 'deuterium' => 50000];
+        $report->defense = [];
+        $report->ships = [];
+        $report->buildings = [];
+        $report->research = [];
+        $report->created_at = Date::now()->subSeconds(300);
+        $report->updated_at = Date::now()->subSeconds(300);
+        $report->save();
+
+        $msg = new Message();
+        $msg->user_id = $this->currentUserId;
+        $msg->key = 'espionage_report';
+        $msg->subject = 'Spy Report';
+        $msg->body = 'Spy Report';
+        $msg->espionage_report_id = $report->id;
+        $msg->created_at = Date::now()->subSeconds(300);
+        $msg->updated_at = Date::now()->subSeconds(300);
+        $msg->save();
+
+        BotCombatService::clearCache();
+        $combatService = resolve(BotCombatService::class);
+        $initialPlans = $combatService->evaluateTopRaidPlans($playerService, $planet, BotTurnService::PROFILE_RAIDER, BotTurnService::SUBTYPE_OFFENSIVE, 3);
+        $this->assertCount(1, $initialPlans);
+
+        // 2. Log a completed attack that landed 100s ago (AFTER report creation & within 900s cooldown)
+        $mission = new FleetMission();
+        $mission->user_id = $this->currentUserId;
+        $mission->planet_id_from = $planet->getPlanetId();
+        $mission->planet_id_to = $targetPlanet->getPlanetId();
+        $mission->galaxy_from = $planet->getPlanetCoordinates()->galaxy;
+        $mission->system_from = $planet->getPlanetCoordinates()->system;
+        $mission->position_from = $planet->getPlanetCoordinates()->position;
+        $mission->type_from = 1;
+        $mission->galaxy_to = $targetCoords->galaxy;
+        $mission->system_to = $targetCoords->system;
+        $mission->position_to = $targetCoords->position;
+        $mission->type_to = 1;
+        $mission->mission_type = 1;
+        $mission->time_departure = (int) Date::now()->subSeconds(120)->timestamp;
+        $mission->time_arrival = (int) Date::now()->subSeconds(100)->timestamp;
+        $mission->processed = 1;
+        $mission->canceled = 0;
+        $mission->save();
+
+        // Both stale report AND cooldown must block repeat raid
+        $blockedPlans = $combatService->evaluateTopRaidPlans($playerService, $planet, BotTurnService::PROFILE_RAIDER, BotTurnService::SUBTYPE_OFFENSIVE, 3);
+        $this->assertCount(0, $blockedPlans);
+        $this->assertStringStartsWith('v7+', BotAiFfiService::getModelBuildVersion());
+    }
+}

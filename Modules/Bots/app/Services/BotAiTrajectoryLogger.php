@@ -1,0 +1,175 @@
+<?php
+
+namespace Modules\Bots\Services;
+
+use Illuminate\Support\Facades\Date;
+use Throwable;
+
+/**
+ * Records real RL transitions (s_t, a_t, r_t, s_{t+1}) and pre-raid state features to rotating JSONL.
+ */
+class BotAiTrajectoryLogger
+{
+    public function isEnabled(): bool
+    {
+        return (bool) config('bots.trajectory_log_enabled', false);
+    }
+
+    public function getLogPath(): string
+    {
+        return (string) config('bots.trajectory_log_path', storage_path('app/bot_ai/trajectories.jsonl'));
+    }
+
+    /**
+     * @param array<int, float> $stateFeatures
+     * @param array<int, float> $nextStateFeatures
+     * @param array{batch_scale?: float, strategy?: array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float}}|null $auxMeta
+     */
+    public function recordMacroTransition(
+        BotContext $context,
+        array $stateFeatures,
+        int $actionBucket,
+        string $actionKey,
+        bool $executed,
+        bool $aiOverrode,
+        bool $safetyLocked,
+        array $nextStateFeatures,
+        float $deltaProdMsu,
+        float $energyBefore,
+        float $energyAfter,
+        array|null $auxMeta = null,
+    ): void {
+        if (!$this->isEnabled()) {
+            return;
+        }
+
+        // Sub-sample repetitive shipyard/defense queue transitions while retaining 100% of buildings, techs & saves.
+        if ($actionBucket >= 28 && $actionBucket <= 45) {
+            $unitSampleRate = max(1, (int) config('bots.trajectory_unit_sample_rate', 8));
+            if ($unitSampleRate > 1 && random_int(1, $unitSampleRate) !== 1) {
+                return;
+            }
+        }
+
+        $prodGain = min(0.6, log1p(max(0.0, $deltaProdMsu)) / 12.0);
+        if ($energyBefore < 0.0 && $energyAfter > $energyBefore) {
+            $energyBonus = 0.35;
+        } elseif ($energyBefore >= 0.0 && $energyAfter < 0.0) {
+            $energyBonus = -0.45;
+        } elseif ($energyAfter >= 0.0) {
+            $energyBonus = 0.10;
+        } else {
+            $energyBonus = -0.10;
+        }
+
+        // Discourage unneeded storage upgrades, probe/recycler/sat spam, or ships under energy deficit from polluting positive RL transitions.
+        $shapingAdj = 0.0;
+        if ($actionBucket >= 5 && $actionBucket <= 7 && !$safetyLocked && ($stateFeatures[$actionBucket - 2] ?? 0.0) < 0.72) {
+            $shapingAdj = -0.20;
+        } elseif ($actionBucket === 38 && ($stateFeatures[54] ?? 0.0) > 0.45) {
+            $shapingAdj = -0.25;
+        } elseif ($actionBucket === 37 && ($stateFeatures[53] ?? 0.0) > 0.55) {
+            $shapingAdj = -0.20;
+        } elseif ($actionBucket === 39 && ($stateFeatures[6] ?? 0.0) >= 0.05) {
+            $shapingAdj = -0.20;
+        } elseif ($actionBucket >= 28 && $actionBucket <= 45 && $actionBucket !== 39 && $energyBefore < 0.0) {
+            $shapingAdj = -0.25;
+        }
+
+        $execBonus = $executed ? (($actionBucket >= 28 && $actionBucket <= 45) ? 0.01 : 0.05) : -0.10;
+        $reward = max(-1.0, min(1.0, $prodGain + $energyBonus + $execBonus + $shapingAdj));
+
+        $payload = [
+            'kind' => 'macro_transition',
+            'ts' => Date::now()->timestamp,
+            'bot_id' => $context->botId,
+            'planet_id' => $context->planetId,
+            'profile' => $context->profile,
+            'sub_type' => $context->subType,
+            'features' => array_map(static fn (float $v): float => round($v, 5), $stateFeatures),
+            'action_bucket' => $actionBucket,
+            'action_key' => $actionKey,
+            'executed' => $executed,
+            'ai_overrode' => $aiOverrode,
+            'safety_locked' => $safetyLocked,
+            'reward' => round($reward, 4),
+            'delta_prod_msu' => round($deltaProdMsu, 2),
+            'next_features' => array_map(static fn (float $v): float => round($v, 5), $nextStateFeatures),
+        ];
+
+        if ($auxMeta !== null && isset($auxMeta['batch_scale'], $auxMeta['strategy'])) {
+            $payload['batch_scale'] = round((float) $auxMeta['batch_scale'], 4);
+            $payload['strategy'] = [
+                round((float) ($auxMeta['strategy']['expedition_appetite'] ?? 0.5), 4),
+                round((float) ($auxMeta['strategy']['merchant_urgency'] ?? 0.5), 4),
+                round((float) ($auxMeta['strategy']['colonize_priority'] ?? 0.5), 4),
+                round((float) ($auxMeta['strategy']['fleet_aggression'] ?? 0.5), 4),
+            ];
+        }
+
+        $this->appendLine($payload);
+    }
+
+    /**
+     * @param array<int, float> $features
+     */
+    public function recordRaidDispatch(
+        int $botId,
+        int $planetId,
+        string $targetCoord,
+        array $features,
+        int $expectedLoot,
+        int $expectedDebris,
+        float $aiRaidScore,
+    ): void {
+        if (!$this->isEnabled()) {
+            return;
+        }
+
+        $this->appendLine([
+            'kind' => 'raid_dispatch',
+            'ts' => Date::now()->timestamp,
+            'bot_id' => $botId,
+            'planet_id' => $planetId,
+            'target' => $targetCoord,
+            'features' => array_map(static fn (float $v): float => round($v, 5), $features),
+            'expected_loot' => $expectedLoot,
+            'expected_debris' => $expectedDebris,
+            'ai_raid_score' => round($aiRaidScore, 4),
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $record
+     */
+    private function appendLine(array $record): void
+    {
+        try {
+            $path = $this->getLogPath();
+            $dir = dirname($path);
+            if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+                return;
+            }
+
+            $halfCapBytes = max(1, (int) config('bots.trajectory_max_mb', 500)) * 1024 * 512;
+            if (is_file($path) && (int) filesize($path) >= $halfCapBytes) {
+                $backup = $path . '.1';
+                if (is_file($backup)) {
+                    @unlink($backup);
+                }
+                @rename($path, $backup);
+            }
+
+            $json = json_encode($record, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($json !== false) {
+                $isNew = !is_file($path);
+                @file_put_contents($path, $json . "\n", FILE_APPEND | LOCK_EX);
+                if ($isNew) {
+                    @chmod($path, 0666);
+                }
+            }
+        } catch (Throwable) {
+            // Telemetry logging must never interrupt bot execution
+        }
+    }
+}

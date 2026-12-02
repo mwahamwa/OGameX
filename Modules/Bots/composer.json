@@ -1,0 +1,10 @@
+{
+    "name": "ogamex/bots",
+    "description": "Autonomous AI player bots engine, admin panel, and scheduler module for OGameX.",
+    "type": "library",
+    "autoload": {
+        "psr-4": {
+            "Modules\\Bots\\": "app/"
+        }
+    }
+}
