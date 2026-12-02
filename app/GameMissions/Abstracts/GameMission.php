@@ -413,10 +413,70 @@ abstract class GameMission
                 return;
             }
 
+            // Issue #1639: Handle fleets arriving at a destroyed moon.
+            if ($mission->planet_id_to !== null && (int) $mission->type_to === PlanetType::Moon->value) {
+                $targetMoon = $this->planetServiceFactory->make($mission->planet_id_to, true);
+                if ($targetMoon !== null && $targetMoon->isDestroyed()) {
+                    $moonOwnerId = (int) $targetMoon->getPlayer()?->getId();
+                    $isOwnFleet = ((int) $mission->user_id === $moonOwnerId);
+                    $isAcsDefend = ($mission->mission_type === 5);
+
+                    if ($isOwnFleet || $isAcsDefend) {
+                        // In OGame: Own fleets and ACS defend fleets heading to a destroyed moon are redirected to the parent planet.
+                        $parentPlanet = $targetMoon->getParentPlanet();
+                        if ($parentPlanet !== null && !$parentPlanet->isDestroyed()) {
+                            $parentCoords = $parentPlanet->getPlanetCoordinates();
+                            $mission->planet_id_to = $parentPlanet->getPlanetId();
+                            $mission->type_to = PlanetType::Planet->value;
+                            $mission->galaxy_to = $parentCoords->galaxy;
+                            $mission->system_to = $parentCoords->system;
+                            $mission->position_to = $parentCoords->position;
+                            $mission->save();
+                            // Proceed to processArrival on the parent planet!
+                        } else {
+                            // Parent planet also destroyed/not found - return fleet untouched
+                            $mission->processed = 1;
+                            $mission->save();
+                            if (static::$hasReturnMission) {
+                                $this->startReturn($mission, $this->fleetMissionService->getResources($mission), $this->fleetMissionService->getFleetUnits($mission));
+                            }
+                            return;
+                        }
+                    } else {
+                        // Foreign fleet (Attack, ACS Attack, Espionage, Missile, Moon Destruction, Transport, Deployment):
+                        // In OGame: The fleet keeps flying to the destroyed moon and returns normally.
+                        // Arriving triggers NO ACTION: no battle, no unloading, no report. Cargo and ships return untouched.
+                        $mission->processed = 1;
+                        $mission->save();
+                        if (static::$hasReturnMission) {
+                            $this->startReturn($mission, $this->fleetMissionService->getResources($mission), $this->fleetMissionService->getFleetUnits($mission));
+                        }
+                        return;
+                    }
+                }
+            }
+
             // This is an arrival mission as it has no parent mission.
             // Process arrival.
             $this->processArrival($mission);
         } else {
+            // If return destination was a moon and the moon was destroyed, ensure it lands on the parent planet:
+            if ($mission->planet_id_to !== null && (int) $mission->type_to === PlanetType::Moon->value) {
+                $returnMoon = $this->planetServiceFactory->make($mission->planet_id_to, true);
+                if ($returnMoon !== null && $returnMoon->isDestroyed()) {
+                    $parentPlanet = $returnMoon->getParentPlanet();
+                    if ($parentPlanet !== null) {
+                        $parentCoords = $parentPlanet->getPlanetCoordinates();
+                        $mission->planet_id_to = $parentPlanet->getPlanetId();
+                        $mission->type_to = PlanetType::Planet->value;
+                        $mission->galaxy_to = $parentCoords->galaxy;
+                        $mission->system_to = $parentCoords->system;
+                        $mission->position_to = $parentCoords->position;
+                        $mission->save();
+                    }
+                }
+            }
+
             // This is a return mission as it has a parent mission.
             $this->processReturn($mission);
         }
@@ -587,6 +647,31 @@ abstract class GameMission
         $mission->galaxy_to = $parentMission->galaxy_from;
         $mission->system_to = $parentMission->system_from;
         $mission->position_to = $parentMission->position_from;
+
+        // If the return destination was originally a moon that is now destroyed or deleted,
+        // redirect the return mission to the surviving parent planet.
+        if ((int) $mission->type_to === PlanetType::Moon->value) {
+            if ($mission->planet_id_to !== null) {
+                $originMoon = $this->planetServiceFactory->make($mission->planet_id_to, true);
+                if ($originMoon !== null && $originMoon->isDestroyed()) {
+                    $parentPlanet = $originMoon->getParentPlanet();
+                    if ($parentPlanet !== null) {
+                        $parentCoords = $parentPlanet->getPlanetCoordinates();
+                        $mission->planet_id_to = $parentPlanet->getPlanetId();
+                        $mission->type_to = PlanetType::Planet->value;
+                        $mission->galaxy_to = $parentCoords->galaxy;
+                        $mission->system_to = $parentCoords->system;
+                        $mission->position_to = $parentCoords->position;
+                    }
+                }
+            } elseif ($mission->galaxy_to !== null && $mission->system_to !== null && $mission->position_to !== null) {
+                $parentPlanet = $this->planetServiceFactory->makeForCoordinate(new Coordinate($mission->galaxy_to, $mission->system_to, $mission->position_to));
+                if ($parentPlanet !== null) {
+                    $mission->planet_id_to = $parentPlanet->getPlanetId();
+                    $mission->type_to = PlanetType::Planet->value;
+                }
+            }
+        }
 
         // Fill in the units
         foreach ($units->units as $unit) {

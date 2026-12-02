@@ -303,6 +303,10 @@ class PlanetService
         // deletion (#1490 / #922). Do not clear ownership in this pass.
         $this->save();
 
+        if ($this->isMoon()) {
+            $this->redirectActiveOutgoingMoonMissionsToParentPlanet(false);
+        }
+
         // Drop stale factory cache entries so fleet/galaxy lookups see the destroyed flag.
         resolve(PlanetServiceFactory::class)->forgetPlanetCache(
             $this->planet->id,
@@ -449,6 +453,7 @@ class PlanetService
 
         $homeCoordinates = $homePlanet->getPlanetCoordinates();
         $homePlanetId = $homePlanet->getPlanetId();
+        $moonOwnerId = (int) $this->getPlayer()?->getId();
 
         FleetMission::where('planet_id_from', $this->planet->id)
             ->where('processed', 0)
@@ -462,6 +467,10 @@ class PlanetService
 
         FleetMission::where('planet_id_to', $this->planet->id)
             ->where('processed', 0)
+            ->where(function ($query) use ($moonOwnerId) {
+                $query->where('user_id', $moonOwnerId)
+                    ->orWhere('mission_type', 5);
+            })
             ->update([
                 'planet_id_to' => $homePlanetId,
                 'galaxy_to' => $homeCoordinates->galaxy,
