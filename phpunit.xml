@@ -7,6 +7,9 @@
     <testsuite name="Unit">
       <directory suffix="Test.php">./tests/Unit</directory>
     </testsuite>
+    <testsuite name="Modules">
+      <directory suffix="Test.php">./Modules/*/tests</directory>
+    </testsuite>
   </testsuites>
   <php>
     <env name="APP_ENV" value="testing"/>
@@ -15,6 +18,7 @@
     <env name="SESSION_DRIVER" value="array"/>
     <env name="QUEUE_DRIVER" value="sync"/>
     <env name="BCRYPT_ROUNDS" value="4"/>
+    <env name="LOCAL_AUTO_LOGIN_ADMIN" value="false" force="true"/>
   </php>
   <source>
     <include>

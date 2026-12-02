@@ -77,13 +77,13 @@ Your PR should include feature or unit tests where possible to cover the changes
 To run the tests locally, you can use the following command:
 
 ```
-$ composer run tests
+$ php artisan test
 ```
 
 You are also able to apply the `--filter` parameter to run a specific class or method such as :
 
 ```
-$ composer run tests -- --filter PlanetServiceTest
+$ php artisan test --filter PlanetServiceTest
 ```
 
 ### 6. Custom race condition tests

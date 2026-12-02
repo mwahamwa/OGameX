@@ -1,7 +1,6 @@
 <?php
 
 return [
-
     /*
     |--------------------------------------------------------------------------
     | Authentication Defaults
@@ -112,4 +111,16 @@ return [
 
     'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Local IP Admin Auto-Login
+    |--------------------------------------------------------------------------
+    |
+    | Strictly gated behind explicit .env opt-in and verified private/loopback
+    | peer IP checks for local development or trusted LAN environments.
+    |
+    */
+
+    'local_admin_auto_login' => (bool) env('LOCAL_AUTO_LOGIN_ADMIN', false),
+    'local_admin_auto_login_user_id' => env('LOCAL_AUTO_LOGIN_USER_ID'),
 ];

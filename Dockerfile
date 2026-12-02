@@ -1,4 +1,4 @@
-FROM php:8.5.12-fpm
+FROM php:8.5-fpm
 
 # Copy composer.lock and composer.json
 COPY composer.lock composer.json /var/www/
@@ -30,17 +30,20 @@ RUN apt-get update && apt-get install -y \
 # Install extensions
 RUN docker-php-ext-install ffi pdo_mysql mbstring zip exif pcntl && \
     docker-php-ext-configure gd --with-freetype=/usr/include/ --with-jpeg=/usr/include/ && \
-    docker-php-ext-install gd
+    docker-php-ext-install gd && \
+    pecl install redis && \
+    docker-php-ext-enable redis
 
 # Enable and configure opcache only if OPCACHE_ENABLE is set to "1"
 ARG OPCACHE_ENABLE=0
 RUN if [ $OPCACHE_ENABLE = "1" ]; then \
     { \
-        echo 'opcache.memory_consumption=128'; \
-        echo 'opcache.interned_strings_buffer=8'; \
-        echo 'opcache.max_accelerated_files=4000'; \
+        echo 'opcache.memory_consumption=256'; \
+        echo 'opcache.interned_strings_buffer=32'; \
+        echo 'opcache.max_accelerated_files=20000'; \
         echo 'opcache.revalidate_freq=60'; \
         echo 'opcache.fast_shutdown=1'; \
+        echo 'opcache.enable_file_override=1'; \
         echo 'opcache.enable_cli=1'; \
         echo 'opcache.enable=1'; \
     } > /usr/local/etc/php/conf.d/opcache-recommended.ini \

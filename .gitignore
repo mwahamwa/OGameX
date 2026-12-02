@@ -19,3 +19,8 @@ yarn-error.log
 rust/*/target
 # Compiled rust apps (rust modules are recompiled during container start)
 storage/rust-libs/*.so
+storage/app/bot_ai/
+__pycache__/
+**/caddy
+frankenphp
+frankenphp-worker.php

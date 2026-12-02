@@ -126,7 +126,7 @@ This project is a non-commercial hobby project. All rights and concepts related 
 ## <a name="installation"></a> 🖥️ 7. Installation
 The recommended way to install OGameX is by running the bundled Docker containers. This takes care of all the dependencies and is the easiest way to get started.
 
-If you instead wish to install OGameX manually, note that OGameX requires PHP ^8.5. See the list of requirements for Laravel 13.x and how to deploy manually to a server here: https://laravel.com/docs/13.x/deployment.
+If you instead wish to install OGameX manually, note that OGameX requires PHP ^8.5 (minimum PHP >= 8.5.12 to address security advisories CVE-2026-109618 and CVE-2026-109619). See the list of requirements for Laravel 13.x and how to deploy manually to a server here: https://laravel.com/docs/13.x/deployment.
 
 ### <a name="development"></a> a) Install for local development
 For local development use the default docker-compose file that is included in this repository. This configuration is optimized for development and includes several tools that are useful for debugging and testing.
@@ -208,19 +208,9 @@ If you want to upgrade an existing installation of OGameX to a new version, foll
   ```
   -- or --
   ```
-  $ git checkout 0.14.0 # replace with the latest release tag
+  $ git checkout 0.15.0 # replace with the latest release tag
   ```
-  3. Pull the latest prebuilt images. The phpMyAdmin image ships its own PHP and is only updated when it is pulled explicitly:
-
-  **For development:**
-  ```
-  $ docker compose pull ogamex-phpmyadmin
-  ```
-  **For production:**
-  ```
-  $ docker compose -f docker-compose.prod.yml pull ogamex-phpmyadmin
-  ```
-  4. Rebuild and start the containers:
+  3. Rebuild and start the containers:
 
   **For development:**
   ```
@@ -231,6 +221,32 @@ If you want to upgrade an existing installation of OGameX to a new version, foll
   $ docker compose -f docker-compose.prod.yml up -d --build --force-recreate --remove-orphans
   ```
   > When the docker containers are started, the entrypoint script in `./docker/entrypoint.sh` will automatically run the appropriate laravel install commands to upgrade the database schema and refresh the cache. Note that depending on the migrations this might take a short while. After the containers are started, you can visit the application at `https://localhost` (or http://localhost) to check if the upgrade was successful. If you run into any issues, please check the logs for more information or open an issue on GitHub.
+
+### Log management & logrotate
+For environments with high-activity background processes (e.g. automated bots), `storage/logs/bots.log` can grow rapidly. It is recommended to configure a daily log rotation with 7-day retention (`rotate 7`) and high-ratio Zstandard compression (`zstd -10 -T2` with `copytruncate`) to prevent disk bloat:
+```text
+/path/to/ogamex/storage/logs/bots.log {
+    daily
+    rotate 7
+    missingok
+    notifempty
+    compress
+    compresscmd /usr/bin/zstd
+    uncompresscmd /usr/bin/unzstd
+    compressext .zst
+    compressoptions -10 -T2
+    copytruncate
+    create 0664 www-data www-data
+    su root root
+}
+```
+
+### Database maintenance & bot battle reports cleanup
+Simulated bots generate thousands of battle reports daily. To keep the database compact without losing any human player history, OGameX includes an automated cleanup command:
+```bash
+$ docker compose exec ogamex-app php artisan ogamex:scheduler:cleanup-battle-reports --bot-hours=24
+```
+This command runs automatically every hour via the Laravel scheduler. It strictly preserves all battle reports and Hall of Fame records involving real players (`is_bot = 0`) while pruning pure bot-vs-bot battles older than 24 hours.
 
 ### Assigning admin role
 By default, the first registered user is assigned the admin role which can see the admin bar and is able to change server settings. You can also assign the admin role manually via the command line (run inside the `ogamex-app` container; see the development note above for `docker compose exec`):
