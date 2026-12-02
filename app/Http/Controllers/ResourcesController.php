@@ -108,6 +108,7 @@ class ResourcesController extends AbstractBuildingsController
     {
         $this->setBodyId('resourceSettings');
         $this->planet = $player->planets->current();
+        $this->planet->updateResourceProductionStats(true);
 
         $building_resource_rows = [];
         $building_energy_rows = [];
@@ -182,6 +183,7 @@ class ResourcesController extends AbstractBuildingsController
         $productionindex_total->total->metal->set($this->planet->getMetalProductionPerHour());
         $productionindex_total->total->crystal->set($this->planet->getCrystalProductionPerHour());
         $productionindex_total->total->deuterium->set($this->planet->getDeuteriumProductionPerHour());
+        $productionindex_total->total->energy->set($this->planet->energy()->get());
 
         // Get crawler information
         $crawler_count = $this->planet->getObjectAmount('crawler');
@@ -238,16 +240,20 @@ class ResourcesController extends AbstractBuildingsController
     {
         $this->planet = $player->planets->current();
 
+        $updated = false;
         foreach ($request->input() as $key => $value) {
             if (stristr($key, 'last')) {
                 $object_id = (int)str_replace('last', '', $key);
-                // Update percentage (in increments of 10)
-                $this->planet->setBuildingPercent($object_id, (int)$value);
+                // Update percentage (in increments of 10) without persisting on each row
+                $this->planet->setBuildingPercent($object_id, (int)$value, false);
+                $updated = true;
             }
         }
 
-        // @TODO: add resource recalculation method here when this value will be
-        // cached.
+        if ($updated) {
+            $this->planet->updateResourceProductionStats(true);
+        }
+
         return redirect()->route('resources.settings');
     }
 }
