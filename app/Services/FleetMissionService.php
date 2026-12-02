@@ -431,6 +431,8 @@ class FleetMissionService
                             ->whereRaw('(time_arrival - time_holding) <= ?', [$currentTime]);
                     });
             })
+            ->orderByRaw('CASE WHEN mission_type = 5 AND parent_id IS NULL AND time_holding IS NOT NULL THEN (time_arrival - time_holding) ELSE time_arrival END ASC')
+            ->orderBy('id', 'asc')
             ->get();
 
         // Filter based on mission type and hold time
