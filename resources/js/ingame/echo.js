@@ -13,7 +13,15 @@
         return;
     }
 
-    window.Echo = new Echo({
+    var EchoConstructor = typeof Echo === 'function'
+        ? Echo
+        : (typeof Echo !== 'undefined' && Echo && typeof Echo.default === 'function' ? Echo.default : null);
+
+    if (!EchoConstructor) {
+        return;
+    }
+
+    window.Echo = new EchoConstructor({
         broadcaster: 'reverb',
         key: reverbAppKey,
         wsHost: reverbHost,
@@ -22,4 +30,8 @@
         forceTLS: reverbScheme === 'https',
         enabledTransports: ['ws', 'wss'],
     });
+
+    if (typeof window.ogame !== 'undefined' && window.ogame.chat && typeof window.ogame.chat.initConnection === 'function') {
+        window.ogame.chat.initConnection();
+    }
 })();

@@ -1,8 +1,3 @@
-
-#messagecontainercomponent {
-
-}
-
 #messagecontainercomponent .content {
     display: flex;
     justify-content: center;
@@ -116,13 +111,18 @@
     cursor: pointer;
 }
 
-/* ***** Messages Tab Image Buttons ***** */
 #messagecontainercomponent .tabImage.tb_fleets { background-position: 0 0;}
+
 #messagecontainercomponent .tabImage.tb_communication { background-position: -54px 0;}
+
 #messagecontainercomponent .tabImage.tb_economy { background-position: -108px 0;}
+
 #messagecontainercomponent .tabImage.tb_universe { background-position: -162px 0;}
+
 #messagecontainercomponent .tabImage.tb_system { background-position: -216px 0;}
+
 #messagecontainercomponent .tabImage.tb_favorites { background-position: -270px 0;}
+
 #messagecontainercomponent .tabImage.tb_market { background-position: -324px 0;}
 
 #messagecontainercomponent .singleTab .tabImage.tb_fleets:hover,
@@ -162,6 +162,7 @@
     min-width: 16px;
     text-align: center;
 }
+
 #messagecontainercomponent .messageContent {
     min-height: 120px;
     background: #22313b;
@@ -200,21 +201,13 @@
     margin: 0 0 7px 0;
     position: relative;
 }
+
 #messagecontainercomponent .msg_new {
     background: #22313b;
     color: #dddddd;
     -webkit-box-shadow: inset 0 1px 1px rgba(74, 129, 120, 0.75);
     box-shadow: inset 0 1px 1px rgba(74, 129, 120, 0.75);
 
-}
-#messagecontainercomponent .msgStatus {
-    background-color: #16222c;
-    /*background-position: -16px -634px;*/
-    height: 100%;
-    left: 0;
-    position: absolute;
-    top: 0;
-    width: 7px;
 }
 
 #messagecontainercomponent .msgStatus:before {
@@ -254,7 +247,6 @@
     background-position: -24px -634px;
 }
 
-
 #messagecontainercomponent .msgHead {
     display: flex;
     padding: 5px 5px 0 12px;
@@ -284,18 +276,21 @@
     font-size: 9px;
     margin-right: 5px;
 }
+
 #messagecontainercomponent .messagesHolder .msgContent {
     padding: 0 5px 5px 12px;
     word-wrap: break-word;
     box-sizing: border-box;
     line-height: 13px;
 }
+
 #messagecontainercomponent .msgHeadItem.delActions {
     display: flex;
     justify-content: center;
     align-items: baseline;
     gap: 3px;
 }
+
 #messagecontainercomponent .tabsWrapperSubMenu {
     display: flex;
     align-items: center;
@@ -303,10 +298,12 @@
     gap: 5px;
     min-height: 30px;
 }
+
 #messagecontainercomponent .tabsWrapperSubMenu .deleteAll {
     color: #848484;
     flex-grow: 1;
 }
+
 #messagecontainercomponent .tabsWrapperSubMenu .deleteAll .removeAction,
 #messagecontainercomponent .tabsWrapperSubMenu .deleteAll .action {
     cursor: pointer;
@@ -361,19 +358,18 @@
     flex-grow: 1;
 }
 
-#messagedetails .commentsHolder .messageContent {
-    padding: 0 0 4px 12px;
-}
 .messagesHolder .msgContent .espionageInfo {
     display: flex;
     flex-direction: column;
 }
+
 .messagesHolder .msgContent .espionageInfo .miscInfo,
 .messagesHolder .msgContent .espionageInfo .basicInfo {
     display: flex;
     justify-content: flex-start;
     align-items: baseline;
 }
+
 .messagesHolder .msgContent .espionageInfo .miscInfo .lootInfo div,
 .messagesHolder .msgContent .espionageInfo .basicInfo .playerInfo div {
     display: flex;
@@ -382,11 +378,13 @@
     gap: 3px;
     height: 20px;
 }
+
 .messagesHolder .msgContent .espionageInfo .miscInfo .counterInfo,
 .messagesHolder .msgContent .espionageInfo .basicInfo .activityInfo {
     flex-grow: 1;
     text-align: end;
 }
+
 .messagesHolder .msgContent .espionageInfo .miscInfo .lootInfo .resourcesTotal {
     cursor: pointer;
 }
@@ -406,15 +404,18 @@
 #messagedetails .commentsHolder .messageContent {
     padding: 0 0 4px 12px;
 }
+
 #messagedetails .commentsHolder .reportMessage {
     float: right;
 }
+
 #messagedetails .messageDetails .espionageInfo,
 .messagesHolder .msgContent .espionageInfo {
     display: flex;
     flex-direction: column;
     width: 100%;
 }
+
 #messagedetails .messageDetails .espionageInfo .miscInfo,
 #messagedetails .messageDetails .espionageInfo .basicInfo,
 .messagesHolder .msgContent .espionageInfo .miscInfo,
@@ -423,6 +424,7 @@
     justify-content: flex-start;
     align-items: baseline;
 }
+
 #messagedetails .messageDetails .espionageInfo .miscInfo .fleetInfo div,
 #messagedetails .messageDetails .espionageInfo .miscInfo .lootInfo div,
 #messagedetails .messageDetails .espionageInfo .basicInfo .playerInfo div,
@@ -435,6 +437,7 @@
     gap: 3px;
     height: 20px;
 }
+
 #messagedetails .messageDetails .espionageInfo .miscInfo .defenseInfo,
 #messagedetails .messageDetails .espionageInfo .miscInfo .counterInfo,
 #messagedetails .messageDetails .espionageInfo .basicInfo .activityInfo,
@@ -444,6 +447,7 @@
     flex-grow: 1;
     text-align: end;
 }
+
 #messagedetails .messageDetails .espionageInfo .miscInfo .lootInfo .resourcesTotal,
 .messagesHolder .msgContent .espionageInfo .miscInfo .lootInfo .resourcesTotal {
     cursor: pointer;
@@ -458,11 +462,13 @@
 #sharereport .messageDetails .miscInfo {
     text-align: right;
 }
+
 #messagedetails .messageDetails .resourceLootInfo {
     display: flex;
     justify-content: flex-start;
     align-items: center;
 }
+
 #messagedetails .messageDetails .loot-item-wrapper {
     display: flex;
     justify-content: center;
@@ -470,6 +476,7 @@
     width: 160px;
     height: 36px;
 }
+
 #messagedetails .messageDetails .loot-item {
     display: flex;
     justify-content: flex-start;
@@ -478,6 +485,7 @@
     width: 160px;
     box-sizing: border-box;
 }
+
 #messagedetails .messageDetails .loot-item:hover {
     background: #090d12 url(/img/icons/5fbbb1876fcff20a8a265c06862495.png) 0 -590px repeat-x;
     background: -moz-linear-gradient(top, rgba(40,57,73,0.8) 0%, rgba(22,32,45,0.8) 100%);
@@ -491,26 +499,30 @@
     border-radius: 3px;
     box-shadow: 0 0 2px 1px black, inset 0 1px 2px 1px hsl(205, 33%, 11%);
 }
+
 #messagedetails .messageDetails .resourceLootInfoResources .loot-item {
     width: 48% !important;
 }
+
 #messagedetails .messageDetails .resourceLootInfoDebris .loot-item {
     width: 98% !important;
 }
+
 #messagedetails .messageDetails .loot-name {
     max-width: 120px;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
 }
+
 #messagedetails .messageDetails .loot-name.tooltip {
     color: #c7c7c7 !important;
 }
+
 #messagedetails .messageDetails .loot-item technology-icon[bordered] {
     border: 1px outset #696666 !important;
 }
 
-/* MESSGAGES FILTERS start */
 #messagecontainercomponent #messagesFilterBtn {
     display: none;
 }
@@ -628,7 +640,6 @@
     content: "\2193";
 }
 
-
 #messagecontainercomponent #filteredHeadersRow #filteredHeadersContainer {
     display: flex;
     height: 100%;
@@ -710,8 +721,6 @@
     display: none;
 }
 
-/* MESSGAGES FILTERS end */
-
 #allianceCommunicationWrapper {
     margin-top: 4px;
     border-top: 1px solid black;
@@ -728,7 +737,7 @@
     height: 45px;
     left: 190px;
     right: 0;
-    top: 97px;
+    top: 107px;
     display: flex;
     justify-content: center;
 }
@@ -742,6 +751,7 @@
     cursor: pointer;
     position: relative;
 }
+
 #newmessagesindicatorcomponent .chatIndicator {
     background-image: url(/img/icons/9d2a040a90c8eae17d3cd2ee3b54df.png);
     background-repeat: no-repeat;
@@ -749,21 +759,27 @@
     height: 100%;
     width: 55px;
     cursor: pointer;
+    position: relative;
 }
+
 #newmessagesindicatorcomponent .messagesIndicator.selected,
 #newmessagesindicatorcomponent .messagesIndicator:hover {
     background-position: 0 -39px !important;
 }
+
 #newmessagesindicatorcomponent .chatIndicator.selected,
 #newmessagesindicatorcomponent .chatIndicator:hover {
     background-position: 0 -161px !important;
 }
+
 #newmessagesindicatorcomponent .messagesIndicator.new {
     background-position: 0 -78px;
 }
+
 #newmessagesindicatorcomponent .chatIndicator.new {
     background-position: 0 -204px;
 }
+
 #newmessagesindicatorcomponent .chatIndicator .newCount,
 #newmessagesindicatorcomponent .messagesIndicator .newCount {
     min-width: 10px;
@@ -782,4 +798,19 @@
     right: 6px;
     top: 4px;
     font-size: 10px;
+}
+
+message-footer-details {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+message-footer-details .msg_action_link {
+    margin-right: 8px;
+    display: inline-block;
+}
+
+message-footer-details .msg_action_link:last-child {
+    margin-right: 0;
 }

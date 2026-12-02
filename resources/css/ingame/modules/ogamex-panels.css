@@ -1,0 +1,3214 @@
+/* OGameX native-aligned structural styles for custom ingame panels & menu icon */
+
+.menu_icon .menuImage.highlighted.marketplace {
+    background-position: -351px -27px;
+}
+
+.ogx-box {
+    margin: 0 3px 10px 2px;
+    color: #b4c0cc;
+    font: 400 11px/1.45 Verdana, Arial, Helvetica, sans-serif;
+}
+
+.ogx-box .header {
+    background: url("/img/icons/5fbbb1876fcff20a8a265c06862495.png") 0 -179px repeat-x;
+    height: 30px;
+    position: relative;
+}
+
+.ogx-box .header .c-left,
+.ogx-box .header .c-right {
+    position: absolute;
+    top: 0;
+    width: 14px;
+    height: 30px;
+}
+
+.ogx-box .header .c-left {
+    left: 0;
+    background: url("/img/icons/5fbbb1876fcff20a8a265c06862495.png") 0 -209px no-repeat;
+}
+
+.ogx-box .header .c-right {
+    right: 0;
+    background: url("/img/icons/5fbbb1876fcff20a8a265c06862495.png") -14px -209px no-repeat;
+}
+
+.ogx-box .header h2,
+.ogx-box .header h3 {
+    margin: 0;
+    color: #6f9fc8;
+    font: 700 12px/30px Verdana, Arial, Helvetica, sans-serif;
+    text-align: center;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    position: relative;
+    z-index: 1;
+}
+
+.ogx-box .content {
+    padding: 12px 14px 10px;
+    color: #b4c0cc;
+    font-size: 11px;
+    background: #0d1014;
+    border: 2px solid #000;
+    border-top: none;
+    box-shadow: inset 0 0 0 1px #19242f;
+}
+
+.ogx-box .footer {
+    left: 0;
+    width: auto;
+    height: 16px;
+    margin: 0;
+    background: url("/img/icons/04a7b39dc27c29c4c2cadd3fd44ec0.gif") no-repeat 0 -13px;
+    background-size: 100% auto;
+}
+
+.ogx-intro {
+    margin: 0 0 10px;
+    color: #8f99a8;
+    font-size: 11px;
+    line-height: 1.4;
+}
+
+.ogx-subbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid #26323e;
+}
+
+.ogx-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+}
+
+.ogx-tab {
+    display: inline-block;
+    padding: 5px 10px;
+    background: linear-gradient(to bottom, #24313f 0%, #141c24 50%, #0e141a 100%);
+    border: 1px solid #2a3a4a;
+    border-radius: 2px;
+    color: #8f99a8;
+    font-size: 10px;
+    font-weight: 700;
+    text-decoration: none;
+    line-height: 1.25;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.ogx-tab:hover {
+    color: #fff;
+    border-color: #6f9fc8;
+    background: linear-gradient(to bottom, #354b62 0%, #1c2a38 100%);
+}
+
+.ogx-tab.active {
+    color: #fff;
+    background: linear-gradient(to bottom, #4b7aa6 0%, #284562 100%);
+    border-color: #6f9fc8;
+    border-bottom-color: #ff9600;
+}
+
+.ogx-tab.accent {
+    color: #ffd700;
+}
+
+.ogx-tab.accent.active {
+    background: linear-gradient(to bottom, #8a6b22, #4d390e);
+    border-color: #ffd700;
+    color: #fff;
+}
+
+.ogx-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.ogx-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.ogx-grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.ogx-section-title {
+    margin: 14px 0 8px;
+    padding: 5px 10px;
+    background: linear-gradient(to bottom, #1e2833 0%, #111820 100%);
+    border: 1px solid #24323d;
+    border-left: 3px solid #6f9fc8;
+    border-radius: 2px;
+    color: #6f9fc8;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    text-shadow: 0 1px 1px #000;
+}
+
+.ogx-card {
+    background: linear-gradient(to bottom, rgba(20, 29, 37, 0.92) 0%, rgba(9, 13, 18, 0.96) 100%);
+    border: 1px solid #24323d;
+    border-color: #24323d #131a20 #131a20 #131a20;
+    border-radius: 3px;
+    padding: 10px 12px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(111, 159, 200, 0.08);
+}
+
+.ogx-card.is-complete {
+    border-color: #4c8c2b;
+    background: linear-gradient(to bottom, rgba(21, 36, 22, 0.92) 0%, rgba(12, 20, 13, 0.96) 100%);
+}
+
+.ogx-card.is-active {
+    border-color: #6f9fc8;
+    background: linear-gradient(to bottom, rgba(22, 36, 50, 0.92) 0%, rgba(12, 19, 27, 0.96) 100%);
+}
+
+.ogx-card.is-highlight {
+    border-color: #c89d28;
+    background: linear-gradient(to bottom, rgba(36, 30, 17, 0.92) 0%, rgba(18, 15, 10, 0.96) 100%);
+}
+
+.ogx-card.is-locked {
+    opacity: 0.72;
+}
+
+.ogx-kpi {
+    background: linear-gradient(to bottom, rgba(20, 29, 37, 0.92) 0%, rgba(9, 13, 18, 0.96) 100%);
+    border: 1px solid #24323d;
+    border-color: #24323d #131a20 #131a20 #131a20;
+    border-radius: 3px;
+    padding: 9px 6px;
+    text-align: center;
+    min-width: 0;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(111, 159, 200, 0.08);
+}
+
+.ogx-kpi-label {
+    color: #8f99a8;
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    line-height: 1.25;
+}
+
+.ogx-kpi-value {
+    color: #6f9fc8;
+    font-size: 13px;
+    font-weight: 700;
+    margin: 4px 0 2px;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.ogx-kpi-value.gold { color: #ffd700; }
+.ogx-kpi-value.green { color: #9c0; }
+
+.ogx-kpi-sub {
+    color: #8f99a8;
+    font-size: 10px;
+}
+
+.ogx-progress {
+    width: 100%;
+    height: 8px;
+    background: #070a0e;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    overflow: hidden;
+    display: flex;
+}
+
+.ogx-progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #4b7aa6, #6f9fc8);
+    transition: width 0.25s ease;
+}
+
+.ogx-progress-fill.green { background: #4c8c2b; }
+.ogx-progress-fill.gold { background: linear-gradient(90deg, #9f7918, #ffd700); }
+.ogx-progress-fill.yellow { background: #eab308; }
+.ogx-progress-fill.red { background: #d43f3f; }
+
+.ogx-select {
+    width: 100%;
+    background: #070a0e;
+    color: #e2e8f0;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 5px 7px;
+    font: 400 11px Verdana, Arial, Helvetica, sans-serif;
+}
+
+table.ogx-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: #0d1014;
+    border: 1px solid #26323e;
+    font-size: 11px;
+}
+
+table.ogx-table th {
+    background: #17202a;
+    color: #6f9fc8;
+    font-weight: 700;
+    padding: 6px 8px;
+    border-bottom: 1px solid #26323e;
+    text-align: left;
+}
+
+table.ogx-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid #182028;
+    color: #c4cdd5;
+    vertical-align: middle;
+}
+
+table.ogx-table tr:hover td {
+    background: #141c24;
+}
+
+table.ogx-table tr.is-self td {
+    background: rgba(111, 159, 200, 0.14);
+}
+
+.ogx-notice {
+    padding: 7px 10px;
+    border-radius: 2px;
+    margin-bottom: 10px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.ogx-notice.success {
+    background: rgba(76, 140, 43, 0.18);
+    border: 1px solid #4c8c2b;
+    color: #9c0;
+}
+
+.ogx-notice.info {
+    background: rgba(111, 159, 200, 0.12);
+    border: 1px solid #26323e;
+    color: #6f9fc8;
+}
+
+.ogx-notice.error {
+    background: rgba(212, 63, 63, 0.15);
+    border: 1px solid #d43f3f;
+    color: #ff6b6b;
+}
+
+.ogx-empty {
+    padding: 20px;
+    text-align: center;
+    color: #7d8996;
+    background: #11161c;
+    border: 1px dashed #26323e;
+    border-radius: 2px;
+}
+
+.ogx-badge {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 2px;
+    font-size: 10px;
+    font-weight: 700;
+    background: #1a2430;
+    border: 1px solid #2e4054;
+    color: #6f9fc8;
+}
+
+.ogx-badge.gold {
+    background: #231d0f;
+    border-color: #8a6b22;
+    color: #ffd700;
+}
+
+.ogx-badge.green {
+    background: #132215;
+    border-color: #4c8c2b;
+    color: #9c0;
+}
+
+.ogx-badge.red {
+    background: #281313;
+    border-color: #8f2a2a;
+    color: #ff6b6b;
+}
+
+/* Scoped Hall of Fame detail combat report overrides */
+#hofShowWrapper #messagedetails {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    background: #0d1014;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 12px;
+}
+
+#hofShowWrapper .detail_msg_ctn,
+#hofShowWrapper .combat_round,
+#hofShowWrapper .round_info,
+#hofShowWrapper .battle_participants {
+    max-width: 100%;
+    overflow-x: auto;
+    box-sizing: border-box;
+}
+
+#hofShowWrapper .battle_participants {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+#hofShowWrapper .participant {
+    flex: 1 1 280px;
+    min-width: 0;
+    background: #13181d;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 10px;
+}
+
+#hofShowWrapper .fleet_info table,
+#hofShowWrapper .combat_round table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 6px;
+}
+
+#hofShowWrapper .fleet_info th,
+#hofShowWrapper .fleet_info td,
+#hofShowWrapper .combat_round th,
+#hofShowWrapper .combat_round td {
+    padding: 4px 6px;
+    border: 1px solid #26323e;
+    font-size: 11px;
+    text-align: center;
+}
+
+#hofShowWrapper .detail_msg_ctn .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+/* Shared profile / tournament / queue helpers */
+.ogx-grid-5 {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.ogx-hero {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    background: #13181d;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 12px;
+    margin-bottom: 12px;
+}
+
+.ogx-avatar {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: #1a2430;
+    border: 2px solid #d4a238;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffd700;
+    flex-shrink: 0;
+}
+
+.ogx-pq-row {
+    background: #13181d;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+}
+
+.ogx-pq-flex {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+}
+
+.ogx-pq-meta {
+    width: 140px;
+    flex-shrink: 0;
+}
+
+.ogx-pq-queues {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    flex: 1;
+}
+
+.ogx-pq-slot {
+    background: #0d1014;
+    border: 1px solid #1d2630;
+    border-radius: 2px;
+    padding: 7px 9px;
+}
+
+.ogx-pq-slot-title {
+    color: #6f9fc8;
+    font-weight: 700;
+    font-size: 10px;
+    text-transform: uppercase;
+    border-bottom: 1px solid #1d2630;
+    padding-bottom: 4px;
+    margin-bottom: 5px;
+}
+
+#hofShowWrapper .footerHolder,
+#hofShowWrapper message-footer,
+#hofShowWrapper .msg_actions {
+    display: none !important;
+}
+
+#hofShowWrapper .detail_msg_head {
+    background: #13181d;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    line-height: 1.5;
+}
+
+#hofShowWrapper .detail_msg_head .msg_title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #dbeafe;
+}
+
+#hofShowWrapper .detail_msg_head .msg_date {
+    color: #8f99a8;
+    font-size: 10px;
+}
+
+#hofShowWrapper .detail_msg_head .msg_sender_label { color: #6e7987; }
+#hofShowWrapper .detail_msg_head .msg_sender { color: #94a3b8; }
+#hofShowWrapper .messageDetails { color: #c4cdd5; }
+
+#hofShowWrapper .detailReport {
+    background: #0d1014;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 10px;
+}
+
+@media (max-width: 760px) {
+    .ogx-grid-5,
+    .ogx-grid-4,
+    .ogx-grid-3,
+    .ogx-grid-2,
+    .ogx-pq-queues {
+        grid-template-columns: 1fr;
+    }
+    .ogx-pq-flex {
+        flex-direction: column;
+    }
+}
+
+#hofShowWrapper .detailReport {
+    overflow-x: auto;
+}
+
+#hofShowWrapper .og_video,
+#hofShowWrapper .og_video video,
+#hofShowWrapper video {
+    max-width: 100% !important;
+    width: 100% !important;
+    height: auto !important;
+    display: block;
+}
+
+#hofShowWrapper .combat_participant {
+    width: calc(50% - 6px);
+    box-sizing: border-box;
+    min-width: 0;
+}
+
+#hofShowWrapper .combat_participant .h_battleships,
+#hofShowWrapper .combat_participant .h_civilships,
+#hofShowWrapper .combat_participant .h_defense {
+    width: auto;
+    max-width: 100%;
+}
+
+#hofShowWrapper .combat_participant > div.common_info {
+    display: flex;
+    flex-direction: row-reverse;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 4px 6px;
+}
+
+#hofShowWrapper .combat_participant > div.common_info .participant_label {
+    float: none;
+    flex-shrink: 0;
+    margin: 0;
+}
+
+#hofShowWrapper .combat_participant > div.common_info .fright {
+    float: none;
+    min-width: 0;
+    text-align: right;
+    margin: 0;
+}
+
+#hofShowWrapper .resourcedisplay.loot,
+#hofShowWrapper .resourcedisplay.tf {
+    width: calc(50% - 6px);
+    box-sizing: border-box;
+    margin: 0 0 8px 0;
+}
+
+#hofShowWrapper .resourcedisplay .detail_list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    width: auto;
+    height: auto;
+    padding: 4px 8px 6px;
+}
+
+#hofShowWrapper .resourcedisplay .resource_list_el_small {
+    float: none;
+    width: auto;
+    height: auto;
+    min-height: 22px;
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+    #hofShowWrapper .resourcedisplay.loot,
+    #hofShowWrapper .resourcedisplay.tf,
+    #hofShowWrapper .combat_participant {
+        float: none;
+        width: 100%;
+        margin-bottom: 8px;
+    }
+}
+
+/* Lot 3: Lifeforms slots & bonuses alignment */
+header div.slot.ipiHintable,
+#lfbuildings header .slot,
+#lfresearch header .slot {
+    position: absolute;
+}
+
+#lfbonusescomponent #lfbonuses {
+    width: 667px;
+    margin: 0 auto;
+    position: relative;
+}
+
+#lfbonusescomponent #planet.shortHeader {
+    width: 654px;
+    margin: 0 auto 4px;
+    padding: 0;
+    position: relative;
+}
+
+#lfbonusescomponent .bonusesButtonHolder {
+    padding: 0 6px 6px 0;
+    gap: 6px;
+}
+
+#lfbonusescomponent .headerRS,
+#lfbonusescomponent .mainRS,
+#lfbonusescomponent .footerRS {
+    width: 667px;
+}
+
+#lfbonusescomponent .mainRS {
+    padding: 8px 18px 10px;
+    box-sizing: border-box;
+}
+
+#lfbonusescomponent .lfBonusReportWrapper {
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+}
+
+#lfbonusescomponent .lfsettingsContentWrapper {
+    margin: 8px 0 0;
+    padding: 6px 10px;
+    box-sizing: border-box;
+}
+
+#lfbonusescomponent .lfsettingsContentWrapper:last-of-type {
+    margin-bottom: 12px;
+}
+
+#lfbonusescomponent .lfsettingsContentWrapper::before,
+#lfbonusescomponent .lfsettingsContentWrapper::after {
+    width: 100%;
+    left: 0;
+}
+
+#lfbonusescomponent .lifeform-item-icon {
+    width: 77px;
+    min-width: 77px;
+    height: 76px;
+    margin-top: 1px;
+    background: url("/img/icons/5681003b4f1fcb30edc5d0e62382a2.png") no-repeat 0 -200px;
+    border-radius: 50%;
+}
+
+#lfbonusescomponent .lifeform-item-icon.lifeform1 {
+    background-position-x: 0;
+}
+
+#lfbonusescomponent .lifeform-item-icon.lifeform2 {
+    background-position-x: -78px;
+}
+
+#lfbonusescomponent .lifeform-item-icon.lifeform3 {
+    background-position-x: -156px;
+}
+
+#lfbonusescomponent .lifeform-item-icon.lifeform4 {
+    background-position-x: -234px;
+}
+
+#lfbonusescomponent bonus-item-content[data-default-open="true"] {
+    display: flex;
+    justify-content: space-between;
+}
+
+#lfbonusescomponent .subCategoryTitle {
+    display: flex;
+    align-items: center;
+    background: #13181d;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 8px 10px;
+    color: #c4cdd5;
+    gap: 6px;
+}
+
+.ogx-bonus-val {
+    color: #4ea31b;
+    font-weight: 700;
+}
+
+/* Lot 3: Simulator compact fit inside #inhalt (670px) */
+#simulatorWrapper {
+    margin: 0;
+    padding: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+#simulatorWrapper .simulator-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+}
+
+#simulatorWrapper .simulator-col {
+    min-width: 0;
+    padding: 8px;
+}
+
+#simulatorWrapper .sim-tech-item label {
+    font-size: 10px;
+    max-width: 82px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#simulatorWrapper .sim-unit-item {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    padding: 4px 6px;
+    min-height: 32px;
+}
+
+#simulatorWrapper .sim-unit-left {
+    flex: 1 1 115px;
+    min-width: 0;
+}
+
+#simulatorWrapper .sim-unit-right {
+    margin-left: auto;
+    gap: 3px;
+}
+
+#simulatorWrapper .sim-quick-btn {
+    min-width: 21px;
+    padding: 1px 3px;
+    font-size: 9px;
+}
+
+#simulatorWrapper .sim-unit-input {
+    width: 54px !important;
+    padding: 2px 4px !important;
+}
+
+/* Lot 3: Shop detail close button vs inventory count */
+#shop #detail {
+    position: relative;
+}
+
+#shop #detail #close.close_details {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    float: none;
+    margin: 0;
+    z-index: 3;
+}
+
+/* Lot 3: Native OGame framing for Trader Auctioneer, Import/Export, Dark Matter & ShipArchitect */
+#traderOverview .div_trader .ogx-trader-pad {
+    padding: 8px 18px 10px;
+    box-sizing: border-box;
+}
+
+.ogx-trader-grid {
+    display: grid;
+    grid-template-columns: 206px minmax(0, 1fr);
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.ogx-trader-row {
+    display: grid;
+    grid-template-columns: 82px minmax(0, 1fr) 128px;
+    align-items: center;
+    gap: 8px;
+    background: #13181d;
+    border: 1px solid #26323e;
+    border-radius: 2px;
+    padding: 6px 8px;
+}
+
+.ogx-input {
+    width: 100%;
+    box-sizing: border-box;
+    background: #0b0f14;
+    color: #fff;
+    border: 1px solid #2e3e50;
+    border-radius: 2px;
+    padding: 4px 8px;
+    font-size: 11px;
+}
+
+.ogx-btn-sm {
+    background: #1b2838;
+    border: 1px solid #30475e;
+    color: #b4c8dc;
+    border-radius: 2px;
+    font-size: 10px;
+    padding: 3px 6px;
+    cursor: pointer;
+}
+
+.ogx-btn-sm:hover {
+    background: #284562;
+    color: #fff;
+    border-color: #6f9fc8;
+}
+
+.ogx-btn-sm.is-accent {
+    background: linear-gradient(to bottom, #4b7aa6, #284562);
+    border-color: #6f9fc8;
+    color: #fff;
+    font-weight: 700;
+}
+
+.ogx-btn-confirm {
+    display: inline-block;
+    background: linear-gradient(to bottom, #5a8c28, #365912);
+    border: 1px solid #74b038;
+    color: #fff;
+    border-radius: 2px;
+    padding: 6px 14px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    text-decoration: none;
+    text-align: center;
+}
+
+.ogx-btn-confirm:hover:not(:disabled) {
+    background: linear-gradient(to bottom, #6ca632, #436e17);
+}
+
+.ogx-btn-confirm:disabled {
+    background: #232a32;
+    border-color: #36414d;
+    color: #6d7885;
+    cursor: not-allowed;
+}
+
+.ogx-btn-blue {
+    display: inline-block;
+    background: linear-gradient(to bottom, #4b7aa6, #284562);
+    border: 1px solid #6f9fc8;
+    color: #fff;
+    border-radius: 2px;
+    padding: 6px 14px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    text-decoration: none;
+    text-align: center;
+}
+
+.ogx-btn-blue:hover:not(:disabled) {
+    background: linear-gradient(to bottom, #5d91c2, #32577a);
+}
+
+.ogx-btn-blue:disabled {
+    background: #232a32;
+    border-color: #36414d;
+    color: #6d7885;
+    cursor: not-allowed;
+}
+
+.ogx-pill {
+    display: inline-block;
+    background: #131b24;
+    border: 1px solid #2e4866;
+    color: #8eb8e0;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 2px;
+}
+
+.ogx-alert-ok {
+    background: #112217;
+    border: 1px solid #4c8c2b;
+    color: #9be27a;
+    padding: 8px 10px;
+    border-radius: 2px;
+    margin-bottom: 10px;
+    font-size: 11px;
+}
+
+.ogx-alert-err {
+    background: #261214;
+    border: 1px solid #a83232;
+    color: #f39a9a;
+    padding: 8px 10px;
+    border-radius: 2px;
+    margin-bottom: 10px;
+    font-size: 11px;
+}
+
+/* -----------------------------------------------------------------------------
+   Alliance Tabs, Table Alignment & Galaxy Navigation Icon Hover / Cursor
+   -------------------------------------------------------------------------- */
+/* Keep official .tabsbelow gradient & borders while fitting all 5 FR tabs on 1 row */
+#alliancecomponent #netz #alliance #tabs {
+    box-sizing: border-box;
+    padding: 6px 12px 0 18px;
+}
+
+#alliancecomponent #netz #alliance #tabs ul#tab-ally {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    width: 100%;
+    padding: 0;
+}
+
+#alliancecomponent #netz #alliance #tabs ul#tab-ally li,
+#alliancecomponent #netz #alliance #tabs ul#tab-ally li a {
+    float: none;
+    min-width: 0;
+    max-width: none;
+    width: auto;
+}
+
+#alliancecomponent #netz #alliance #tabs ul#tab-ally li {
+    flex: 1 1 auto;
+}
+
+#alliancecomponent #netz #alliance #tabs ul#tab-ally li a {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0 6px;
+}
+
+#alliancecomponent #allyData table.members td.desc {
+    width: 185px;
+    color: #848484;
+}
+
+#alliancecomponent #allyData table.members td.value {
+    width: auto;
+    text-align: left;
+}
+
+#alliancecomponent #allyData table.members td.value .btn_blue {
+    display: inline-block;
+    width: auto;
+    margin: 0 0 0 10px;
+    padding: 2px 10px;
+    vertical-align: middle;
+}
+
+/* Override missing '.' on `no-touch` typo in legacy base CSS + add pointer cursor */
+#galaxyHeader .galaxy_icons.prev,
+#galaxyHeader .galaxy_icons.next,
+.galaxy_icons.prev,
+.galaxy_icons.next {
+    cursor: pointer;
+}
+
+#galaxyHeader .galaxy_icons.prev:hover,
+.galaxy_icons.prev:hover,
+.no-touch .galaxy_icons.prev:hover {
+    background-position: 0px -32px;
+}
+
+#galaxyHeader .galaxy_icons.next:hover,
+.galaxy_icons.next:hover,
+.no-touch .galaxy_icons.next:hover {
+    background-position: 0px -48px;
+}
+
+/* -----------------------------------------------------------------------------
+   Phase 11 — Project Orion (#orion, #controlcenter, #lithiumQuantity)
+   -------------------------------------------------------------------------- */
+#resourcesbarcomponent .resource_tile.lithium {
+    background: transparent url("/img/icons/88d4e53ca1cebbf48614687df95cbd.png") 0px 0px no-repeat;
+}
+
+#resourcesbarcomponent .resourceIcon.lithium {
+    background: transparent url("/img/icons/lithium_icon.png") center center no-repeat !important;
+}
+
+#resourcesbarcomponent:has(.resource_tile.lithium) .resource_tile {
+    margin: 0 -13px;
+}
+
+#orion .orion-hero {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;
+    margin-bottom: 12px;
+}
+
+#orion .orion-hero-img {
+    width: 96px;
+    height: 96px;
+    object-fit: cover;
+    border: 1px solid #2b4560;
+    border-radius: 3px;
+}
+
+#orion .orion-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 8px;
+}
+
+#orion .orion-stat-card {
+    background: #10161d;
+    border: 1px solid #223244;
+    border-radius: 2px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+#orion .orion-stat-label {
+    font-size: 10px;
+    color: #849bb3;
+    text-transform: uppercase;
+}
+
+#orion .orion-stat-value {
+    font-size: 13px;
+    font-weight: 700;
+    color: #e3edf7;
+}
+
+#orion ul#tab-orion {
+    display: flex;
+    gap: 4px;
+    list-style: none;
+    margin: 0 0 12px 0;
+    padding: 0 0 6px 0;
+    border-bottom: 1px solid #233345;
+}
+
+#orion ul#tab-orion li a {
+    display: block;
+    padding: 6px 12px;
+    background: #131b24;
+    border: 1px solid #26384b;
+    border-radius: 2px;
+    color: #96adc4;
+    font-size: 11px;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+#orion ul#tab-orion li.active a,
+#orion ul#tab-orion li a:hover {
+    background: linear-gradient(to bottom, #355a80, #1f3954);
+    border-color: #5b8ec2;
+    color: #fff;
+}
+
+#orion .orion-section-head {
+    margin-bottom: 10px;
+}
+
+#orion .orion-section-head h4 {
+    margin: 0 0 3px 0;
+    color: #cfe3f7;
+    font-size: 13px;
+}
+
+#orion .orion-section-head p {
+    margin: 0;
+    color: #889cb0;
+    font-size: 11px;
+}
+
+#orion .orion-ratios-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+
+#orion .orion-converter-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+}
+
+#orion .orion-converter-table th,
+#orion .orion-converter-table td {
+    padding: 7px 6px;
+    border-bottom: 1px solid #1e2a36;
+    text-align: left;
+    vertical-align: middle;
+}
+
+#orion .orion-converter-table th {
+    color: #8ea7c0;
+    background: #0d1319;
+    font-size: 10px;
+    text-transform: uppercase;
+}
+
+#orion .orion-converter-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+}
+
+#orion .orion-select {
+    min-width: 135px;
+    max-width: 165px;
+}
+
+#orion .orion-pct-input {
+    width: 58px;
+    text-align: center;
+}
+
+#orion .orion-effective-cell {
+    min-width: 68px;
+    text-align: right;
+    font-weight: 700;
+}
+
+#controlcenter .orion-cc-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+#controlcenter .orion-cc-card {
+    background: #10161d;
+    border: 1px solid #243547;
+    border-radius: 3px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+    box-sizing: border-box;
+}
+
+#controlcenter .orion-cc-card.is-upgrading {
+    border-color: #d29d00;
+}
+
+#controlcenter .orion-cc-card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+#controlcenter .orion-cc-slot {
+    font-size: 10px;
+    color: #5b8ec2;
+    font-weight: 700;
+}
+
+#controlcenter .orion-cc-title {
+    font-size: 11px;
+    color: #e4eef8;
+    flex: 1 1 auto;
+}
+
+#controlcenter .orion-cc-level {
+    font-size: 10px;
+    color: #9bc3e8;
+    background: #172433;
+    padding: 2px 6px;
+    border-radius: 2px;
+}
+
+#controlcenter .orion-cc-desc {
+    margin: 0;
+    font-size: 10px;
+    line-height: 1.4;
+    color: #889cb0;
+}
+
+#controlcenter .orion-cc-stats {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: #9cb0c4;
+    background: #0c1117;
+    padding: 5px 6px;
+    border-radius: 2px;
+}
+
+#controlcenter .orion-cc-costs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 10px;
+    color: #b7c8da;
+}
+
+#controlcenter .orion-cc-upgrading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+}
+
+#controlcenter .orion-cc-actions {
+    text-align: right;
+}
+
+@media (max-width: 768px) {
+    #orion .orion-hero {
+        grid-template-columns: 1fr;
+    }
+    #controlcenter .orion-cc-grid {
+        grid-template-columns: 1fr;
+    }
+    #orion .orion-converter-form {
+        flex-wrap: wrap;
+    }
+    #orion .orion-mission-body,
+    #orion .orion-group-split {
+        grid-template-columns: 1fr;
+    }
+}
+
+#orion .orion-scan-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    background: #10161d;
+    border: 1px solid #243547;
+    border-radius: 3px;
+    padding: 8px 10px;
+    margin-bottom: 12px;
+    font-size: 11px;
+}
+
+#orion .orion-scan-bar label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: #9cb0c4;
+}
+
+#orion .orion-mission-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+#orion .orion-mission-card {
+    background: #10161d;
+    border: 1px solid #2a3e54;
+    border-radius: 3px;
+    padding: 10px;
+}
+
+#orion .orion-mission-card.anomalyPvp {
+    border-color: #9c2b2b;
+    background: linear-gradient(to bottom, #1e1114, #10161d);
+}
+
+#orion .orion-pvp-badge {
+    background: #421417;
+    border-color: #b83b3b;
+    color: #ff9d9d;
+}
+
+#orion .orion-mission-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+#orion .orion-mission-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+#orion .orion-mission-col {
+    background: #0c1117;
+    border: 1px solid #1d2b3a;
+    border-radius: 2px;
+    padding: 6px 8px;
+}
+
+#orion .orion-mini-label {
+    display: block;
+    font-size: 10px;
+    color: #849bb3;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+}
+
+#orion .orion-chip-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+#orion .orion-ship-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+#orion .orion-ship-input {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #0c1117;
+    border: 1px solid #223244;
+    padding: 4px 6px;
+    border-radius: 2px;
+    font-size: 10px;
+    color: #cfe3f7;
+}
+
+#orion .orion-mission-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+#orion .orion-subsection {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #233345;
+}
+
+#orion .orion-subsection h4 {
+    margin: 0 0 8px 0;
+    color: #cfe3f7;
+    font-size: 13px;
+}
+
+#orion .orion-empty-note {
+    font-size: 11px;
+    color: #7d95ae;
+    margin: 4px 0 10px 0;
+}
+
+#orion .orion-group-split {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+#orion .orion-group-box {
+    background: #10161d;
+    border: 1px solid #243547;
+    border-radius: 3px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* -----------------------------------------------------------------------------
+   Phase 12 — Galaxy header alignment & anomaly banner containment
+   -------------------------------------------------------------------------- */
+#galaxyHeader {
+    width: 654px;
+    height: auto;
+    min-height: 24px;
+    padding: 4px 6px;
+    margin: 0 auto 4px;
+    box-sizing: border-box;
+}
+
+#galaxyHeader form {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    flex-wrap: nowrap;
+}
+
+#galaxyHeader .galaxyNavControls {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+#galaxyHeader .galaxyNavControls .galaxy_icons,
+#galaxyHeader .galaxyNavControls #galaxy_input,
+#galaxyHeader .galaxyNavControls #system_input,
+#galaxyHeader .galaxyNavControls .btn_blue {
+    float: none;
+}
+
+#galaxyHeader .galaxyNavControls .btn_blue {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 16px;
+    line-height: 16px;
+    font-size: 10px;
+    padding: 0 5px;
+    min-width: 0;
+}
+
+#galaxyHeader .systembuttons {
+    float: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+    flex-wrap: nowrap;
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+}
+
+#galaxyHeader .systembuttons .btn_blue,
+#galaxyHeader .systembuttons .btn_system_action {
+    float: none;
+    display: inline-flex !important;
+    align-items: center;
+    gap: 2px;
+    height: 16px;
+    line-height: 16px;
+    min-width: 0;
+    margin: 0;
+    padding: 0 4px;
+    font-size: 9.5px;
+    white-space: nowrap;
+}
+
+#galaxyHeader .systembuttons img.icon_allianceBonus {
+    width: 12px;
+    height: 12px;
+    display: inline-block;
+    flex-shrink: 0;
+}
+
+#galaxyHeader #discoverSystemBtn > div {
+    margin-left: 0;
+    flex-shrink: 0;
+}
+
+#galaxyAnomalyAlert {
+    box-sizing: border-box;
+    width: 654px;
+    max-width: calc(100% - 16px);
+}
+
+/* -----------------------------------------------------------------------------
+   Phase 12 — Profile, Daily Tasks, Dark Matter & Options official OGame chrome
+   -------------------------------------------------------------------------- */
+#inhalt > #planet.shortHeader,
+#player-profile-page #planet.shortHeader,
+#daily-tasks-page #planet.shortHeader {
+    background-color: transparent;
+    background-image: url("/img/icons/8a1aa7b42b1d117d9ebb04c97b6d6d.jpg");
+    background-repeat: no-repeat;
+    background-position: 0 0;
+    background-size: cover;
+    height: 40px !important;
+    width: 654px;
+    margin: 0 auto 4px;
+    position: relative;
+}
+
+#inhalt > #planet.shortHeader h2,
+#player-profile-page #planet.shortHeader h2,
+#daily-tasks-page #planet.shortHeader h2 {
+    color: #fff;
+    font: bold 18px/22px Verdana, Arial, Helvetica, sans-serif;
+    height: 22px;
+    margin: 0 0 0 144px;
+    overflow: hidden;
+    padding-top: 7px;
+    white-space: nowrap;
+    width: 470px;
+    text-overflow: ellipsis;
+}
+
+#preferences #preferencesTabs.ui-widget-content,
+#preferences #tabs-pref.ui-widget-header,
+#preferences #tabs-pref li.ui-state-default,
+#preferences .wrap.ui-tabs-panel {
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    border-radius: 0;
+}
+
+#preferences #tabs-pref.ui-widget-header {
+    border-bottom: 1px solid #0d1014;
+    padding: 0;
+}
+
+#preferences #tabs-pref li.ui-tabs-active a,
+#preferences #tabs-pref li.ui-tabs-active {
+    background: linear-gradient(to bottom, #262e39 0%, #181e26 50%, #0d1014 100%);
+    color: #fff;
+}
+
+/* ============================================================
+   Phase 14: Project Orion Official OGame v13 Fidelity UI
+   ============================================================ */
+#orion .orion-tab-count {
+    font-size: 10px;
+    color: #9ae6b4;
+    margin-left: 3px;
+}
+
+#orion .orion-storage-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 14px;
+    background: linear-gradient(180deg, #161f2b 0%, #0d131b 100%);
+    border: 1px solid #2b425c;
+    border-radius: 4px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+}
+
+#orion .orion-storage-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1 1 320px;
+}
+
+#orion .orion-storage-meter-wrap {
+    flex: 1;
+    min-width: 220px;
+}
+
+#orion .orion-storage-meter-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #d6e4f2;
+    margin-bottom: 5px;
+}
+
+#orion .orion-storage-pct {
+    color: #7cc4ff;
+    font-weight: bold;
+}
+
+#orion .orion-storage-track {
+    height: 10px;
+    background: #080c12;
+    border: 1px solid #2b425c;
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+#orion .orion-storage-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #2563eb, #38bdf8);
+}
+
+#orion .orion-storage-badges {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+#orion .orion-empty-box {
+    text-align: center;
+    padding: 18px;
+    border: 1px dashed #2e4257;
+    border-radius: 4px;
+    background: rgba(11, 16, 23, 0.7);
+}
+
+#orion .orion-flight-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+#orion .orion-flight-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 280px;
+    flex-wrap: wrap;
+}
+
+#orion .orion-flight-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+#orion .orion-flight-center {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+#orion .orion-flight-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+#orion .orion-mission-type-pill {
+    font-size: 10px;
+    font-weight: bold;
+    padding: 2px 7px;
+    border-radius: 3px;
+    text-transform: uppercase;
+}
+
+#orion .orion-mission-type-pill.is-combat {
+    background: rgba(185, 28, 28, 0.35);
+    border: 1px solid #ef4444;
+    color: #fecaca;
+}
+
+#orion .orion-mission-type-pill.is-delivery {
+    background: rgba(30, 64, 175, 0.4);
+    border: 1px solid #60a5fa;
+    color: #dbeafe;
+}
+
+#orion .orion-stars .star-on {
+    color: #f59e0b;
+    font-size: 13px;
+}
+
+#orion .orion-stars .star-off {
+    color: #334155;
+    font-size: 13px;
+}
+
+#orion .orion-wave-drawer {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid #223041;
+}
+
+#orion .orion-spy-result {
+    margin-top: 6px;
+    padding: 6px 8px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid #38bdf8;
+    border-radius: 3px;
+    font-size: 11px;
+    color: #e0f2fe;
+}
+
+#orion .orion-scanner-command-panel {
+    background: #101720;
+    border: 1px solid #2b425c;
+    border-radius: 4px;
+    padding: 12px;
+    margin-bottom: 12px;
+}
+
+#orion .orion-scan-control-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+#orion .orion-scan-control {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11px;
+    color: #cfe3f7;
+}
+
+#orion .orion-tier-pills {
+    display: flex;
+    gap: 6px;
+}
+
+#orion .orion-tier-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #172331;
+    border: 1px solid #2f4661;
+    padding: 4px 8px;
+    border-radius: 3px;
+    cursor: pointer;
+}
+
+#orion .orion-scan-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #1f2e40;
+}
+
+#orion .orion-candidate-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 10px;
+}
+
+#orion .orion-candidate-card {
+    background: #101720;
+    border: 1px solid #2a3c50;
+    border-radius: 4px;
+    padding: 10px;
+}
+
+#orion .orion-candidate-card.anomalyPvp {
+    border-color: #d97706;
+    background: linear-gradient(180deg, #1b1712 0%, #10151c 100%);
+}
+
+#orion .orion-candidate-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+#orion .orion-bulk-converter-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: #101720;
+    border: 1px solid #283a4e;
+    border-radius: 4px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+}
+
+#orion .orion-bulk-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: #d6e4f2;
+}
+
+.ogx-btn-danger {
+    background: linear-gradient(180deg, #b91c1c 0%, #7f1d1d 100%);
+    border: 1px solid #ef4444;
+    color: #fff;
+    padding: 4px 10px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.ogx-btn-danger:hover {
+    background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
+}
+
+#controlcenter .orion-cc-detail-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: linear-gradient(180deg, #1a2432 0%, #101720 100%);
+    border: 1px solid #355273;
+    border-radius: 4px;
+    padding: 12px;
+    margin-bottom: 12px;
+}
+
+#controlcenter .orion-cc-detail-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    flex: 1;
+}
+
+#controlcenter .orion-cc-detail-badge {
+    width: 44px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #0d131b;
+    border: 1px solid #45688e;
+    border-radius: 4px;
+    font-weight: bold;
+    font-size: 15px;
+    color: #7cc4ff;
+    flex-shrink: 0;
+}
+
+#controlcenter .orion-cc-subhead {
+    margin: 10px 0 8px 0;
+    font-size: 12px;
+    color: #9bc3e8;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+
+#controlcenter .orion-cc-card {
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+}
+
+#controlcenter .orion-cc-card:hover {
+    border-color: #60a5fa;
+}
+
+#controlcenter .orion-cc-card.is-tier-locked {
+    opacity: 0.86;
+}
+
+#controlcenter .orion-cc-techtree-drawer {
+    background: #0c1219;
+    border: 1px solid #2b425c;
+    border-radius: 4px;
+    padding: 10px;
+    margin-bottom: 12px;
+    max-height: 280px;
+    overflow-y: auto;
+}
+
+.orion-ias-cc-preview {
+    margin-top: 10px;
+    padding: 8px 10px;
+    background: #0c131d;
+    border: 1px solid #294666;
+    border-radius: 4px;
+}
+
+.orion-ias-cc-preview-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 11px;
+    color: #dbeafe;
+}
+
+.orion-ias-cc-preview-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+}
+
+.orion-ias-cc-mini {
+    background: #141f2d;
+    border: 1px solid #2b4462;
+    border-radius: 3px;
+    padding: 4px 6px;
+    font-size: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: #cfe3f7;
+}
+
+.orion-ias-cc-mini.is-locked {
+    opacity: 0.65;
+}
+
+.orion-ias-cc-mini .mini-slot {
+    font-weight: bold;
+    color: #7cc4ff;
+}
+
+.orion-ias-cc-mini .mini-lvl {
+    color: #93c5fd;
+    font-size: 9px;
+}
+
+/* Galaxy Row Orion Anomaly Swirl & Interactive Popover */
+.orion-galaxy-marker {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    position: relative;
+    margin-left: 4px;
+    padding: 1px 6px;
+    border-radius: 10px;
+    font-size: 10px;
+    font-weight: bold;
+    cursor: pointer;
+    background: rgba(14, 116, 144, 0.35);
+    border: 1px solid #22d3ee;
+    color: #cffafe;
+    vertical-align: middle;
+}
+
+.orion-galaxy-marker.anomalyPvp {
+    background: rgba(180, 83, 9, 0.45);
+    border-color: #f59e0b;
+    color: #fef3c7;
+}
+
+.orion-galaxy-marker:hover .orion-galaxy-popover,
+.orion-galaxy-marker.is-open .orion-galaxy-popover {
+    display: block;
+}
+
+.orion-galaxy-popover {
+    display: none;
+    position: absolute;
+    z-index: 250;
+    left: 0;
+    top: 100%;
+    min-width: 245px;
+    background: #0d141d;
+    border: 1px solid #3b82f6;
+    border-radius: 4px;
+    padding: 8px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.75);
+    color: #e2e8f0;
+    font-weight: normal;
+    text-align: left;
+}
+
+/* ============================================================
+   Phase 14 Lot 2: Official OGame v13.1.0 Scanner d'AI Styling
+   ============================================================ */
+.orion-open-cmd-wrap {
+    text-align: center;
+    margin: 4px 0 8px 0;
+}
+
+.orion-btn-green-cmd,
+.orion-btn-green,
+.orion-btn-green-wide,
+.orion-btn-green-sm,
+.orion-btn-scan-big,
+.td-upgrade-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(180deg, #77b924 0%, #4d8a0f 55%, #3d710a 100%);
+    border: 1px solid #9be043;
+    border-radius: 3px;
+    color: #fff !important;
+    font-weight: 700;
+    text-decoration: none !important;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+
+.orion-btn-green-cmd {
+    padding: 5px 18px;
+    font-size: 12px;
+    min-width: 210px;
+}
+
+.orion-btn-green-cmd:hover,
+.orion-btn-green:hover,
+.orion-btn-green-wide:hover,
+.orion-btn-scan-big:hover,
+.td-upgrade-btn:hover:not(:disabled) {
+    background: linear-gradient(180deg, #8bd330 0%, #5da114 55%, #4a830e 100%);
+}
+
+.orion-btn-green {
+    padding: 5px 12px;
+    font-size: 11px;
+}
+
+.orion-btn-green-wide {
+    padding: 6px 20px;
+    font-size: 11px;
+    min-width: 115px;
+}
+
+.orion-btn-green-sm {
+    padding: 3px 8px;
+    font-size: 10px;
+}
+
+.orion-btn-scan-big {
+    padding: 8px 20px;
+    font-size: 13px;
+    min-width: 96px;
+}
+
+.orion-btn-orange {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(180deg, #4b5563 0%, #374151 100%);
+    border: 1px solid #6b7280;
+    border-radius: 3px;
+    color: #f3f4f6 !important;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 10px;
+    cursor: pointer;
+}
+
+.orion-btn-grey-disabled {
+    display: inline-block;
+    background: #1c242e;
+    border: 1px solid #2b3847;
+    border-radius: 2px;
+    color: #64748b;
+    font-size: 10px;
+    padding: 4px 10px;
+}
+
+.orion-btn-grey-sm {
+    background: #232c37;
+    border: 1px solid #3c4b5d;
+    border-radius: 2px;
+    color: #cbd5e1;
+    font-size: 10px;
+    padding: 3px 8px;
+    cursor: pointer;
+}
+
+.orion-official-wrap {
+    width: 654px;
+    margin: 0 auto;
+    color: #c7d6e6;
+    font-size: 11px;
+}
+
+#orion ul#tab-orion.orion-v13-tabs {
+    display: flex;
+    width: 100%;
+    list-style: none;
+    margin: 0;
+    padding: 6px 10px 0;
+    background: url("/img/icons/bfb16d45a8ab1ca15ca3029feb8b44.gif") no-repeat 0 0;
+    background-size: cover;
+    box-sizing: border-box;
+    gap: 2px;
+}
+
+#orion ul#tab-orion.orion-v13-tabs li {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    text-align: center;
+}
+
+#orion ul#tab-orion.orion-v13-tabs li a {
+    display: block;
+    padding: 8px 6px;
+    background: linear-gradient(180deg, #1e2934 0%, #0e1318 100%);
+    color: #8f99a8;
+    font-size: 11px;
+    font-weight: 700;
+    text-decoration: none;
+    border: 1px solid #222e3c;
+    border-bottom: none;
+    border-radius: 3px 3px 0 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#orion ul#tab-orion.orion-v13-tabs li.active a,
+#orion ul#tab-orion.orion-v13-tabs li a:hover {
+    background: linear-gradient(180deg, #324961 0%, #16212d 100%);
+    border-color: #5b8ec2;
+    color: #ffffff;
+}
+
+.orion-v13-panel {
+    position: relative;
+    background: #0d1014;
+    border: 2px solid #000;
+    padding-bottom: 10px;
+    box-shadow: inset 0 0 0 1px #1d2a37;
+}
+
+.orion-v13-panel::before {
+    content: "";
+    position: absolute;
+    left: -9px;
+    top: -1px;
+    width: calc(100% + 18px);
+    height: 28px;
+    background: url("/img/icons/f333e15eb738b8ec692340f507e1ae.png") bottom left no-repeat,
+                url("/img/icons/66551209db14e23b3001901b996cc6.png") bottom right no-repeat;
+    pointer-events: none;
+}
+
+.orion-v13-panel::after {
+    content: "";
+    position: absolute;
+    left: -8px;
+    bottom: -4px;
+    width: calc(100% + 18px);
+    height: 50px;
+    background: url("/img/icons/0330abcdca0d125d35a0ebace4b584.png") bottom left no-repeat,
+                url("/img/icons/8003a40825bc96919c5fec01b018b8.png") bottom right no-repeat;
+    pointer-events: none;
+}
+
+.orion-v13-subheader {
+    display: grid;
+    grid-template-columns: 180px 1fr 180px;
+    align-items: center;
+    padding: 0 10px;
+    height: 27px;
+    background: url("/img/icons/a4e7913209228ebaf2297429aeb87b.png") repeat-x 0 0;
+    border-bottom: 1px solid #1e2a36;
+}
+
+.orion-v13-subheader-title {
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: #6ea8da;
+}
+
+.orion-v13-subheader-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    font-size: 11px;
+    color: #c0d2e4;
+}
+
+.orion-info-i,
+.orion-v13-info-i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    border: 1px solid #526e8a;
+    background: #17222f;
+    color: #9ec5ea;
+    font-size: 10px;
+    font-weight: 700;
+    font-style: italic;
+}
+
+.orion-v13-lithium-strip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffffff;
+    background: #0b0f14;
+    border-bottom: 1px solid #1b2430;
+}
+
+.orion-li-mini-icon {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    background: url("/img/icons/lithium_icon.png") center center / contain no-repeat;
+    vertical-align: middle;
+}
+
+.orion-v13-empty-state {
+    text-align: center;
+    padding: 26px 16px;
+    color: #9bb1c7;
+}
+
+.orion-v13-empty-state p {
+    margin: 0 0 12px 0;
+}
+
+.orion-v13-mission-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+}
+
+.orion-v13-mission-card {
+    background: #0d1218;
+    border: 1px solid #222e3c;
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.orion-v13-mission-card.is-pvp {
+    border-color: #6b2325;
+}
+
+.orion-v13-card-top {
+    display: grid;
+    grid-template-columns: 32px 1fr 32px;
+    align-items: center;
+    padding: 6px 8px;
+    background: linear-gradient(180deg, #1b222c 0%, #12171e 100%);
+    border-bottom: 1px solid #222e3c;
+}
+
+.orion-v13-card-headline {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.orion-v13-card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #82b5e6;
+}
+
+.orion-v13-card-lvl {
+    color: #cbd5e1;
+    font-size: 11px;
+}
+
+.orion-v13-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 2px;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.orion-v13-badge.badge-pve {
+    background: #14532d;
+    border: 1px solid #22c55e;
+    color: #bbf7d0;
+}
+
+.orion-v13-badge.badge-pvp {
+    background: #7f1d1d;
+    border: 1px solid #ef4444;
+    color: #fecaca;
+}
+
+.orion-v13-badge.badge-delivery {
+    background: #713f12;
+    border: 1px solid #ca8a04;
+    color: #fef08a;
+}
+
+.orion-v13-badge.badge-combat {
+    background: #7f1d1d;
+    border: 1px solid #dc2626;
+    color: #fecaca;
+}
+
+.orion-v13-stars .on {
+    color: #f59e0b;
+    font-size: 12px;
+}
+
+.orion-v13-stars .off {
+    color: #334155;
+    font-size: 12px;
+}
+
+.orion-v13-caret-btn {
+    background: transparent;
+    border: none;
+    color: #84cc16;
+    font-size: 12px;
+    cursor: pointer;
+    padding: 2px 6px;
+}
+
+.orion-v13-track-grid {
+    display: grid;
+    grid-template-columns: 1fr 170px 1fr;
+    align-items: start;
+    gap: 8px;
+    padding: 10px 12px 12px 12px;
+    background: radial-gradient(circle at 50% 42%, rgba(36, 56, 82, 0.25), transparent 65%), #0c1117;
+}
+
+.orion-v13-track-origin,
+.orion-v13-track-center,
+.orion-v13-track-wave {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 3px;
+}
+
+.orion-v13-timer {
+    color: #99cc00;
+    font-weight: 700;
+    font-size: 11px;
+    min-height: 14px;
+}
+
+.orion-v13-timer-inline {
+    color: #99cc00;
+    font-weight: 700;
+}
+
+.orion-v13-origin-visual,
+.orion-v13-wave-visual {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 54px;
+    gap: 4px;
+}
+
+.orion-v13-planet-orb {
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, #9aa7b4, #27323f 70%, #090d12);
+    border: 1px solid #3c4d61;
+    flex-shrink: 0;
+}
+
+.orion-v13-beam {
+    flex: 1;
+    height: 16px;
+    background: repeating-linear-gradient(90deg, rgba(130, 175, 225, 0.55) 0 4px, transparent 4px 12px);
+    opacity: 0.75;
+}
+
+.orion-v13-swirl-img,
+.orion-v13-wave-img {
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
+.orion-v13-center-name,
+.orion-v13-origin-name,
+.orion-v13-wave-label {
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 11px;
+}
+
+.orion-v13-coord-link,
+.orion-v13-coord-txt,
+.orion-v13-wave-sub {
+    color: #6ea8da;
+    font-size: 10px;
+    text-decoration: none;
+}
+
+.orion-v13-reward-btn-slot,
+.orion-v13-wave-btn-slot {
+    margin-top: 6px;
+}
+
+.orion-v13-drawer {
+    border-top: 1px solid #222e3c;
+    background: #0a0f14;
+    padding-bottom: 8px;
+}
+
+.orion-v13-drawer-bar {
+    background: linear-gradient(180deg, #1d2632 0%, #111720 100%);
+    border-top: 1px solid #263445;
+    border-bottom: 1px solid #1b2430;
+    padding: 5px 10px;
+    font-weight: 700;
+    color: #6ea8da;
+    text-align: center;
+    font-size: 11px;
+}
+
+.orion-v13-bar-collapsible {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.orion-v13-bar-collapsible > span {
+    flex: 1;
+    text-align: center;
+}
+
+.orion-v13-bar-centered {
+    text-align: center;
+}
+
+.orion-v13-drawer-table,
+.orion-v13-overview-table,
+.orion-v13-cand-table,
+.orion-v13-conv-controls-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+}
+
+.orion-v13-drawer-table th,
+.orion-v13-drawer-table td,
+.orion-v13-overview-table th,
+.orion-v13-overview-table td,
+.orion-v13-cand-table th,
+.orion-v13-cand-table td,
+.orion-v13-conv-controls-table th,
+.orion-v13-conv-controls-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid #19222d;
+    text-align: center;
+}
+
+.orion-v13-drawer-table th,
+.orion-v13-overview-table th,
+.orion-v13-cand-table th,
+.orion-v13-conv-controls-table th {
+    color: #7996b5;
+    font-weight: 700;
+    background: #0e141b;
+}
+
+.orion-v13-overview-table td:first-child,
+.orion-v13-overview-table th:first-child {
+    text-align: left;
+}
+
+.orion-v13-overview-table td.text-right,
+.orion-v13-overview-table th.text-right {
+    text-align: right;
+}
+
+.orion-v13-rewards-strip {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 7px 10px;
+    color: #e2e8f0;
+    font-weight: 700;
+}
+
+.orion-v13-briefing-box {
+    padding: 8px 12px;
+    color: #d1d5db;
+    text-align: center;
+}
+
+.orion-v13-empty-line {
+    padding: 6px 10px;
+    text-align: center;
+    color: #9ca3af;
+}
+
+.orion-v13-fleet-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    background: #0c1118;
+}
+
+.orion-btn-spy-small {
+    background: #1b2836;
+    border: 1px solid #3c546e;
+    color: #cbd5e1;
+    border-radius: 2px;
+    padding: 2px 8px;
+    font-size: 10px;
+    cursor: pointer;
+}
+
+.orion-v13-x-btn {
+    background: #7f1d1d;
+    border: 1px solid #ef4444;
+    color: #fff;
+    border-radius: 2px;
+    padding: 0 5px;
+    font-size: 10px;
+    cursor: pointer;
+}
+
+/* Lithium Tab */
+.orion-v13-center-desc {
+    text-align: center;
+    color: #b7c8da;
+    padding: 10px 24px;
+    margin: 0;
+}
+
+/* Scope fallback select styling strictly to raw <select> elements so jQuery
+   ogameDropDown()'s cloned <span class="dropdown currentlySelected"> preserves
+   the official OGame background sprite, dimensions and clickable arrow. */
+select.orion-v13-select,
+select.orion-v13-select-sm {
+    background: #141c25;
+    border: 1px solid #2e4054;
+    color: #e2e8f0;
+    padding: 3px 6px;
+    border-radius: 2px;
+    font-size: 11px;
+}
+
+.dropdown.currentlySelected.orion-v13-select {
+    min-width: 115px;
+    text-align: left;
+}
+
+.orion-v13-green-txt {
+    color: #99cc00;
+    font-weight: 700;
+}
+
+.orion-v13-planet-dot {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, #7dd3fc, #1e3a8a);
+    vertical-align: middle;
+    margin-right: 4px;
+}
+
+/* Scanner Tab (06:22) */
+.orion-v13-scan-bar-6 {
+    display: grid;
+    grid-template-columns: 155px 120px 68px 68px 90px 1fr;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    background: #0e141b;
+    border-bottom: 1px solid #1e2a38;
+    text-align: center;
+}
+
+.orion-v13-scan-bar-6 .scan-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+
+.orion-v13-scan-bar-6 label {
+    color: #8ea7c0;
+    font-size: 10px;
+}
+
+.orion-v13-stepper {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.orion-v13-stepper input {
+    width: 44px;
+    text-align: center;
+    background: #070a0e;
+    border: 1px solid #2b3c4f;
+    color: #ffffff;
+    font-weight: 700;
+    padding: 2px;
+}
+
+.orion-v13-stepper .stepper-btn {
+    background: #1b2735;
+    border: 1px solid #354b63;
+    color: #ffffff;
+    cursor: pointer;
+    padding: 2px 5px;
+    font-size: 10px;
+}
+
+.scan-coord-val,
+.scan-cost-val {
+    font-weight: 700;
+    color: #ffffff;
+    font-size: 12px;
+}
+
+.orion-v13-scanner-researches {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    padding: 8px 12px;
+    background: #111821;
+    border-bottom: 1px solid #1d2835;
+}
+
+.research-pill-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: #0b1016;
+    border: 1px solid #223040;
+    border-radius: 3px;
+    padding: 4px 8px;
+}
+
+.orion-btn-plus-green {
+    width: 24px;
+    height: 24px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, #77b924 0%, #4d8a0f 100%);
+    border: 1px solid #9be043;
+    color: #ffffff;
+    font-weight: 700;
+    font-size: 15px;
+    cursor: pointer;
+}
+
+.orion-btn-plus-green:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.research-pill-label {
+    color: #dbeafe;
+    font-weight: 700;
+    flex: 1;
+    text-align: center;
+}
+
+.orion-v13-candidates-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+}
+
+.orion-v13-candidate-card {
+    background: #0d1218;
+    border: 1px solid #243344;
+    border-radius: 3px;
+}
+
+.orion-v13-candidate-card.is-pvp {
+    border-color: #6b2325;
+}
+
+.cand-card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    background: linear-gradient(180deg, #1a232e 0%, #11171f 100%);
+    border-bottom: 1px solid #222e3c;
+}
+
+.cand-card-title {
+    font-weight: 700;
+    color: #ffffff;
+    font-size: 12px;
+}
+
+.cand-card-header .orion-v13-caret-btn {
+    margin-left: auto;
+}
+
+.cand-card-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    border-top: 1px solid #1a2430;
+}
+
+.cand-briefing-title {
+    font-weight: 700;
+    color: #6ea8da;
+    margin-bottom: 2px;
+}
+
+.cand-briefing p {
+    margin: 0;
+    color: #cbd5e1;
+}
+
+/* Control Center Banner, #technologydetails & 6+1 100x100 Sprite Grid (13:44..15:35) */
+.orion-v13-cc-banner-wrap {
+    border-bottom: 1px solid #222e3c;
+}
+
+.orion-v13-cc-default-banner {
+    position: relative;
+    width: 100%;
+    height: 220px;
+    background: url("/img/orion/cc_header_banner.jpg") center center / cover no-repeat;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+
+.cc-banner-top {
+    padding: 8px 14px;
+}
+
+.cc-banner-top h2 {
+    margin: 0 0 0 110px;
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 700;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.cc-banner-desc {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    background: rgba(11, 16, 22, 0.85);
+    border-top: 1px solid #243344;
+    color: #d1d5db;
+}
+
+.orion-v13-techdetails {
+    display: grid;
+    grid-template-columns: 204px 1fr;
+    background: #101720;
+    padding: 10px;
+    gap: 12px;
+}
+
+.orion-v13-techdetails .td-left {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+}
+
+.orion-cc-sprite-large {
+    width: 200px;
+    height: 200px;
+    background-image: url("/img/official/e38c3b3157594e2be6f1fd7145391a.webp");
+    background-size: 4000px 6000px;
+    border: 1px solid #30455b;
+    border-radius: 3px;
+}
+
+.orion-cc-sprite-large[data-col="0"] { background-position: 0px -4475px; }
+.orion-cc-sprite-large[data-col="1"] { background-position: -200px -4475px; }
+.orion-cc-sprite-large[data-col="2"] { background-position: -400px -4475px; }
+.orion-cc-sprite-large[data-col="3"] { background-position: -600px -4475px; }
+.orion-cc-sprite-large[data-col="4"] { background-position: -800px -4475px; }
+.orion-cc-sprite-large[data-col="5"] { background-position: -1000px -4475px; }
+.orion-cc-sprite-large[data-col="6"] { background-position: -1200px -4475px; }
+
+.td-techtree-btn {
+    background: #1b2836;
+    border: 1px solid #354c66;
+    color: #dbeafe;
+    padding: 3px 10px;
+    border-radius: 2px;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.orion-v13-techdetails .td-right {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.td-title-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-bottom: 1px solid #223041;
+    padding-bottom: 5px;
+}
+
+.td-title-row h3 {
+    margin: 0;
+    font-size: 14px;
+    color: #f59e0b;
+    flex: 1;
+}
+
+.td-close-btn {
+    background: #1e293b;
+    border: 1px solid #475569;
+    color: #fff;
+    padding: 1px 6px;
+    cursor: pointer;
+}
+
+.td-meta-row {
+    display: flex;
+    justify-content: space-between;
+    color: #cbd5e1;
+}
+
+.td-lock-warning {
+    background: rgba(127, 29, 29, 0.45);
+    border: 1px solid #ef4444;
+    color: #fecaca;
+    padding: 4px 8px;
+    border-radius: 2px;
+    font-weight: 700;
+}
+
+.td-req-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 10px;
+    margin-top: auto;
+}
+
+.td-req-heading {
+    color: #93a6b8;
+    margin-bottom: 6px;
+}
+
+.td-cost-icons {
+    display: flex;
+    gap: 12px;
+}
+
+.td-cost-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.res-icon {
+    display: inline-block;
+    width: 48px;
+    height: 32px;
+    background: transparent url("/img/icons/7f14c18b15064d2604c5476f5d10b3.png") no-repeat;
+}
+
+.res-icon.res-metal { background-position: 0px -160px; }
+.res-icon.res-crystal { background-position: -48px -160px; }
+.res-icon.res-deut { background-position: -96px -160px; }
+
+.td-upgrade-btn {
+    padding: 10px 22px;
+    font-size: 13px;
+}
+
+.td-upgrade-btn:disabled {
+    background: #334155;
+    border-color: #475569;
+    color: #94a3b8 !important;
+    cursor: not-allowed;
+}
+
+.td-bottom-desc {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid #223041;
+    color: #d1d5db;
+}
+
+.td-q-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border: 1px solid #45688e;
+    background: #172433;
+    color: #fff;
+    font-weight: 700;
+}
+
+.orion-v13-cc-grid-7 {
+    display: grid;
+    grid-template-columns: repeat(6, 100px);
+    gap: 6px;
+    justify-content: center;
+    padding: 10px 8px;
+    background: #0c1117;
+}
+
+.orion-v13-cc-tile {
+    position: relative;
+    width: 100px;
+    height: 100px;
+    border: 1px solid #2a3b4e;
+    border-radius: 3px;
+    overflow: hidden;
+    cursor: pointer;
+}
+
+.orion-v13-cc-tile:hover {
+    border-color: #f59e0b;
+}
+
+.orion-cc-sprite-medium {
+    width: 100px;
+    height: 100px;
+    background-image: url("/img/official/e38c3b3157594e2be6f1fd7145391a.webp");
+    background-size: 4000px 6000px;
+}
+
+.orion-cc-sprite-medium[data-col="0"] { background-position: 0px -4675px; }
+.orion-cc-sprite-medium[data-col="1"] { background-position: -100px -4675px; }
+.orion-cc-sprite-medium[data-col="2"] { background-position: -200px -4675px; }
+.orion-cc-sprite-medium[data-col="3"] { background-position: -300px -4675px; }
+.orion-cc-sprite-medium[data-col="4"] { background-position: -400px -4675px; }
+.orion-cc-sprite-medium[data-col="5"] { background-position: -500px -4675px; }
+.orion-cc-sprite-medium[data-col="6"] { background-position: -600px -4675px; }
+
+.orion-cc-sprite-medium.underConstruction[data-col="0"] { background-position: 0px -4775px; }
+.orion-cc-sprite-medium.underConstruction[data-col="1"] { background-position: -100px -4775px; }
+.orion-cc-sprite-medium.underConstruction[data-col="2"] { background-position: -200px -4775px; }
+.orion-cc-sprite-medium.underConstruction[data-col="3"] { background-position: -300px -4775px; }
+.orion-cc-sprite-medium.underConstruction[data-col="4"] { background-position: -400px -4775px; }
+.orion-cc-sprite-medium.underConstruction[data-col="5"] { background-position: -500px -4775px; }
+.orion-cc-sprite-medium.underConstruction[data-col="6"] { background-position: -600px -4775px; }
+
+.orion-cc-sprite-medium.disabled[data-col="0"] { background-position: 0px -4875px; }
+.orion-cc-sprite-medium.disabled[data-col="1"] { background-position: -100px -4875px; }
+.orion-cc-sprite-medium.disabled[data-col="2"] { background-position: -200px -4875px; }
+.orion-cc-sprite-medium.disabled[data-col="3"] { background-position: -300px -4875px; }
+.orion-cc-sprite-medium.disabled[data-col="4"] { background-position: -400px -4875px; }
+.orion-cc-sprite-medium.disabled[data-col="5"] { background-position: -500px -4875px; }
+.orion-cc-sprite-medium.disabled[data-col="6"] { background-position: -600px -4875px; }
+
+.tile-quick-form {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    margin: 0;
+}
+
+.tile-upgrade-arrow {
+    background: linear-gradient(180deg, #84cc16, #4d7c0f);
+    border: 1px solid #bef264;
+    color: #ffffff;
+    font-size: 9px;
+    padding: 1px 4px;
+    border-radius: 2px;
+    cursor: pointer;
+}
+
+.tile-lock-badge {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    background: rgba(15, 23, 42, 0.85);
+    color: #fca5a5;
+    font-size: 9px;
+    padding: 1px 4px;
+    border-radius: 2px;
+}
+
+.tile-level-badge {
+    position: absolute;
+    right: 3px;
+    bottom: 2px;
+    color: #f59e0b;
+    font-weight: 700;
+    font-size: 11px;
+    text-shadow: 0 1px 2px #000;
+}
+
+.orion-v13-queue-box {
+    width: 220px;
+    margin: 10px 8px 0 8px;
+    background: #0d1218;
+    border: 1px solid #222e3c;
+}
+
+.queue-box-head {
+    background: #17202a;
+    padding: 5px 8px;
+    text-align: center;
+    font-weight: 700;
+    color: #6ea8da;
+    border-bottom: 1px solid #222e3c;
+}
+
+.queue-box-body {
+    padding: 10px;
+    text-align: center;
+    color: #cbd5e1;
+}
+
+/* Galaxy MA Column (12:08) */
+.orion-galaxy-popover-actions {
+    display: flex;
+    gap: 5px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+}
+
+#galaxyContent .galaxyRow .galaxyCell.cellMa {
+    flex: 0 0 38px;
+    width: 38px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    overflow: visible;
+}
+
+#galaxyContent .ctContentRow .cellMa {
+    border: none;
+}
+
+.orion-galaxy-marker.orion-ma-badge {
+    margin-left: 0;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    gap: 1px;
+}
+
+.orion-ma-badge {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: 1;
+    position: relative;
+    cursor: pointer;
+}
+
+.orion-ma-swirl {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+}
+
+.orion-ma-lvl {
+    font-size: 9px;
+    font-weight: 700;
+    color: #84cc16;
+}
+
+.orion-ma-lvl.is-pvp {
+    color: #f87171;
+}
+
+/* Fleet Dispatch Target Anomaly (#abutton) & Mission 19 (#button19) */
+#fleet2 #target #abutton a,
+#fleet2 ul#target a.anomaly_target_btn {
+    background: url("/img/orion/target_anomaly_icon.png") center center / 34px 34px no-repeat !important;
+}
+
+#fleet2 #buttonz ul#missions li#button19 a {
+    background-image: url("/img/orion/mission_visit_anomaly.png") !important;
+    background-repeat: no-repeat !important;
+}
+
+#fleet2 #buttonz ul#missions li#button19.on a:link,
+#fleet2 #buttonz ul#missions li#button19.on a:visited,
+#fleet2 #buttonz ul#missions li#button19.on a:active { background-position: 0 0; }
+#fleet2 #buttonz ul#missions li#button19.off a:link,
+#fleet2 #buttonz ul#missions li#button19.off a:visited,
+#fleet2 #buttonz ul#missions li#button19.off a:active { background-position: 0 -108px; }
+.no-touch #fleet2 #buttonz ul#missions li#button19.on a:hover,
+#fleet2 #buttonz ul#missions li#button19.on a.selected { background-position: 0 -54px; }
+.no-touch #fleet2 #buttonz ul#missions li#button19.off a:hover,
+#fleet2 #buttonz ul#missions li#button19.off a.selected { background-position: 0 -161px; }
+
+/* -----------------------------------------------------------------------------
+   Official v13.1.1-r5 Audit Fixes — Footer, IPI Menu Head, Orion Menu Icon, Resources Bar, Galaxy Footer
+   -------------------------------------------------------------------------- */
+#siteFooter .content {
+    width: 1000px;
+    max-width: calc(100% - 20px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    box-sizing: border-box;
+}
+
+#siteFooter .content .fleft {
+    float: none;
+    max-width: 440px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#siteFooter .content .fright {
+    float: none;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+#ipimenucomponent .ipiMenuHead {
+    line-height: 1.2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 8px;
+    box-sizing: border-box;
+}
+
+#ipimenucomponent .ipiMenuHead.hasBadge {
+    padding: 0 18px 0 6px;
+}
+
+#ipimenucomponent .ipiMenuHead .ipiMenuIcon {
+    flex-shrink: 0;
+}
+
+#ipimenucomponent .ipiMenuHead .ipiMenuTitle {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    line-height: 1.2;
+}
+
+.menu_icon .menuImage.iascanner.highlighted {
+    background-position: -459px -27px;
+}
+
+#resourcesbarcomponent .resource_tile {
+    margin: 0 -12px;
+}
+
+#galaxyContent .galaxyTable {
+    overflow: visible;
+}
+
+#galaxyContent #galaxyRow16.expeditionDebrisSlotBoxContainer {
+    min-height: 29px;
+}
+
+#galaxyContent .ctGalaxyFooter {
+    position: relative;
+    z-index: 2;
+    margin-bottom: 6px;
+}
+
+.ui-dialog .ui-dialog-content.overlayDiv:has(> #technologytree) {
+    max-height: calc(100vh - 60px) !important;
+    overflow: auto !important;
+}
+
+
+

@@ -6,7 +6,7 @@
 
 /* Resources small */
 .sprite.resource.small {
-    background-image: url('/img/layout/resources/spriteset.png');
+    background-image: url('/img/resources/spriteset.png');
     background-repeat: no-repeat;
     width:80px;
     height:80px;
@@ -84,7 +84,7 @@
 
 /* Buildings large*/
 .sprite.building.large {
-    background-image: url('/img/content/sprite.jpg');
+    background-image: url('/img/official/e38c3b3157594e2be6f1fd7145391a.webp');
     background-repeat: no-repeat;
     width:200px;
     height:200px;
@@ -138,7 +138,7 @@
 
 /* Defense large*/
 .sprite.defense.large {
-    background-image: url('/img/content/sprite.jpg');
+    background-image: url('/img/official/e38c3b3157594e2be6f1fd7145391a.webp');
     background-repeat: no-repeat;
     width:200px;
     height:200px;
@@ -236,7 +236,7 @@
 
 /* Character class boni */
 .sprite.characterclassboni.small {
-    background-image: url('/img/content/sprite.jpg');
+    background-image: url('/img/official/e38c3b3157594e2be6f1fd7145391a.webp');
     background-repeat: no-repeat;
     background-position-y: -2240px;
     width:20px;

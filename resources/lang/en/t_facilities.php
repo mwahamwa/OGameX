@@ -47,6 +47,8 @@ Since the Space Dock floats in orbit, it does not require a planet field.',
         ],
     ],
 
+    'demolish' => 'Demolish',
+
     // General Facilities Messages
     'actions' => [
         'build' => 'Build',

@@ -1,0 +1,17 @@
+{
+  "name": "OGameX Space Strategy MMO",
+  "short_name": "OGameX",
+  "description": "OGameX - Browser-based space strategy MMO",
+  "start_url": "/overview",
+  "display": "standalone",
+  "background_color": "#0d1014",
+  "theme_color": "#0d1014",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/img/icons/20da7e6c416e6cd5f8544a73f588e5.png",
+      "sizes": "57x57",
+      "type": "image/png"
+    }
+  ]
+}

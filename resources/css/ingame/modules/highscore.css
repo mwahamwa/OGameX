@@ -123,7 +123,7 @@
 }
 
 #highscoreContent #ranks .position {
-    width: 60px
+    width: 33px
 }
 
 #highscoreContent #ranks .movement {
@@ -297,127 +297,310 @@ div.claimsmall p {
 }
 
 #highscoreContent #row {
-    height: 78px
+    height: 114px;
+    display: flex;
+    flex-direction: column;
+}
+
+#highscoreContent #categoryButtons {
+    display: flex;
+    flex-direction: row;
+    height: 30px;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    float: none;
+}
+
+#highscoreContent #categoryButtons .navButton,
+#highscoreContent #categoryButtons .navButton:hover {
+    background: #0a0a0d none;
+    width: 50%;
+    height: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    margin: 0;
+    padding: 0;
+    color: #848484;
+    font-weight: 700;
+    font-size: 12px;
+    text-decoration: none;
+    cursor: pointer;
+    float: none;
+}
+
+#highscoreContent #categoryButtons .navButton:hover {
+    color: #ffffff;
+}
+
+#highscoreContent #categoryButtons .navButton.active,
+#highscoreContent #categoryButtons .navButton.active:hover {
+    background: linear-gradient(180deg, rgba(67, 97, 116, 1) 0%, rgba(34, 49, 59, 1) 100%) none;
+    color: #ffffff;
 }
 
 #highscoreContent .buttons {
     display: inline;
     float: left;
     height: 54px;
-    margin: 6px 0 0 7px;
+    margin: 12px 7px 0 7px;
     padding: 0;
-    width: 160px
+    width: 160px;
 }
 
-#highscoreContent .buttons.rightCol {
-    width: 455px
+#highscoreContent .lifeform-enabled .buttons {
+    width: 100%;
+}
+
+#highscoreContent .buttons.rightCol,
+#highscoreContent .lifeform-enabled .buttons.rightCol {
+    width: 98%;
 }
 
 #highscoreContent .navButton {
-    background-image: url("/img/icons/1fd57fa51cdb81035382943e635348.gif");
+    background-image: url("/img/icons/d9582d118fce379415f93df4de7971.png");
     background-repeat: no-repeat;
     float: left;
     height: 54px;
-    margin-right: 10px;
+    margin-right: 9px;
     overflow: visible;
     position: relative;
-    width: 54px
-}
-
-#highscoreContent #player {
-    background-position: 0 0
-}
-
-#highscoreContent #alliance {
-    background-position: -54px 0
+    width: 54px;
+    text-decoration: none;
 }
 
 #highscoreContent #points {
-    background-position: -108px 0
-}
-
-#highscoreContent #fleet {
-    background-position: -162px 0
-}
-
-#highscoreContent #research {
-    background-position: -216px 0
+    background-position: -108px 0;
 }
 
 #highscoreContent #economy {
-    background-position: -270px 0
+    background-position: -270px 0;
 }
 
-#highscoreContent #player.active {
-    background-position: 0 -54px
+#highscoreContent #research {
+    background-position: -216px 0;
 }
 
-#highscoreContent #alliance.active {
-    background-position: -54px -54px
+#highscoreContent #fleet {
+    background-position: -162px 0;
 }
 
-#highscoreContent #points.active {
-    background-position: -108px -54px
+#highscoreContent #lifeform {
+    background-position: -324px 0;
 }
 
-#highscoreContent #fleet.active {
-    background-position: -162px -54px
+#highscoreContent #honor {
+    background-position: -378px 0;
 }
 
-#highscoreContent #research.active {
-    background-position: -216px -54px
+#highscoreContent #points.active, #highscoreContent #points:hover {
+    background-position: -108px -54px;
 }
 
-#highscoreContent #economy.active {
-    background-position: -270px -54px
+#highscoreContent #economy.active, #highscoreContent #economy:hover {
+    background-position: -270px -54px;
 }
 
-#highscoreContent #subnav_fleet {
+#highscoreContent #research.active, #highscoreContent #research:hover {
+    background-position: -216px -54px;
+}
+
+#highscoreContent #fleet.active, #highscoreContent #fleet:hover {
+    background-position: -162px -54px;
+}
+
+#highscoreContent #lifeform.active, #highscoreContent #lifeform:hover {
+    background-position: -324px -54px;
+}
+
+#highscoreContent #honor.active, #highscoreContent #honor:hover {
+    background-position: -378px -54px;
+}
+
+#highscoreContent #subnav_fleet,
+#highscoreContent #subnav_trophies {
     display: none;
     height: 54px;
     margin: 8px 10px 0 5px;
-    width: 180px
+}
+
+#highscoreContent .lifeform-enabled #subnav_fleet,
+#highscoreContent .lifeform-enabled #subnav_trophies {
+    margin: 8px 0 0 2px;
+}
+
+#highscoreContent #subnav_lifeform {
+    display: none;
+    height: 54px;
+    margin: 8px 0 0 2px;
 }
 
 #highscoreContent .subnavButton {
-    background: transparent url("/img/icons/6f6b7e29edf86992b7e7162f23789a.png") no-repeat center;
+    background: transparent url("/img/icons/23ee30745f5abab29dcec5a1fee4c6.png") no-repeat center;
     float: left;
     height: 34px;
     margin: 11px 5px 5px;
     position: relative;
-    width: 34px
+    width: 34px;
+    cursor: pointer;
+}
+
+#highscoreContent .lifeform-enabled .subnavButton {
+    margin: 11px 4px 5px;
+}
+
+/* Red Fleet Subnav */
+#highscoreContent .subnavButton_built {
+    background-position: 0 0;
+}
+#highscoreContent .subnavButton_built.active,
+#highscoreContent .subnavButton_built:hover {
+    background-position: -133px 0;
 }
 
 #highscoreContent .subnavButton_lost {
-    background-position: -33px
+    background-position: -33px 0;
 }
-
-#highscoreContent .subnavButton_built {
-    background-position: 0 0
+#highscoreContent .subnavButton_lost.active,
+#highscoreContent .subnavButton_lost:hover {
+    background-position: -166px 0;
 }
 
 #highscoreContent .subnavButton_destroyed {
-    background-position: -66px
+    background-position: -66px 0;
+}
+#highscoreContent .subnavButton_destroyed.active,
+#highscoreContent .subnavButton_destroyed:hover {
+    background-position: -199px 0;
 }
 
 #highscoreContent .subnavButton_honor {
-    background-position: -99px
+    background-position: -99px 0;
+}
+#highscoreContent .subnavButton_honor.active,
+#highscoreContent .subnavButton_honor:hover {
+    background-position: -232px 0;
 }
 
-#highscoreContent .subnavButton_lost.active {
-    background-position: -166px
+/* Purple Lifeforms Subnav */
+#highscoreContent .subnavButton_lf_xp {
+    background-position: -266px 0;
+}
+#highscoreContent .subnavButton_lf_xp.active,
+#highscoreContent .subnavButton_lf_xp:hover {
+    background-position: -368px 0;
 }
 
-#highscoreContent .subnavButton_built.active {
-    background-position: -133px
+#highscoreContent .subnavButton_lf_buildings {
+    background-position: -300px 0;
+}
+#highscoreContent .subnavButton_lf_buildings.active,
+#highscoreContent .subnavButton_lf_buildings:hover {
+    background-position: -402px 0;
 }
 
-#highscoreContent .subnavButton_destroyed.active {
-    background-position: -199px
+#highscoreContent .subnavButton_lf_tech {
+    background-position: -334px 0;
+}
+#highscoreContent .subnavButton_lf_tech.active,
+#highscoreContent .subnavButton_lf_tech:hover {
+    background-position: -436px 0;
 }
 
-#highscoreContent .subnavButton_honor.active {
-    background-position: -232px
+/* Teal Trophies Subnav */
+#highscoreContent .subnavButton_trophies {
+    background-position: -504px 0;
+}
+#highscoreContent .subnavButton_trophies.active,
+#highscoreContent .subnavButton_trophies:hover {
+    background-position: -572px 0;
+}
+
+/* Header bar and pagination */
+#highscoreContent .highscoreHeaderBar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin: 4px 0 8px 0;
+    padding: 0 2px;
+}
+
+#highscoreContent .pagebar {
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 11px;
+    line-height: normal;
+    margin: 0;
+    padding: 10px 0 5px;
+    text-align: center;
+}
+
+#highscoreContent .pagebar a,
+#highscoreContent .pagebar a:link {
+    background: #000;
+    border: 1px solid #22313b;
+    color: #6f9fc8;
+    padding: 2px 6px;
+    text-decoration: none;
+}
+
+.no-touch #highscoreContent .pagebar a:hover {
+    background: #22313b;
+    border: 1px solid #000;
+    color: #9c0;
+    font-weight: bold;
+    text-decoration: none;
+}
+
+#highscoreContent .pagebar .activePager {
+    border: 1px solid #000;
+    color: #ffffff;
+    background: #22313b;
+    font-weight: bold;
+    padding: 2px 6px;
+}
+
+#highscoreContent select.changeSite {
+    background: #0f1722 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24'%3E%3Cpath fill='%236bb33a' d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") no-repeat right 8px center;
+    border: 1px solid #283a4c;
+    border-radius: 3px;
+    color: #88a4bc;
+    font-size: 12px;
+    font-weight: 700;
+    height: 26px;
+    line-height: 20px;
+    margin: 0;
+    padding: 2px 26px 2px 10px;
+    width: auto;
+    min-width: 140px;
+    appearance: none;
+    -webkit-appearance: none;
+    cursor: pointer;
+}
+
+#highscoreContent select.changeSite:hover {
+    background-color: #152130;
+    border-color: #3f5975;
+    color: #ffffff;
+}
+
+#highscoreContent table#ranks.allyHighscore allianceclass-icon {
+    display: inline-block;
+    vertical-align: middle;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+}
+
+#highscoreContent table#ranks.allyHighscore td.member_count a {
+    color: #6f9fc8;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+#highscoreContent table#ranks.allyHighscore td.member_count a:hover {
+    color: #ffd700;
 }
 
 #highscoreContent #claim {
@@ -451,7 +634,9 @@ div.claimsmall p {
     left: -7px;
     position: absolute;
     top: -7px;
-    width: 68px
+    width: 68px;
+    pointer-events: none;
+    z-index: 1;
 }
 
 #highscoreContent .small-marker {
@@ -461,20 +646,34 @@ div.claimsmall p {
     left: -7px;
     position: absolute;
     top: -7px;
-    width: 48px
+    width: 48px;
+    pointer-events: none;
+    z-index: 1;
 }
 
-#highscoreContent .active span.marker,#highscoreContent .active span.small-marker {
-    display: block
+#highscoreContent .active span.marker,
+#highscoreContent .active span.small-marker {
+    display: block;
 }
 
 #highscoreContent .textlabel {
+    display: inline-block;
+    font-size: 9px;
+    line-height: 12px;
+    overflow: hidden;
+    position: relative;
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     top: 0;
-    width: 56px
+    left: -1px;
+    width: 56px;
+    color: #848484;
+    pointer-events: none;
 }
 
 #highscoreContent .active .textlabel {
-    color: #fff
+    color: #ffffff;
 }
 
 #highscoreContent .leftbuttons {
@@ -575,4 +774,29 @@ div.claimsmall p {
 
 .no-touch #highscoreContent #scrollToTop a:hover {
     background-position: -329px 47px
+}
+
+#highscoreContent #ranks .position .highscorePositionIcon {
+    height: 50px;
+    width: 100%;
+    background-repeat: no-repeat;
+    background-size: contain;
+    background-position: center;
+}
+
+#highscoreContent #ranks .position .highscorePositionIcon.compact {
+    height: 20px;
+    background-size: contain;
+}
+
+#highscoreContent #ranks .position .highscorePositionIcon.position1 {
+    background-image: url("/img/icons/d4ae4fc30b4f413840f153f087a3bc.png");
+}
+
+#highscoreContent #ranks .position .highscorePositionIcon.position2 {
+    background-image: url("/img/icons/d7c81d0a6a3cfc4ee1afa27fc8a11a.png");
+}
+
+#highscoreContent #ranks .position .highscorePositionIcon.position3 {
+    background-image: url("/img/icons/5225f4e2106d366378c203a9408235.png");
 }

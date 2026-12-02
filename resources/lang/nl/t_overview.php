@@ -3,5 +3,6 @@
 return [
     'overview' => 'Overzicht',
     'temperature' => 'Temperatuur',
-    'position' => 'Positie'
+    'position' => 'Positie',
+    'time_remaining' => 'Resterende tijd',
 ];

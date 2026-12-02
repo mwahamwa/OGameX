@@ -1,28 +1,37 @@
-import { defineConfig } from 'vite'
+import { defineConfig, minifySync } from 'vite'
 import laravel from 'laravel-vite-plugin'
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 
 const ingameScripts = [
+    'resources/js/ingame/init-globals.js',
     'resources/js/ingame/jquery-1.12.4.min.js',
     'resources/js/ingame/vendor/jquery-ui-1.12.1.js',
     'resources/js/ingame/vendor/anythingslider-1.9.7.js',
-    'resources/js/ingame/vendor/jquery.ba-bbq-1.4pre.js',
-    'resources/js/ingame/vendor/jquery.colorpicker.js',
-    'resources/js/ingame/jquery.js',
-    'resources/js/ingame/inventory.js',
-    'resources/js/ingame/jquery-spinners.js',
-    'resources/js/ingame/messages.js',
-    'resources/js/ingame/tooltips.js',
-    'resources/js/ingame/trader.js',
-    'resources/js/ingame/timerhandler.js',
-    'resources/js/ingame/e7c74974620fa35b197315ebdbb8c2.js',
+    'resources/js/ingame/core/00-modern-polyfills.js',
+    'resources/js/ingame/core/01-vendor-plugins.js',
+    'resources/js/ingame/core/02-core-ui-bbcode.js',
+    'resources/js/ingame/core/03-combat-timers-cache.js',
+    'resources/js/ingame/core/04-galaxy-messages-events.js',
+    'resources/js/ingame/core/05-techtree-trader.js',
+    'resources/js/ingame/core/06-alliance-expeditions.js',
+    'resources/js/ingame/core/07-fleet-dispatcher.js',
+    'resources/js/ingame/core/08-lifeforms-missiles-sortable.js',
     'resources/js/ingame/messages-pagination.js',
+    'resources/js/ingame/chat.js',
+    'resources/js/ingame/responsive.js',
+]
+
+const techtreeScripts = [
+    'resources/js/ingame/jquery.js',
+]
+
+const realtimeScripts = [
     'node_modules/pusher-js/dist/web/pusher.min.js',
     'node_modules/laravel-echo/dist/echo.iife.js',
     'resources/js/ingame/echo.js',
-    'resources/js/ingame/chat.js',
 ]
 
 const outgameScripts = [
@@ -90,12 +99,42 @@ function concatLegacyBundles(bundles, outDir = 'public/build') {
                     // manifest may not exist on first run
                 }
 
-                mkdirSync(resolve(outDir, 'assets'), { recursive: true })
+                const assetsDir = resolve(outDir, 'assets')
+                mkdirSync(assetsDir, { recursive: true })
+
+                const activeCssFiles = new Set(
+                    Object.values(manifest)
+                        .map(entry => entry?.file)
+                        .filter(file => typeof file === 'string' && file.startsWith('assets/') && file.endsWith('.css'))
+                        .map(file => file.slice('assets/'.length))
+                )
+
+                for (const file of readdirSync(assetsDir)) {
+                    if (
+                        file.endsWith('.js')
+                        || file.endsWith('.js.gz')
+                        || file.endsWith('.css.gz')
+                        || (file.endsWith('.css') && !activeCssFiles.has(file))
+                    ) {
+                        unlinkSync(resolve(assetsDir, file))
+                    }
+                }
 
                 for (const { src, files, name } of bundles) {
-                    const content = files
+                    const raw = files
                         .map(f => readFileSync(resolve(f), 'utf-8'))
                         .join(';\n')
+
+                    const minified = minifySync(`${name}.js`, raw, {
+                        compress: { toplevel: false },
+                        mangle: { toplevel: false },
+                    })
+
+                    if (minified.errors.length > 0) {
+                        throw new Error(`JS minification failed for ${name}.js: ${minified.errors.map(e => e.message).join(', ')}`)
+                    }
+
+                    const content = minified.code
 
                     const hash = createHash('sha256')
                         .update(content)
@@ -108,6 +147,13 @@ function concatLegacyBundles(bundles, outDir = 'public/build') {
                 }
 
                 writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+
+                for (const file of readdirSync(assetsDir)) {
+                    if (file.endsWith('.js') || file.endsWith('.css')) {
+                        const filePath = resolve(assetsDir, file)
+                        writeFileSync(`${filePath}.gz`, gzipSync(readFileSync(filePath), { level: 9 }))
+                    }
+                }
             },
         },
     }
@@ -128,6 +174,8 @@ export default defineConfig({
         concatLegacyBundles([
             { src: 'resources/js/ingame.js', files: ingameScripts, name: 'ingame' },
             { src: 'resources/js/outgame.js', files: outgameScripts, name: 'outgame' },
+            { src: 'resources/js/techtree.js', files: techtreeScripts, name: 'techtree' },
+            { src: 'resources/js/realtime.js', files: realtimeScripts, name: 'realtime' },
         ]),
     ],
 })

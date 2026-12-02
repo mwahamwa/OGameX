@@ -23,7 +23,6 @@ return [
         'search_too_short' => '字數太少！請輸入至少 2 個字元。',
         'invalid_action' => '無效的操作。',
     ],
-
     'success' => [
         'request_sent' => '好友請求已成功發送！',
         'request_cancelled' => '好友請求已成功取消。',
@@ -35,7 +34,6 @@ return [
         'player_ignored' => '已成功忽略該玩家！',
         'player_unignored' => '已成功取消忽略該玩家。',
     ],
-
     'ui' => [
         'page_title' => '好友',
         'my_buddies' => '我的好友',
@@ -66,7 +64,6 @@ return [
         'buddy_request_to_player' => '向玩家發送好友請求',
         'ignore_player_title' => '忽略玩家',
     ],
-
     'action' => [
         'accept_request' => '接受好友請求',
         'reject_request' => '拒絕好友請求',
@@ -78,7 +75,6 @@ return [
         'remove_from_ignore' => '從忽略清單移除',
         'report_message' => '向遊戲管理員檢舉此訊息？',
     ],
-
     'table' => [
         'id' => 'ID',
         'name' => '名稱',
@@ -88,7 +84,6 @@ return [
         'coords' => '座標',
         'actions' => '操作',
     ],
-
     'common' => [
         'yes' => '是',
         'no' => '否',
