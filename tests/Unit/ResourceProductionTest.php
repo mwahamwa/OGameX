@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use OGame\Services\ObjectService;
 use OGame\Services\SettingsService;
 use Tests\UnitTestCase;
 
@@ -529,5 +530,49 @@ class ResourceProductionTest extends UnitTestCase
 
         // Cold planets should produce more deuterium than hot planets
         $this->assertGreaterThan($hot_production, $cold_production, 'Cold planets should produce more deuterium than hot planets');
+    }
+
+    /**
+     * Test Issue #1660: Production factor uses exact float ratio for mine output instead of floor whole percent.
+     */
+    public function testProductionFactorRatioPreservesExactDecimalsForMineOutput(): void
+    {
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 1);
+
+        // Reset tech bonuses
+        $this->createAndSetUserTechModel([
+            'plasma_technology' => 0,
+        ]);
+
+        // Scenario: Solar plant provides less than 100% of required energy with non-integer percentage ratio.
+        // Solar plant level 10: 22 * 10 * 1.1^10 = 570.6 -> floor = 570 energy.
+        // Metal mine level 15: 10 * 15 * 1.1^15 = 626.5 -> floor = 626 energy.
+        // Ratio = 570 / 626 = ~0.910543... (~91.05%)
+        $this->createAndSetPlanetModel([
+            'planet' => 5, // No position bonuses
+            'metal_mine' => 15,
+            'metal_mine_percent' => 10,
+            'solar_plant' => 10,
+            'solar_plant_percent' => 10,
+        ]);
+
+        $integerPercent = $this->planetService->getResourceProductionFactor();
+        $exactRatio = $this->planetService->getResourceProductionFactorRatio();
+
+        $this->assertEquals((int) floor($exactRatio * 100), $integerPercent, 'Integer percentage should match floor of exact ratio * 100');
+        $this->assertGreaterThan($integerPercent / 100, $exactRatio, 'Exact ratio should be greater than truncated percent');
+        $this->assertLessThan(($integerPercent + 1) / 100, $exactRatio, 'Exact ratio should be less than next whole percent');
+
+        $metalMine = ObjectService::getGameObjectsWithProductionByMachineName('metal_mine');
+        $nominalIndex = $this->planetService->getObjectProductionIndex($metalMine, 15, true);
+        $actualIndex = $this->planetService->getObjectProductionIndex($metalMine, 15, false);
+
+        // The actual mine metal output must be computed using exactRatio, NOT the floor integer percentage
+        $expectedExact = $nominalIndex->mine->metal->get() * $exactRatio;
+        $wrongTruncated = $nominalIndex->mine->metal->get() * ($integerPercent / 100);
+
+        $this->assertEqualsWithDelta($expectedExact, $actualIndex->mine->metal->get(), 0.0001, 'Mine output should use exact float ratio');
+        $this->assertGreaterThan($wrongTruncated, $actualIndex->mine->metal->get(), 'Mine output should be higher than truncated percentage output');
     }
 }

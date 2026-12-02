@@ -2320,7 +2320,7 @@ class PlanetService
         $this->planet->energy_used = (int) $energy_consumption_total;
         $this->planet->energy_max  = (int) $energy_production_total;
 
-        $production_factor = $this->getResourceProductionFactor() / 100;
+        $production_factor = $this->getResourceProductionFactorRatio();
 
         // multiply() applies the multiplier to energy, which should not be altered
         $total_energy = $building_production_total->energy->get();
@@ -2353,12 +2353,12 @@ class PlanetService
      */
     public function getObjectProductionIndex(GameObject $object, int $object_level = 0, bool $force_factor = false): ProductionIndex
     {
-        // Set default to 1, only override
+        // Set default to 1.0, only override
         // when the building level is not set (which means current output is
         // asked for).
-        $resource_production_factor = 1;
+        $resource_production_factor = 1.0;
         if (!$force_factor) {
-            $resource_production_factor = $this->getResourceProductionFactor() / 100;
+            $resource_production_factor = $this->getResourceProductionFactorRatio();
         }
 
         if ($object_level === 0) {
@@ -2435,6 +2435,36 @@ class PlanetService
     }
 
     /**
+     * Calculates the exact ratio (0.0 to 1.0) with which resource production buildings
+     * are functioning based on energy ratio without integer truncation (Issue #1660).
+     *
+     * @return float
+     */
+    public function getResourceProductionFactorRatio(): float
+    {
+        // if no consumption, then there should be no impact to production factor
+        if (empty($this->energyConsumption()->get())) {
+            return 1.0;
+        }
+
+        // if there is consumption, but energy production is 0, then production factor = 0
+        if (empty($this->energyProduction()->get())) {
+            return 0.0;
+        }
+
+        $ratio = $this->energyProduction()->get() / $this->energyConsumption()->get();
+
+        // Force min 0.0, max 1.0.
+        if ($ratio > 1.0) {
+            $ratio = 1.0;
+        } elseif ($ratio < 0.0) {
+            $ratio = 0.0;
+        }
+
+        return (float) $ratio;
+    }
+
+    /**
      * Returns the resource production factor percentage.
      *
      * This percentage indicates how efficient the resource buildings (mines)
@@ -2445,26 +2475,7 @@ class PlanetService
      */
     public function getResourceProductionFactor(): int
     {
-        // if no consumption, then there should be no impact to production factor
-        if (empty($this->energyConsumption()->get())) {
-            return 100;
-        }
-
-        // if there is consumption, but energy production is 0, then production factor = 0
-        if (empty($this->energyProduction()->get())) {
-            return 0;
-        }
-
-        $production_factor = floor($this->energyProduction()->get() / $this->energyConsumption()->get() * 100);
-
-        // Force min 0, max 100.
-        if ($production_factor > 100) {
-            $production_factor = 100;
-        } elseif ($production_factor < 0) {
-            $production_factor = 0;
-        }
-
-        return (int)$production_factor;
+        return (int) floor($this->getResourceProductionFactorRatio() * 100);
     }
 
     /**
