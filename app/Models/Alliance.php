@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
+use OGame\Enums\AllianceClass;
 
 /**
  *
@@ -28,11 +29,13 @@ use Illuminate\Support\Carbon;
  * @property bool $is_open
  * @property string $founder_rank_name
  * @property string $newcomer_rank_name
+ * @property AllianceClass|int|null $alliance_class
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  * @property-read User $founder
  * @property-read Collection<int, AllianceMember> $members
  * @property-read int|null $members_count
+ * @property-read int $member_count
  * @property-read Collection<int, AllianceRank> $ranks
  * @property-read int|null $ranks_count
  * @property-read Collection<int, AllianceApplication> $applications
@@ -68,6 +71,7 @@ use Illuminate\Support\Carbon;
     'is_open',
     'founder_rank_name',
     'newcomer_rank_name',
+    'alliance_class',
 ])]
 class Alliance extends Model
 {
@@ -132,6 +136,30 @@ class Alliance extends Model
     }
 
     /**
+     * Get all initiated wars by this alliance.
+     */
+    public function initiatedWars(): HasMany
+    {
+        return $this->hasMany(AllianceWar::class, 'attacker_alliance_id');
+    }
+
+    /**
+     * Get all defending wars against this alliance.
+     */
+    public function defendingWars(): HasMany
+    {
+        return $this->hasMany(AllianceWar::class, 'defender_alliance_id');
+    }
+
+    /**
+     * Get all jump beacons deployed by members of this alliance.
+     */
+    public function jumpBeacons(): HasMany
+    {
+        return $this->hasMany(AllianceJumpBeacon::class, 'alliance_id');
+    }
+
+    /**
      * The attributes that should be cast.
      *
      * @return array<string, string>
@@ -140,6 +168,7 @@ class Alliance extends Model
     {
         return [
             'is_open' => 'boolean',
+            'alliance_class' => AllianceClass::class,
         ];
     }
 }

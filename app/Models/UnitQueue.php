@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use OGame\Services\UnitQueueService;
 
 /**
  *
@@ -50,6 +51,17 @@ use Illuminate\Support\Carbon;
  */
 class UnitQueue extends Model
 {
+    protected static function booted(): void
+    {
+        static::saved(static function (UnitQueue $queue): void {
+            UnitQueueService::clearCache($queue->planet_id);
+        });
+
+        static::deleted(static function (UnitQueue $queue): void {
+            UnitQueueService::clearCache($queue->planet_id);
+        });
+    }
+
     /**
      * Get the planet that owns the research queue record.
      */

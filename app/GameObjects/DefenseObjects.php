@@ -6,6 +6,7 @@ use OGame\GameObjects\Models\DefenseObject;
 use OGame\GameObjects\Models\Fields\GameObjectAssets;
 use OGame\GameObjects\Models\Fields\GameObjectPrice;
 use OGame\GameObjects\Models\Fields\GameObjectProperties;
+use OGame\GameObjects\Models\Fields\GameObjectRapidfire;
 use OGame\GameObjects\Models\Fields\GameObjectRequirement;
 
 class DefenseObjects
@@ -47,6 +48,7 @@ class DefenseObjects
         $lightLaser->description_long = __('t_resources.light_laser.description_long');
         $lightLaser->requirements = [
             new GameObjectRequirement('shipyard', 2),
+            new GameObjectRequirement('energy_technology', 1),
             new GameObjectRequirement('laser_technology', 3),
         ];
         $lightLaser->price = new GameObjectPrice(1500, 500, 0, 0);
@@ -113,6 +115,9 @@ class DefenseObjects
         ];
 
         $ionCannon->price = new GameObjectPrice(2000, 6000, 0, 0);
+        $ionCannon->rapidfire = [
+            new GameObjectRapidfire('reaper', 2),
+        ];
         $ionCannon->properties = new GameObjectProperties($ionCannon, 8000, 500, 150, 0, 0, 0);
         $ionCannon->assets = new GameObjectAssets();
         $ionCannon->assets->imgSmall = 'ion_cannon_small.jpg';

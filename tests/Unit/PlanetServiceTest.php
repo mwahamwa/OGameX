@@ -3,8 +3,10 @@
 namespace Tests\Unit;
 
 use Exception;
+use OGame\Models\Enums\PlanetType;
 use OGame\Models\Enums\ResourceType;
 use OGame\Models\Resources;
+use OGame\Services\SettingsService;
 use Tests\UnitTestCase;
 
 class PlanetServiceTest extends UnitTestCase
@@ -15,6 +17,9 @@ class PlanetServiceTest extends UnitTestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('minimum_construction_time_on', 1);
 
         $this->setUpPlanetService();
     }
@@ -307,5 +312,63 @@ class PlanetServiceTest extends UnitTestCase
 
         // Should be at least 1 second
         $this->assertGreaterThanOrEqual(1, $downgrade_time);
+    }
+
+    /**
+     * Test that fractional resources accumulate across short update intervals and production stops at storage cap while transport resources exceed it.
+     */
+    public function testFractionalResourceAccumulationAndStorageCapBehavior(): void
+    {
+        $this->settingsService->set('economy_speed', 1);
+        $startTime = 1700000000;
+
+        $this->createAndSetPlanetModel([
+            'planet_type' => PlanetType::Planet->value,
+            'metal' => 0,
+            'metal_max' => 10000,
+            'crystal' => 0,
+            'crystal_max' => 10000,
+            'deuterium' => 0,
+            'deuterium_max' => 10000,
+            'metal_mine' => 1,
+            'metal_mine_percent' => 10,
+            'solar_plant' => 10,
+            'time_last_update' => $startTime,
+        ]);
+
+        // First 30s tick accumulates fractional metal without truncation; second 30s tick doubles it cleanly.
+        $this->planetService->updateResourcesUntil($startTime + 30, false);
+        $firstTickMetal = $this->planetService->metal()->get();
+        $this->assertGreaterThan(0.0, $firstTickMetal);
+        $this->assertLessThan(1.0, $firstTickMetal);
+
+        $this->planetService->updateResourcesUntil($startTime + 60, false);
+        $secondTickMetal = $this->planetService->metal()->get();
+        $this->assertGreaterThan(1.0, $secondTickMetal);
+        $this->assertEqualsWithDelta($firstTickMetal * 2, $secondTickMetal, 0.0001);
+
+        // Adding resources above storage cap via transport succeeds, and subsequent mine ticks do not add on top.
+        $this->planetService->addResources(new Resources(15000, 0, 0, 0), false);
+        $this->assertEqualsWithDelta(15000 + $secondTickMetal, $this->planetService->metal()->get(), 0.0001);
+
+        $this->planetService->updateResourcesUntil($startTime + 86400, false);
+        $this->assertEqualsWithDelta(15000 + $secondTickMetal, $this->planetService->metal()->get(), 0.0001);
+
+        // When starting below cap and idling for 30 days, production clamps at storage cap.
+        $this->createAndSetPlanetModel([
+            'planet_type' => PlanetType::Planet->value,
+            'metal' => 0,
+            'metal_max' => 10000,
+            'crystal' => 0,
+            'crystal_max' => 10000,
+            'deuterium' => 0,
+            'deuterium_max' => 10000,
+            'metal_mine' => 1,
+            'metal_mine_percent' => 10,
+            'solar_plant' => 10,
+            'time_last_update' => $startTime,
+        ]);
+        $this->planetService->updateResourcesUntil($startTime + (86400 * 30), false);
+        $this->assertSame(10000.0, $this->planetService->metal()->get());
     }
 }

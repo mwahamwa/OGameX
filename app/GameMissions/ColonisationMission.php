@@ -3,6 +3,7 @@
 namespace OGame\GameMissions;
 
 use Exception;
+use OGame\Enums\AllianceClass;
 use OGame\Enums\FleetMissionStatus;
 use OGame\Enums\FleetSpeedType;
 use OGame\GameConstants\UniverseConstants;
@@ -88,8 +89,7 @@ class ColonisationMission extends GameMission
         $player = $this->playerServiceFactory->make($mission->user_id, true);
 
         if ($target_planet != null) {
-            // TODO: add unittest for this behavior.
-            // Cancel the current mission.
+            // Cancel the current mission when target coordinates are already occupied.
             $this->cancel($mission);
             return;
         }
@@ -115,6 +115,13 @@ class ColonisationMission extends GameMission
 
         // Create a new planet at the target coordinates.
         $target_planet = $this->planetServiceFactory->createAdditionalPlanetForPlayer($player, $target_coordinates);
+
+        // Researcher Alliance Class bonus: +5% larger planets on colonisation
+        if ($player->hasAllianceClass(AllianceClass::RESEARCHER)) {
+            $bonusFields = (int) max(1, round($target_planet->getPlanetFieldMax() * 0.05));
+            $target_planet->getPlanet()->field_max += $bonusFields;
+            $target_planet->save();
+        }
 
         // Send success message
         $this->messageService->sendSystemMessageToPlayer($player, ColonyEstablished::class, [

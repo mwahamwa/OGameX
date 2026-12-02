@@ -2,6 +2,10 @@
 
 namespace OGame\GameMessages\Abstracts;
 
+use OGame\GameMessages\ExpeditionGainDarkMatter;
+use OGame\GameMessages\ExpeditionGainResources;
+use OGame\GameMessages\ExpeditionGainShips;
+
 /**
  * This is the base class for all expedition game messages.
  * It contains the base functionality for all expedition game messages which includes showing the correct
@@ -75,6 +79,17 @@ abstract class ExpeditionGameMessage extends GameMessage
 
         // Replace placeholders in translated body with actual values.
         $translatedBody = $this->replacePlaceholders($translatedBody);
+
+        // Append communications officer logbook if present and not overridden by specific loot message subclasses
+        if (!in_array(static::class, [
+            ExpeditionGainResources::class,
+            ExpeditionGainShips::class,
+            ExpeditionGainDarkMatter::class,
+        ], true)) {
+            if (!empty($params['depletion_logbook'])) {
+                $translatedBody .= '<br /><br />' . $params['depletion_logbook'];
+            }
+        }
 
         return $translatedBody;
     }

@@ -697,8 +697,7 @@ class PlanetMoveTest extends IsolatedAccountTestCase
         $originalCoordinates = $this->planetService->getPlanetCoordinates();
 
         // Get a foreign planet to use as the attacker origin.
-        $foreignUser = User::factory()->create();
-        $foreignPlanet = $this->createPlanetAtSafeCoordinate($foreignUser->id);
+        $foreignPlanet = $this->createForeignPlanet();
         $foreignPlayer = $foreignPlanet->getPlayer();
         if ($foreignPlayer === null) {
             $this->fail('Foreign player is null.');
@@ -848,8 +847,7 @@ class PlanetMoveTest extends IsolatedAccountTestCase
         $move->save();
 
         // Colonize the target position (create a planet there) so the move fails.
-        $foreignUser = User::factory()->create();
-        $foreignPlanet = $this->createPlanetAtSafeCoordinate($foreignUser->id);
+        $foreignPlanet = $this->createForeignPlanet();
         $foreignPlayer = $foreignPlanet->getPlayer();
         if ($foreignPlayer === null) {
             $this->fail('Foreign player is null.');

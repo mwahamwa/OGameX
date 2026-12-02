@@ -37,21 +37,32 @@ class FortifyServiceProvider extends ServiceProvider
         Fortify::resetUserPasswordsUsing(ResetUserPassword::class);
 
         RateLimiter::for('login', function (Request $request) {
-            $throttleKey = Str::transliterate(Str::lower($request->input(Fortify::username())) . '|' . $request->ip());
+            $throttleKey = Str::transliterate(Str::lower((string) $request->input(Fortify::username())) . '|' . $request->ip());
 
-            return Limit::perMinute(20)->by($throttleKey);
+            return Limit::perMinute(10)->by($throttleKey);
         });
 
         RateLimiter::for('two-factor', function (Request $request) {
-            return Limit::perMinute(20)->by($request->session()->get('login.id'));
+            return Limit::perMinute(10)->by($request->session()->get('login.id') ?: $request->ip());
+        });
+
+        RateLimiter::for('register', function (Request $request) {
+            return Limit::perMinute(5)->by($request->ip());
         });
 
         Fortify::loginView(function () {
             return view('outgame.login');
         });
 
+        Fortify::twoFactorChallengeView(function () {
+            return view('outgame.two-factor-challenge');
+        });
+
         Fortify::authenticateUsing(function (Request $request) {
-            $user = User::where('email', $request->email)->first();
+            $loginInput = (string) $request->input('email');
+            $user = User::where('email', $loginInput)
+                ->orWhere('username', $loginInput)
+                ->first();
 
             if (!$user || !Hash::check($request->password, $user->password)) {
                 return;
@@ -71,16 +82,8 @@ class FortifyServiceProvider extends ServiceProvider
             return $user;
         });
 
-        /*Fortify::registerView(function () {
-            return view('auth.register');
+        Fortify::registerView(function () {
+            return redirect()->route('login');
         });
-
-        Fortify::requestPasswordResetLinkView(function () {
-            return view('auth.forgot-password');
-        });
-
-        Fortify::resetPasswordView(function () {
-            return view('auth.reset-password');
-        });*/
     }
 }

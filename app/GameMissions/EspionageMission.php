@@ -24,6 +24,7 @@ use OGame\Services\CounterEspionageService;
 use OGame\Services\DebrisFieldService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
+use OGame\Support\FleetMissionPlanetFormatter;
 use RuntimeException;
 use Throwable;
 
@@ -82,6 +83,11 @@ class EspionageMission extends GameMission
             return $adminCheck;
         }
 
+        // Target player under newbie protection cannot be probed
+        if ($noobCheck = $this->checkNewbieProtection($planet, $targetPlanet)) {
+            return $noobCheck;
+        }
+
         // If all checks pass, the mission is possible.
         return new MissionPossibleStatus(true);
     }
@@ -106,20 +112,23 @@ class EspionageMission extends GameMission
             throw new RuntimeException('Espionage mission origin or target planet has no owner.');
         }
 
+        // Ensure target planet has the latest state from database
+        $target_planet->reloadPlanet();
+
+        // Record target planet activity minutes before triggering resource update.
+        $activityMinutes = $this->targetPlanetActivityMinutes ?? $target_planet->getMinutesSinceLastUpdate();
+
         // Trigger target planet update to make sure the espionage report is accurate.
         $target_planet->update();
 
         // Calculate counter-espionage chance
         $counterEspionageService = resolve(CounterEspionageService::class);
         $attackerProbeCount = $mission->espionage_probe;
-        $attackerEspionageLevel = $originPlayer->getResearchLevel('espionage_technology');
-        $defenderEspionageLevel = $targetPlayer->getResearchLevel('espionage_technology');
+        $attackerEspionageLevel = $originPlayer->getEspionageLevel();
+        $defenderEspionageLevel = $targetPlayer->getEspionageLevel();
 
-        // TODO: Include ACS Defend fleets in counter-espionage chance calculation
-        // Currently only counts planet owner's ships via getDefenderShipCount()
-        // Should also count ships from ACS Defend fleets present at the target planet
-        // This creates inconsistency: ACS fleets participate in battle but don't affect detection chance
-        $defenderShipCount = $counterEspionageService->getDefenderShipCount($target_planet);
+        $acsDefendUnits = $this->getStationedAcsDefendUnits($target_planet);
+        $defenderShipCount = $counterEspionageService->getDefenderShipCount($target_planet) + $acsDefendUnits->getAmount();
 
         $counterEspionageChance = $counterEspionageService->calculateChance(
             $attackerProbeCount,
@@ -145,18 +154,9 @@ class EspionageMission extends GameMission
             // Set the attacker's origin planet ID on the battle result for the battle report.
             $battleResult->attackerPlanetId = $mission->planet_id_from;
 
-            // Create or append debris field.
-            // TODO: we could change this debris field append logic to do everything in a single query to
-            // prevent race conditions. Check this later when looking into reducing chance of race conditions occurring.
-            // (This TODO is copied from AttackMission.php for consistency)
+            // Atomically create or append debris field.
             $debrisFieldService = resolve(DebrisFieldService::class);
-            $debrisFieldService->loadOrCreateForCoordinates($target_planet->getPlanetCoordinates());
-
-            // Add debris to the field
-            $debrisFieldService->appendResources($battleResult->debris);
-
-            // Save the debris field
-            $debrisFieldService->save();
+            $debrisFieldService->appendResourcesAtomic($target_planet->getPlanetCoordinates(), $battleResult->debris);
 
             // Create battle report for defender
             $battleReportId = $this->createCounterEspionageBattleReport($originPlayer, $target_planet, $battleResult);
@@ -175,7 +175,7 @@ class EspionageMission extends GameMission
         }
 
         // Always create espionage report (even if all probes destroyed)
-        $reportId = $this->createEspionageReport($mission, $origin_planet, $target_planet, $counterEspionageChance);
+        $reportId = $this->createEspionageReport($mission, $origin_planet, $target_planet, $counterEspionageChance, $activityMinutes);
 
         // --- Defender notification (mirror official OGame "you were spied" message)
         // Defender is the owner of the target planet
@@ -186,9 +186,9 @@ class EspionageMission extends GameMission
             $attackerName = $originPlayer->getUsername();
 
             $params = [
-                // IMPORTANT: pass the raw mission planet id inside [planet]...[/planet]
-                'planet'        => '[planet]' . $mission->planet_id_from . '[/planet]',
-                'defender'      => '[planet]' . $mission->planet_id_to . '[/planet]',   // defender planet
+                // Prefer [planet] tags; fall back to coordinates when the body was deleted.
+                'planet'        => FleetMissionPlanetFormatter::tag($mission, 'from'),
+                'defender'      => FleetMissionPlanetFormatter::tag($mission, 'to'),
                 'attacker_name' => $attackerName,
                 'chance'        => $counterEspionageChance,
             ];
@@ -310,8 +310,25 @@ class EspionageMission extends GameMission
                             'coordinates' => $coordinates,
                         ]);
                     } else {
-                        // Fleet survived - create return mission with surviving units
-                        $this->startReturn($defendMission, new Resources(0, 0, 0, 0), $fleetResult->unitsResult);
+                        // Fleet survived - update the outbound ACS defend mission in place
+                        // (without spawning a duplicate return mission via startReturn).
+                        $originalUnits = $this->fleetMissionService->getFleetUnits($defendMission);
+                        foreach ($originalUnits->units as $unit) {
+                            if (!($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_'))) {
+                                $defendMission->{$unit->unitObject->machine_name} = 0;
+                            }
+                        }
+
+                        $customShips = [];
+                        foreach ($fleetResult->unitsResult->units as $unit) {
+                            if ($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_')) {
+                                $customShips[$unit->unitObject->id] = $unit->amount;
+                            } else {
+                                $defendMission->{$unit->unitObject->machine_name} = $unit->amount;
+                            }
+                        }
+                        $defendMission->custom_ships = $customShips !== [] ? $customShips : null;
+                        $defendMission->save();
                     }
                 }
             }
@@ -352,7 +369,7 @@ class EspionageMission extends GameMission
             'moon_created' => $battleResult->moonCreated,
         ];
 
-        $report->attacker = [
+        $report->attacker = array_merge([
             'player_id' => $attackerPlayer->getId(),
             'resource_loss' => $battleResult->attackerResourceLoss->sum(),
             'units' => $battleResult->attackerUnitsStart->toArray(),
@@ -360,7 +377,7 @@ class EspionageMission extends GameMission
             'shielding_technology' => $battleResult->attackerShieldLevel,
             'armor_technology' => $battleResult->attackerArmorLevel,
             'planet_id' => $battleResult->attackerPlanetId,
-        ];
+        ], $this->buildAttackerPlanetSnapshot($battleResult->attackerPlanetId));
 
         $report->defender = [
             'player_id' => $defenderPlayer->getId(),
@@ -449,7 +466,7 @@ class EspionageMission extends GameMission
      * @param int $counterEspionageChance
      * @return int
      */
-    private function createEspionageReport(FleetMission $mission, PlanetService $originPlanet, PlanetService $targetPlanet, int $counterEspionageChance = 0): int
+    private function createEspionageReport(FleetMission $mission, PlanetService $originPlanet, PlanetService $targetPlanet, int $counterEspionageChance = 0, int $activityMinutes = 0): int
     {
         $originPlayer = $originPlanet->getPlayer();
         $targetPlayer = $targetPlanet->getPlayer();
@@ -465,6 +482,7 @@ class EspionageMission extends GameMission
         $report->planet_type = $targetPlanet->getPlanetType()->value;
 
         $report->planet_user_id = $targetPlayer->getId();
+        $report->activity_minutes = $activityMinutes;
 
         $report->player_info = [
             'player_id' => (string)$targetPlayer->getId(),
@@ -491,22 +509,20 @@ class EspionageMission extends GameMission
             ];
         }
 
-        // TODO: Validate this does not cause issues when probing slot 16
-        $attackerEspionageLevel = $originPlayer->getResearchLevel('espionage_technology');
-        $defenderEspionageLevel = $targetPlayer->getResearchLevel('espionage_technology');
+        $attackerEspionageLevel = $originPlayer->getEspionageLevel();
+        $defenderEspionageLevel = $targetPlayer->getEspionageLevel();
         $techDifference = $defenderEspionageLevel - $attackerEspionageLevel;
         $levelDifference = max(0, $techDifference);
         $extraProbesRequired = pow($levelDifference, 2);
         $remainingProbes = max(0, $mission->espionage_probe - $extraProbesRequired);
 
-        // Fleets
-        // TODO: Include ACS Defend fleets in espionage report
-        // Currently only shows planet owner's ships via getShipUnits()
-        // Should also show ACS Defend fleet units present at the target planet
-        // This creates inconsistency: ACS fleets are invisible to spy but participate in counter-espionage battles
-        // Consider showing them in a separate section or with owner labels
+        // Fleets (planet owner's ships plus any stationed ACS Defend fleets)
         if ($this->canRevealData($remainingProbes, $attackerEspionageLevel, $defenderEspionageLevel, 2, 1)) {
-            $report->ships = $targetPlanet->getShipUnits()->toArray();
+            $combinedShips = clone $targetPlanet->getShipUnits();
+            foreach ($this->getStationedAcsDefendUnits($targetPlanet)->units as $entry) {
+                $combinedShips->addUnit($entry->unitObject, $entry->amount);
+            }
+            $report->ships = $combinedShips->toArray();
         }
 
         // Defense
@@ -545,5 +561,22 @@ class EspionageMission extends GameMission
     private function canRevealData(int $remainingProbes, int $attackerLevel, int $defenderLevel, int $probeThreshold, int $levelThreshold): bool
     {
         return $remainingProbes >= $probeThreshold || $attackerLevel - $levelThreshold >= $defenderLevel;
+    }
+
+    /**
+     * Collect ship units from all ACS Defend fleets currently stationed at the target planet.
+     */
+    private function getStationedAcsDefendUnits(PlanetService $planet): UnitCollection
+    {
+        $acsUnits = new UnitCollection();
+        foreach ($this->collectDefendingFleets($planet) as $defenderFleet) {
+            if ($defenderFleet->fleetMissionId !== 0) {
+                foreach ($defenderFleet->units->units as $entry) {
+                    $acsUnits->addUnit($entry->unitObject, $entry->amount);
+                }
+            }
+        }
+
+        return $acsUnits;
     }
 }

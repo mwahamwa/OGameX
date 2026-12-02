@@ -35,7 +35,7 @@ use Illuminate\Support\Carbon;
  * @method static Builder|Message whereUpdatedAt($value)
  * @method static Builder|Message whereUserId($value)
  * @method static Builder|Message whereViewed($value)
- * @property array<string, string> $params
+ * @property array<string, mixed> $params
  * @method static Builder|Message whereParams($value)
  * @property string $key
  * @method static Builder|Message whereKey($value)

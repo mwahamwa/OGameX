@@ -44,8 +44,12 @@ class FacilitiesController extends AbstractBuildingsController
         // 14->21->31->34->15->33 matches the actual image filenames from OGame.
         if ($this->planet->isPlanet()) {
             $this->header_filename_objects = [14, 21, 31, 34, 15, 33];
+            $facilityObjects = ['robot_factory', 'shipyard', 'research_lab', 'alliance_depot', 'missile_silo', 'nano_factory', 'terraformer', 'space_dock', 'ship_architect'];
+            if (app()->bound('projectorion.enabled')) {
+                $facilityObjects[] = 'interstellar_anomaly_scanner';
+            }
             $this->objects = [
-                ['robot_factory', 'shipyard', 'research_lab', 'alliance_depot', 'missile_silo', 'nano_factory', 'terraformer', 'space_dock'],
+                $facilityObjects,
             ];
         } elseif ($this->planet->isMoon()) {
             $this->header_filename_objects = [41, 42, 43];
@@ -175,7 +179,7 @@ class FacilitiesController extends AbstractBuildingsController
                 $player->planets->current()
             );
 
-            session()->flash('success', __('You have successfully accelerated the order.'));
+            session()->flash('success', __('t_ingame.production.order_accelerated'));
 
             return response()->json([
                 'success' => true,
@@ -232,7 +236,7 @@ class FacilitiesController extends AbstractBuildingsController
             }
 
             // Load the wreck field for repairs
-            $wreckFieldService->loadForCoordinates($planetService->getPlanetCoordinates());
+            $wreckFieldService->loadForCoordinates($planetService->getPlanetCoordinates(), $player->getId());
             $wreckFieldService->startRepairs($spaceDockLevel);
 
             // Get updated data
@@ -324,7 +328,7 @@ class FacilitiesController extends AbstractBuildingsController
             }
 
             // Load the wreck field to burn it
-            $wreckFieldService->loadForCoordinates($planetService->getPlanetCoordinates());
+            $wreckFieldService->loadForCoordinates($planetService->getPlanetCoordinates(), $player->getId());
 
             $wreckFieldService->burnWreckField();
 

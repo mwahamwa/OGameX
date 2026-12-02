@@ -410,9 +410,6 @@
                 requestsReady();
             });
             ogame.buddies.initBuddies();
-            /* @TODO-merge old line from twig
-            ogame.messagecounter.resetCounterByType(ogame.messagecounter.type_buddy);
-             */
             ogame.messagecounter.resetCounterByType(ogame.messagecounter.type_buddy, '#+# unread conversation(s)');
 
             initBBCodes();

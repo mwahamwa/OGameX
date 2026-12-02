@@ -15,7 +15,7 @@
         textContent[0] = "{{ __('t_ingame.overview.diameter') }}:";
         textContent[1] = "{!! $planet_diameter !!}km (<span>{{ $building_count }}<\/span>\/<span>{{ $max_building_count }}<\/span>)";
         textContent[2] = "{{ __('t_ingame.overview.temperature') }}:";
-        textContent[3] = "{!! $planet_temp_min !!}\u00b0C to {!! $planet_temp_max !!}\u00b0C";
+        textContent[3] = "{!! $planet_temp_min !!}\u00b0C " + @json(__('t_ingame.overview.temp_to')) + " {!! $planet_temp_max !!}\u00b0C";
         textContent[4] = "{{ __('t_ingame.overview.position') }}:";
         textContent[5] = "<a  href=\"{{ route('galaxy.index', ['galaxy' => 4, 'system' => 4, 'position' => 4])  }}\" >[{!! $planet_coordinates !!}]<\/a>";
         textContent[6] = "{{ __('t_ingame.overview.points') }}:";
@@ -139,41 +139,41 @@
                         <table cellpadding="0" cellspacing="0" width="100%">
                             <tr>
                                 <td class="desc">
-                                    <span id="diameterField"></span>
+                                    <span id="diameterField">{{ __('t_ingame.overview.diameter') }}:</span>
                                 </td>
                                 <td class="data">
-                                    <span id="diameterContentField"></span>
+                                    <span id="diameterContentField">{!! $planet_diameter !!}km (<span>{{ $building_count }}</span>/<span>{{ $max_building_count }}</span>)</span>
                                 </td>
                             </tr>
                             <tr>
                                 <td class="desc">
-                                    <span id="temperatureField"></span>
+                                    <span id="temperatureField">{{ __('t_ingame.overview.temperature') }}:</span>
                                 </td>
                                 <td class="data">
-                                    <span id="temperatureContentField"></span>
+                                    <span id="temperatureContentField">{!! $planet_temp_min !!}&deg;C {{ __('t_ingame.overview.temp_to') }} {!! $planet_temp_max !!}&deg;C</span>
                                 </td>
                             </tr>
                             <tr>
                                 <td class="desc">
-                                    <span id="positionField"></span>
+                                    <span id="positionField">{{ __('t_ingame.overview.position') }}:</span>
                                 </td>
                                 <td class="data">
-                                    <span id="positionContentField"></span>
+                                    <span id="positionContentField"><a href="{{ route('galaxy.index', ['galaxy' => 4, 'system' => 4, 'position' => 4]) }}">[{!! $planet_coordinates !!}]</a></span>
                                 </td>
                             </tr>
                             <tr>
                                 <td class="desc">
-                                    <span id="scoreField"></span></td>
+                                    <span id="scoreField">{{ __('t_ingame.overview.points') }}:</span></td>
                                 <td class="data">
-                                    <span id="scoreContentField"></span>
+                                    <span id="scoreContentField"><a href="{{ route('highscore.index') }}">{{ $user_points }} ({{ __('t_ingame.overview.score_place') }} {!! $user_rank !!} {{ __('t_ingame.overview.score_of') }} {!! $max_rank !!})</a></span>
                                 </td>
                             </tr>
 
                             <tr>
                                 <td class="desc">
-                                    <span id="honorField"></span></td>
+                                    <span id="honorField">{{ __('t_ingame.overview.honour_points') }}:</span></td>
                                 <td class="data ">
-                                    <span id="honorContentField"></span>
+                                    <span id="honorContentField">0</span>
                                 </td>
                             </tr>
                         </table>
@@ -257,12 +257,47 @@
 
             <div id="buffBar" class="sliderWrapper">
                 <div data-uuid="" data-id="" class="add_item">
-                    <a class="activate_item border3px" href="javascript:void(0);" ref="1"></a>
+                    <a class="activate_item border3px tooltip" href="{{ route('shop.index') }}" title="{{ __('t_ingame.shop.activate_item') }}"></a>
                 </div>
 
-                <ul class="active_items hidden">
-                    <li>
-                    </li>
+                <ul class="active_items @if(empty($active_items)) hidden @endif">
+                    @php
+                        $itemChunks = !empty($active_items) ? array_chunk($active_items, 12) : [];
+                    @endphp
+                    @foreach($itemChunks as $chunk)
+                        <li class="buff_page">
+                            @foreach($chunk as $active_item)
+                                @php
+                                    $rem = $active_item['time_remaining'];
+                                    $parts = [];
+                                    foreach (['d' => 86400, 'h' => 3600, 'm' => 60, 's' => 1] as $u => $v) {
+                                        $n = intdiv($rem, $v);
+                                        if ($n > 0) {
+                                            $rem -= $n * $v;
+                                            $parts[] = $n . $u;
+                                        }
+                                        if (count($parts) >= 2) break;
+                                    }
+                                    $countdownStr = implode(' ', $parts);
+                                    $rarityClass = match($active_item['tier_key'] ?? '') {
+                                        'platinum' => 'r_epic',
+                                        'gold' => 'r_rare',
+                                        'silver' => 'r_uncommon',
+                                        default => 'r_common',
+                                    };
+                                @endphp
+                                <div class="active_item {{ $rarityClass }} item_{{ $active_item['item_ref'] }}" style="float: left; margin: 2px 3px 0 0; width: 32px; height: 32px;">
+                                    <a class="tooltipHTML" href="{{ route('shop.index') }}" title="{{ $active_item['title'] }} (+{{ $active_item['percentage'] }}%)|{{ __('t_overview.time_remaining') }}: {{ $countdownStr }}" style="display: block; width: 32px; height: 32px; border-radius: 3px; overflow: hidden;">
+                                        @if(!empty($active_item['image_hash']))
+                                            <img src="/img/icons/items/{{ $active_item['image_hash'] }}.webp" width="32" height="32" alt="{{ $active_item['title'] }}" style="display: block;" />
+                                        @else
+                                            <span style="font-size: 10px; color: #ffd700; font-weight: bold; line-height: 32px; text-align: center; display: block;">+{{ $active_item['percentage'] }}%</span>
+                                        @endif
+                                    </a>
+                                </div>
+                            @endforeach
+                        </li>
+                    @endforeach
                 </ul>
             </div>
 
@@ -291,22 +326,20 @@
                         <div class="footer"></div>
                     </div>
                 </div>
-                <!--<div id="productionboxlfbuildingcomponent" class="productionboxlfbuilding injectedComponent parent overview"><div class="content-box-s">
+                <div id="productionboxlfbuildingcomponent" class="productionboxlfbuilding injectedComponent parent overview" style="margin-top: 4px;">
+                    <div class="content-box-s">
                         <div class="header">
-                            <h3>Lifeform Buildings
-                            </h3>
+                            <h3>{{ __('t_lifeforms.buildings_title') }}</h3>
                         </div>
                         <div class="content">
                             <table cellspacing="0" cellpadding="0" class="construction active">
                                 <tbody>
                                 <tr>
                                     <td colspan="2" class="idle">
-                                        <a class="tooltip js_hideTipOnMobile " title="The lifeforms are not currently constructing any buildings. Click here to view buildings.
-" href="#TODO_=ingame&amp;component=lfbuildings">
-                                            No buildings in construction.
-                                            <br>
-                                            (View Buildings
-                                            )
+                                        <a class="tooltip js_hideTipOnMobile"
+                                           title="{{ __('t_ingame.buildqueue.no_buildings_idle_tooltip') }}"
+                                           href="{{ route('lifeforms.buildings') }}">
+                                            {{ __('t_ingame.buildqueue.no_buildings_idle') }}
                                         </a>
                                     </td>
                                 </tr>
@@ -315,13 +348,7 @@
                         </div>
                         <div class="footer"></div>
                     </div>
-                    <script type="text/javascript">
-                        var scheduleBuildListEntryUrl = '#TODOpage=componentOnly&component=buildlistactions&action=scheduleEntry&asJson=1';
-                        var LOCA_ERROR_INQUIRY_NOT_WORKED_TRYAGAIN = 'Your last action could not be processed. Please try again.';
-                        redirectPremiumLink = '#TODOpage=premium&showDarkMatter=1'
-                    </script>
                 </div>
-            </div>-->
             </div>
             <div class="productionBoxResearch boxColumn research">
                 <div id="productionboxresearchcomponent" class="productionboxresearch injectedComponent parent overview">
@@ -336,22 +363,20 @@
                         <div class="footer"></div>
                     </div>
                 </div>
-                <!--<div id="productionboxlfresearchcomponent" class="productionboxlfresearch injectedComponent parent overview"><div class="content-box-s">
+                <div id="productionboxlfresearchcomponent" class="productionboxlfresearch injectedComponent parent overview" style="margin-top: 4px;">
+                    <div class="content-box-s">
                         <div class="header">
-                            <h3>Lifeform Research
-                            </h3>
+                            <h3>{{ __('t_lifeforms.research_title') }}</h3>
                         </div>
                         <div class="content">
                             <table cellspacing="0" cellpadding="0" class="construction active">
                                 <tbody>
                                 <tr>
                                     <td colspan="2" class="idle">
-                                        <a class="tooltip js_hideTipOnMobile " title="There is currently no research in progress. Click here to view lifeform techs.
-" href="#TODOpage=ingame&amp;component=lfresearch">
-                                            There is no research in progress at the moment.
-                                            <br>
-                                            (View Lifeform Development
-                                            )
+                                        <a class="tooltip js_hideTipOnMobile"
+                                           title="{{ __('t_ingame.buildqueue.no_research_idle_tooltip') }}"
+                                           href="{{ route('lifeforms.research') }}">
+                                            {{ __('t_ingame.buildqueue.no_research_idle') }}
                                         </a>
                                     </td>
                                 </tr>
@@ -359,12 +384,8 @@
                             </table>
                         </div>
                         <div class="footer"></div>
-                    </div>-->
-                <script type="text/javascript">
-                    var scheduleBuildListEntryUrl = '#TODOpage=componentOnly&component=buildlistactions&action=scheduleEntry&asJson=1';
-                    var LOCA_ERROR_INQUIRY_NOT_WORKED_TRYAGAIN = 'Your last action could not be processed. Please try again.';
-                    redirectPremiumLink = '#TODOpage=premium&showDarkMatter=1'
-                </script>
+                    </div>
+                </div>
             </div>
 
             <div class="productionBoxShips boxColumn ship">

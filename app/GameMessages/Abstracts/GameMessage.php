@@ -180,7 +180,6 @@ abstract class GameMessage
      */
     public function getFooterActions(): string
     {
-        // TODO: implement footer actions for messages (e.g. attack planet, favorite message, etc).
         return '';
     }
 
@@ -191,8 +190,6 @@ abstract class GameMessage
      */
     public function getFooterDetails(): string
     {
-        // TODO: currently only implemented for espionage reports. If used for more message types
-        // move logic to here from the espionage report class and abstract.
         return '';
     }
 
@@ -331,15 +328,15 @@ abstract class GameMessage
                 $planetIconHtml = '';
                 switch ($planetService->getPlanetType()) {
                     case PlanetType::Planet:
-                        $planetIconHtml = '<img src="' . asset('img/planets/medium/' . $planetService->getPlanetBiomeType() . '_' . $planetService->getPlanetImageType() . '.png') . '" width="16" height="16" class="tooltip js_hideTipOnMobile" title="Planet">';
+                        $planetIconHtml = '<img src="' . asset('img/planets/medium/' . $planetService->getPlanetBiomeType() . '_' . $planetService->getPlanetImageType() . '.png') . '" width="16" height="16" class="tooltip js_hideTipOnMobile" title="' . __('Planet') . '">';
                         break;
                     case PlanetType::Moon:
                         $planetIcon = 'moon';
-                        $planetIconTitle = 'Moon';
+                        $planetIconTitle = __('Moon');
                         break;
                     case PlanetType::DebrisField:
                         $planetIcon = 'tf';
-                        $planetIcon = 'Debris Field';
+                        $planetIconTitle = __('Debris field');
                         break;
                 }
                 if (empty($planetIconHtml)) {
@@ -349,7 +346,7 @@ abstract class GameMessage
                                 . $planetIconHtml . ' '
                                 . $planetService->getPlanetName() . ' [' . $planetService->getPlanetCoordinates()->asString() . ']</a>';
             } else {
-                $planetName = 'Unknown Planet';
+                $planetName = __('Unknown Planet');
             }
 
             return $planetName;
@@ -358,15 +355,15 @@ abstract class GameMessage
         $body = preg_replace_callback('/\[coordinates\](\d+):(\d+):(\d+)\[\/coordinates\]/', function ($matches) {
             $coordinates = new Coordinate((int)$matches[1], (int)$matches[2], (int)$matches[3]);
             return '<a href="' . route('galaxy.index', ['galaxy' => $coordinates->galaxy, 'system' => $coordinates->system, 'position' => $coordinates->position]) . '" class="txt_link">
-                                <figure class="planetIcon planet tooltip js_hideTipOnMobile" title="Planet"></figure>
+                                <figure class="planetIcon planet tooltip js_hideTipOnMobile" title="' . __('Planet') . '"></figure>
                             [' . $coordinates->asString() . ']</a>';
         }, $body) ?? '';
 
         $body = preg_replace_callback('/\[debrisfield\](\d+):(\d+):(\d+)\[\/debrisfield\]/', function ($matches) {
             $coordinates = new Coordinate((int)$matches[1], (int)$matches[2], (int)$matches[3]);
             return '<a href="' . route('galaxy.index', ['galaxy' => $coordinates->galaxy, 'system' => $coordinates->system, 'position' => $coordinates->position]) . '" class="txt_link">
-                                <figure class="planetIcon tf tooltip js_hideTipOnMobile" title="Planet"></figure>
-                            debris field [' . $coordinates->asString() . ']</a>';
+                                <figure class="planetIcon tf tooltip js_hideTipOnMobile" title="' . __('Debris field') . '"></figure>
+                            ' . __('debris field') . ' [' . $coordinates->asString() . ']</a>';
         }, $body) ?? '';
 
         return $body;

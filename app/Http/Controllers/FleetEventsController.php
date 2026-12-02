@@ -10,10 +10,12 @@ use OGame\Factories\PlanetServiceFactory;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\FleetMission;
 use OGame\Models\FleetUnion;
+use OGame\Models\Planet;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
 use OGame\Models\User;
 use OGame\Services\FleetMissionService;
+use OGame\Services\IncomingFleetIntelService;
 use OGame\Services\PlayerService;
 use OGame\ViewModels\FleetEventRowViewModel;
 
@@ -199,10 +201,30 @@ class FleetEventsController extends OGameController
      * @param PlanetServiceFactory $planetServiceFactory
      * @return View
      */
-    public function fetchEventList(PlayerService $player, FleetMissionService $fleetMissionService, PlanetServiceFactory $planetServiceFactory): View
-    {
+    public function fetchEventList(
+        PlayerService $player,
+        FleetMissionService $fleetMissionService,
+        PlanetServiceFactory $planetServiceFactory,
+        IncomingFleetIntelService $incomingFleetIntelService
+    ): View {
         // Get all the fleet movements for the current user.
         $friendlyMissionRows = $fleetMissionService->getActiveFleetMissionsForCurrentPlayer();
+
+        // Batch load all unique origin and destination planets with their users in a single query.
+        $planetIds = [];
+        foreach ($friendlyMissionRows as $r) {
+            if ($r->planet_id_from !== null) {
+                $planetIds[] = $r->planet_id_from;
+            }
+            if ($r->planet_id_to !== null) {
+                $planetIds[] = $r->planet_id_to;
+            }
+        }
+        $planetIds = array_values(array_unique($planetIds));
+
+        $planetsMap = !empty($planetIds)
+            ? Planet::with('user')->whereIn('id', $planetIds)->get()->keyBy('id')
+            : collect();
 
         $fleet_events = [];
         foreach ($friendlyMissionRows as $row) {
@@ -222,7 +244,12 @@ class FleetEventsController extends OGameController
             $eventRowViewModel->origin_planet_name = '';
             $eventRowViewModel->origin_planet_coords = new Coordinate((int) $row->galaxy_from, (int) $row->system_from, (int) $row->position_from);
             $eventRowViewModel->origin_planet_type = PlanetType::from($row->type_from);
-            if ($row->planet_id_from !== null) {
+
+            $planetFrom = $row->planet_id_from !== null ? $planetsMap->get($row->planet_id_from) : null;
+            if ($planetFrom !== null) {
+                $eventRowViewModel->origin_planet_name = $planetFrom->name;
+                $eventRowViewModel->origin_planet_coords = new Coordinate((int) $planetFrom->galaxy, (int) $planetFrom->system, (int) $planetFrom->planet);
+            } elseif ($row->planet_id_from !== null) {
                 $planetFromService = $planetServiceFactory->make($row->planet_id_from);
                 if ($planetFromService !== null) {
                     $eventRowViewModel->origin_planet_name = $planetFromService->getPlanetName();
@@ -234,7 +261,15 @@ class FleetEventsController extends OGameController
             $eventRowViewModel->destination_planet_coords = new Coordinate((int) $row->galaxy_to, (int) $row->system_to, (int) $row->position_to);
             $eventRowViewModel->destination_planet_type = PlanetType::from($row->type_to);
 
-            if ($row->planet_id_to !== null) {
+            $planetTo = $row->planet_id_to !== null ? $planetsMap->get($row->planet_id_to) : null;
+            if ($planetTo !== null) {
+                $eventRowViewModel->destination_planet_name = $planetTo->name;
+                $eventRowViewModel->destination_planet_coords = new Coordinate((int) $planetTo->galaxy, (int) $planetTo->system, (int) $planetTo->planet);
+                if ($planetTo->user !== null) {
+                    $eventRowViewModel->destination_player_id = $planetTo->user->id;
+                    $eventRowViewModel->destination_player_name = $planetTo->user->username;
+                }
+            } elseif ($row->planet_id_to !== null) {
                 $planetToService = $planetServiceFactory->make($row->planet_id_to);
                 if ($planetToService !== null) {
                     $eventRowViewModel->destination_planet_name = $planetToService->getPlanetName();
@@ -251,18 +286,27 @@ class FleetEventsController extends OGameController
             // ends up being the current player — the chat icon would never show. Instead, use planet_id_from
             // (the original target planet) to identify the other player we actually want to message.
             if ($eventRowViewModel->is_return_trip && $row->planet_id_from !== null) {
-                if ($planetFromService !== null) {
-                    $originPlayer = $planetFromService->getPlayer();
-                    if ($originPlayer !== null) {
-                        $eventRowViewModel->destination_player_id = $originPlayer->getId();
-                        $eventRowViewModel->destination_player_name = $originPlayer->getUsername(false);
+                if ($planetFrom !== null && $planetFrom->user !== null) {
+                    $eventRowViewModel->destination_player_id = $planetFrom->user->id;
+                    $eventRowViewModel->destination_player_name = $planetFrom->user->username;
+                } else {
+                    $planetFromService = $planetServiceFactory->make($row->planet_id_from);
+                    if ($planetFromService !== null) {
+                        $originPlayer = $planetFromService->getPlayer();
+                        if ($originPlayer !== null) {
+                            $eventRowViewModel->destination_player_id = $originPlayer->getId();
+                            $eventRowViewModel->destination_player_name = $originPlayer->getUsername(false);
+                        }
                     }
                 }
             }
 
-            $eventRowViewModel->fleet_unit_count = $fleetMissionService->getFleetUnitCount($row);
-            $eventRowViewModel->fleet_units = $fleetMissionService->getFleetUnits($row);
-            $eventRowViewModel->resources = $fleetMissionService->getResources($row);
+            $incomingIntel = $incomingFleetIntelService->shapeIncomingFleetIntel($row, $player, $fleetMissionService);
+            $eventRowViewModel->fleet_unit_count = $incomingIntel['ship_count'];
+            $eventRowViewModel->fleet_units = $incomingIntel['units'];
+            $eventRowViewModel->resources = $incomingIntel['resources'];
+            $eventRowViewModel->fleet_intel_level = $incomingIntel['intel_level'];
+            $eventRowViewModel->show_shipment = $incomingIntel['show_shipment'];
 
             $eventRowViewModel->time_departure = $row->time_departure;
             $eventRowViewModel->active_recall_time = time() + (time() - $row->time_departure);
@@ -271,6 +315,7 @@ class FleetEventsController extends OGameController
             $eventRowViewModel->union_id = $row->union_id;
             $eventRowViewModel->union_slot = $row->union_slot;
             $eventRowViewModel->user_id = $row->user_id;
+            $eventRowViewModel->is_own_fleet = ($row->user_id === $player->getId());
 
             $friendlyStatus = $this->determineFriendly($row, $player);
             $eventRowViewModel->friendly_status = $friendlyStatus->value;
@@ -380,7 +425,7 @@ class FleetEventsController extends OGameController
                 $returnTripRow->destination_planet_type = $eventRowViewModel->origin_planet_type;
                 $returnTripRow->fleet_unit_count = $eventRowViewModel->fleet_unit_count;
                 $returnTripRow->fleet_units = $eventRowViewModel->fleet_units;
-                $returnTripRow->resources = new Resources(0, 0, 0, 0);
+                $returnTripRow->resources = $eventRowViewModel->resources;
                 $returnTripRow->destination_player_id = $eventRowViewModel->destination_player_id;
                 $returnTripRow->destination_player_name = $eventRowViewModel->destination_player_name;
                 $fleet_events[] = $returnTripRow;
@@ -416,6 +461,26 @@ class FleetEventsController extends OGameController
                 ->orderBy('union_slot')
                 ->get();
 
+            // Pre-load missing planets and users for union members
+            $missingPlanetIds = [];
+            $unionUserIds = [];
+            foreach ($allUnionMissions as $uRow) {
+                $unionUserIds[] = $uRow->user_id;
+                if ($uRow->planet_id_from !== null && !$planetsMap->has($uRow->planet_id_from)) {
+                    $missingPlanetIds[] = $uRow->planet_id_from;
+                }
+                if ($uRow->planet_id_to !== null && !$planetsMap->has($uRow->planet_id_to)) {
+                    $missingPlanetIds[] = $uRow->planet_id_to;
+                }
+            }
+            if (!empty($missingPlanetIds)) {
+                $additionalPlanets = Planet::with('user')->whereIn('id', array_unique($missingPlanetIds))->get()->keyBy('id');
+                $planetsMap = $planetsMap->union($additionalPlanets);
+            }
+            $unionUsersMap = !empty($unionUserIds)
+                ? User::whereIn('id', array_unique($unionUserIds))->get()->keyBy('id')
+                : collect();
+
             // Build view models for all union member fleets
             $allMemberViewModels = [];
             // Index the current player's already-built view models by mission ID for reuse
@@ -443,13 +508,18 @@ class FleetEventsController extends OGameController
                     $vm->union_id = $row->union_id;
                     $vm->union_slot = $row->union_slot;
                     $vm->user_id = $row->user_id;
+                    $vm->is_own_fleet = ($row->user_id === $player->getId());
                     $vm->friendly_status = 'friendly';
 
                     // Origin
                     $vm->origin_planet_name = '';
                     $vm->origin_planet_coords = new Coordinate((int) $row->galaxy_from, (int) $row->system_from, (int) $row->position_from);
                     $vm->origin_planet_type = PlanetType::from($row->type_from);
-                    if ($row->planet_id_from !== null) {
+                    $originPlanetModel = $row->planet_id_from !== null ? $planetsMap->get($row->planet_id_from) : null;
+                    if ($originPlanetModel !== null) {
+                        $vm->origin_planet_name = $originPlanetModel->name;
+                        $vm->origin_planet_coords = new Coordinate((int) $originPlanetModel->galaxy, (int) $originPlanetModel->system, (int) $originPlanetModel->planet);
+                    } elseif ($row->planet_id_from !== null) {
                         $originPlanet = $planetServiceFactory->make($row->planet_id_from);
                         if ($originPlanet !== null) {
                             $vm->origin_planet_name = $originPlanet->getPlanetName();
@@ -461,7 +531,11 @@ class FleetEventsController extends OGameController
                     $vm->destination_planet_name = '';
                     $vm->destination_planet_coords = new Coordinate((int) $row->galaxy_to, (int) $row->system_to, (int) $row->position_to);
                     $vm->destination_planet_type = PlanetType::from($row->type_to);
-                    if ($row->planet_id_to !== null) {
+                    $destPlanetModel = $row->planet_id_to !== null ? $planetsMap->get($row->planet_id_to) : null;
+                    if ($destPlanetModel !== null) {
+                        $vm->destination_planet_name = $destPlanetModel->name;
+                        $vm->destination_planet_coords = new Coordinate((int) $destPlanetModel->galaxy, (int) $destPlanetModel->system, (int) $destPlanetModel->planet);
+                    } elseif ($row->planet_id_to !== null) {
                         $destPlanet = $planetServiceFactory->make($row->planet_id_to);
                         if ($destPlanet !== null) {
                             $vm->destination_planet_name = $destPlanet->getPlanetName();
@@ -469,13 +543,16 @@ class FleetEventsController extends OGameController
                         }
                     }
 
-                    $vm->fleet_unit_count = $fleetMissionService->getFleetUnitCount($row);
-                    $vm->fleet_units = $fleetMissionService->getFleetUnits($row);
-                    $vm->resources = new Resources(0, 0, 0, 0);
+                    $incomingIntel = $incomingFleetIntelService->shapeIncomingFleetIntel($row, $player, $fleetMissionService);
+                    $vm->fleet_unit_count = $incomingIntel['ship_count'];
+                    $vm->fleet_units = $incomingIntel['units'];
+                    $vm->resources = $incomingIntel['resources'];
+                    $vm->fleet_intel_level = $incomingIntel['intel_level'];
+                    $vm->show_shipment = $incomingIntel['show_shipment'];
                 }
 
                 // Resolve player name for all fleets
-                $user = User::find($row->user_id);
+                $user = $unionUsersMap->get($row->user_id) ?? User::find($row->user_id);
                 $vm->player_name = $user !== null ? $user->username : 'Unknown';
 
                 $allMemberViewModels[] = $vm;
@@ -499,7 +576,8 @@ class FleetEventsController extends OGameController
             $summaryRow->time_departure = $initiator->time_departure;
             $summaryRow->is_return_trip = false;
             $summaryRow->is_recallable = false;
-            $summaryRow->friendly_status = $initiator->friendly_status ?? 'friendly';
+            $summaryRow->friendly_status = $initiator->friendly_status;
+            $summaryRow->is_own_fleet = $initiator->is_own_fleet;
 
             $summaryRow->destination_planet_name = $initiator->destination_planet_name;
             $summaryRow->destination_planet_coords = $initiator->destination_planet_coords;
@@ -599,8 +677,7 @@ class FleetEventsController extends OGameController
                     // Neutral;
                     return FleetMissionStatus::Neutral;
                 case 5: // ACS Defend
-                    // Neutral (displays as "friendly" in UI with gold color)
-                    return FleetMissionStatus::Neutral;
+                    return FleetMissionStatus::Friendly;
             }
         }
 

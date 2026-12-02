@@ -54,11 +54,11 @@ class DeveloperShortcutsController extends OGameController
         if ($request->has('enable_free_class_changes')) {
             // Enable free class changes
             $settingsService->set('dev_free_class_changes', 1);
-            return redirect()->back()->with('success', 'Free class changes enabled! You can now change classes without Dark Matter cost.');
+            return redirect()->back()->with('success', __('Free class changes enabled! You can now change classes without Dark Matter cost.'));
         } elseif ($request->has('disable_free_class_changes')) {
             // Disable free class changes
             $settingsService->set('dev_free_class_changes', 0);
-            return redirect()->back()->with('success', 'Free class changes disabled. Normal costs apply.');
+            return redirect()->back()->with('success', __('Free class changes disabled. Normal costs apply.'));
         } elseif ($request->has('reset_character_class')) {
             // Reset character class
             $user = $playerService->getUser();
@@ -66,7 +66,7 @@ class DeveloperShortcutsController extends OGameController
             $user->character_class_free_used = false;
             $user->character_class_changed_at = null;
             $user->save();
-            return redirect()->back()->with('success', 'Character class has been reset. You can now select a class for free.');
+            return redirect()->back()->with('success', __('Character class has been reset. You can now select a class for free.'));
         } elseif ($request->has('set_mines')) {
             // Handle "Set all mines to level 30"
             $playerService->planets->current()->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 30);
@@ -111,7 +111,7 @@ class DeveloperShortcutsController extends OGameController
             // Set all resources to 0 by deducting the current amount.
             $playerService->planets->current()->deductResources($playerService->planets->current()->getResources());
 
-            return redirect()->back()->with('success', 'All resources have been set to 0');
+            return redirect()->back()->with('success', __('All resources have been set to 0'));
         }
 
         // Handle unit submission
@@ -196,11 +196,11 @@ class DeveloperShortcutsController extends OGameController
         } elseif ($request->has('update_resources_moon')) {
             $planet = $planetFactory->makeMoonForCoordinate($coordinate);
         } else {
-            return redirect()->back()->with('error', 'Invalid action specified');
+            return redirect()->back()->with('error', __('Invalid action specified'));
         }
 
         if ($planet === null) {
-            return redirect()->back()->with('error', 'No planet exists at ' . $coordinate->asString());
+            return redirect()->back()->with('error', __('No planet exists at :coord', ['coord' => $coordinate->asString()]));
         }
 
         // Parse each resource value, handling k/m/b suffixes and negative values
@@ -232,7 +232,7 @@ class DeveloperShortcutsController extends OGameController
             $planet->addResources($resourcesToAdd);
         }
 
-        return redirect()->back()->with('success', 'Resources updated successfully');
+        return redirect()->back()->with('success', __('Resources updated successfully'));
     }
 
     /**
@@ -264,12 +264,12 @@ class DeveloperShortcutsController extends OGameController
                 $moon = $planetServiceFactory->makeMoonForCoordinate($coordinate);
 
                 if (!$moon) {
-                    return redirect()->back()->with('error', 'No moon exists at ' . $coordinate->asString());
+                    return redirect()->back()->with('error', __('No moon exists at :coord', ['coord' => $coordinate->asString()]));
                 }
 
                 // Delete the moon.
                 $moon->permanentlyDeletePlanet();
-                return redirect()->back()->with('success', 'Moon deleted successfully at ' . $coordinate->asString());
+                return redirect()->back()->with('success', __('Moon deleted successfully at :coord', ['coord' => $coordinate->asString()]));
             }
 
             if ($request->has('delete_planet')) {
@@ -277,25 +277,25 @@ class DeveloperShortcutsController extends OGameController
                 $planet = $planetServiceFactory->makePlanetForCoordinate($coordinate);
 
                 if (!$planet) {
-                    return redirect()->back()->with('error', 'No planet exists at ' . $coordinate->asString());
+                    return redirect()->back()->with('error', __('No planet exists at :coord', ['coord' => $coordinate->asString()]));
                 }
 
                 // Delete the planet.
                 $planet->permanentlyDeletePlanet();
-                return redirect()->back()->with('success', 'Planet deleted successfully at ' . $coordinate->asString());
+                return redirect()->back()->with('success', __('Planet deleted successfully at :coord', ['coord' => $coordinate->asString()]));
             }
 
             if ($request->has('create_planet')) {
                 // Create planet for current admin user
                 $planetServiceFactory->createAdditionalPlanetForPlayer($player, $coordinate);
-                return redirect()->back()->with('success', 'Planet created successfully at ' . $coordinate->asString());
+                return redirect()->back()->with('success', __('Planet created successfully at :coord', ['coord' => $coordinate->asString()]));
             }
 
             if ($request->has('create_moon')) {
                 // First check if there's a planet at these coordinates.
                 $existingPlanet = $planetServiceFactory->makeForCoordinate($coordinate);
                 if (!$existingPlanet) {
-                    return redirect()->back()->with('error', 'Cannot create moon - no planet exists at ' . $coordinate->asString());
+                    return redirect()->back()->with('error', __('Cannot create moon - no planet exists at :coord', ['coord' => $coordinate->asString()]));
                 }
 
                 // Get moon parameters from request
@@ -304,10 +304,10 @@ class DeveloperShortcutsController extends OGameController
 
                 // Validate inputs
                 if ($debrisAmount < 0) {
-                    return redirect()->back()->with('error', 'Debris amount must be positive');
+                    return redirect()->back()->with('error', __('Debris amount must be positive'));
                 }
                 if ($xFactor !== null && ($xFactor < 10 || $xFactor > 20)) {
-                    return redirect()->back()->with('error', 'X factor must be between 10 and 20');
+                    return redirect()->back()->with('error', __('X factor must be between 10 and 20'));
                 }
 
                 // Create moon with specified parameters
@@ -316,13 +316,13 @@ class DeveloperShortcutsController extends OGameController
                 $moonSize = $moon->getPlanetDiameter();
 
                 $xFactorText = $xFactor !== null ? " (x={$xFactor})" : " (x=random)";
-                return redirect()->back()->with('success', "Moon created at {$coordinate->asString()} with diameter {$moonSize} km{$xFactorText}");
+                return redirect()->back()->with('success', __('Moon created at :coord with diameter :size km:factor', ['coord' => $coordinate->asString(), 'size' => $moonSize, 'factor' => $xFactorText]));
             }
         } catch (Exception $e) {
-            return redirect()->back()->with('error', 'Failed to create planet/moon: ' . $e->getMessage());
+            return redirect()->back()->with('error', __('Failed to create planet/moon: :error', ['error' => $e->getMessage()]));
         }
 
-        return redirect()->back()->with('error', 'Invalid action specified');
+        return redirect()->back()->with('error', __('Invalid action specified'));
     }
 
     /**
@@ -345,9 +345,9 @@ class DeveloperShortcutsController extends OGameController
             // Load and delete if exists
             if ($debrisField->loadForCoordinates($coordinate)) {
                 $debrisField->delete();
-                return redirect()->back()->with('success', 'Debris field deleted successfully at ' . $coordinate->asString());
+                return redirect()->back()->with('success', __('Debris field deleted successfully at :coord', ['coord' => $coordinate->asString()]));
             }
-            return redirect()->back()->with('error', 'No debris field exists at ' . $coordinate->asString());
+            return redirect()->back()->with('error', __('No debris field exists at :coord', ['coord' => $coordinate->asString()]));
         }
 
         // Create/append debris field
@@ -364,7 +364,7 @@ class DeveloperShortcutsController extends OGameController
         $debrisField->appendResources($resources);
         $debrisField->save();
 
-        return redirect()->back()->with('success', 'Debris field created/updated successfully at ' . $coordinate->asString());
+        return redirect()->back()->with('success', __('Debris field created/updated successfully at :coord', ['coord' => $coordinate->asString()]));
     }
 
     /**
@@ -394,33 +394,33 @@ class DeveloperShortcutsController extends OGameController
 
         $planet = $planetServiceFactory->makePlanetForCoordinate($coordinate);
         if (!$planet) {
-            return redirect()->back()->with('error', 'No planet exists at ' . $coordinate->asString());
+            return redirect()->back()->with('error', __('No planet exists at :coord', ['coord' => $coordinate->asString()]));
         }
 
         $planetPlayer = $planet->getPlayer();
         if ($planetPlayer === null) {
-            return redirect()->back()->with('error', 'No player found at ' . $coordinate->asString());
+            return redirect()->back()->with('error', __('No player found at :coord', ['coord' => $coordinate->asString()]));
         }
 
         $user = $planetPlayer->getUser();
         $amount = (int)AppUtil::parseResourceValue($request->input('dark_matter', 0));
         if ($amount == 0) {
-            return redirect()->back()->with('error', 'Dark matter amount cannot be zero');
+            return redirect()->back()->with('error', __('Dark matter amount cannot be zero'));
         }
 
         try {
             if ($amount > 0) {
                 // Credit dark matter
                 $darkMatterService->credit($user, $amount, 'admin_grant', 'Admin granted dark matter via developer shortcuts');
-                return redirect()->back()->with('success', 'Added ' . number_format($amount) . ' dark matter to player ' . $user->username . ' at ' . $coordinate->asString());
+                return redirect()->back()->with('success', __('Added :amount dark matter to player :user at :coord', ['amount' => number_format($amount), 'user' => $user->username, 'coord' => $coordinate->asString()]));
             } else {
                 // Debit dark matter (convert to positive for debit)
                 $debitAmount = abs($amount);
                 $darkMatterService->debit($user, $debitAmount, 'admin_deduct', 'Admin deducted dark matter via developer shortcuts');
-                return redirect()->back()->with('success', 'Deducted ' . number_format($debitAmount) . ' dark matter from player ' . $user->username . ' at ' . $coordinate->asString());
+                return redirect()->back()->with('success', __('Deducted :amount dark matter from player :user at :coord', ['amount' => number_format($debitAmount), 'user' => $user->username, 'coord' => $coordinate->asString()]));
             }
         } catch (Exception $e) {
-            return redirect()->back()->with('error', 'Failed to update dark matter: ' . $e->getMessage());
+            return redirect()->back()->with('error', __('Failed to update dark matter: :error', ['error' => $e->getMessage()]));
         }
     }
 

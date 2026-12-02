@@ -13,19 +13,24 @@
                     <span class="icon_nf icon_apikey tooltipCustom tooltip-width:400 fleft"
                           title="This data can be entered into a compatible combat simulator:<br/><input value='sr-en-256-265b38b75e565e12526a560bf4f5c83bfce4c5c5' readonly onclick='select()' style='width:360px'></input>"></span>
         </div>
-        <a href="#TODOpage=shareReportOverlay&messageId=1645218"
+        @if (!empty($message_id))
+        <a href="{{ route('messages.share.overlay', ['messageId' => $message_id]) }}"
            data-overlay-title="{{ __('t_ingame.messages.battle_share') }}" title='{{ __('t_ingame.messages.battle_share') }}'
            class="icon_nf_link fleft overlay tooltip js_hideTipOnMobile"
         >
                     <span class="icon_nf icon_share tooltip js_hideTipOnMobile"
                           title='{{ __('t_ingame.messages.battle_share') }}'></span>
         </a>
+        @endif
 
+        <a href="{{ route('simulator.index', ['report_id' => $report_id ?? null]) }}" class="icon_nf_link fleft" target="_blank">
+            <span class="icon_nf icon_simulator tooltip js_hideTipOnMobile" title='{{ __('t_ingame.simulator.simulate') }}'></span>
+        </a>
         <a href="{{ route('fleet.index', ['galaxy' => $galaxy, 'system' => $system, 'position' => $position, 'type' => $planet_type, 'mission' => 1]) }}" class="icon_nf_link fleft">
                     <span class="icon_nf icon_attack tooltip js_hideTipOnMobile" title='{{ __('t_ingame.messages.battle_attack') }}'>
                                                 </span>
         </a>
-        <a href="#" onClick="sendShipsWithPopup(6,1,4,10,1,0); return false;" class="icon_nf_link fleft">
+        <a href="#" onClick="sendShipsWithPopup(6,{{ (int) $galaxy }},{{ (int) $system }},{{ (int) $position }},{{ (int) $planet_type }},0); return false;" class="icon_nf_link fleft">
                     <span class="icon_nf icon_espionage tooltip js_hideTipOnMobile"
                           title='{{ __('t_ingame.messages.battle_espionage') }}'>
                                                 </span>
@@ -39,18 +44,43 @@
 <div class="detail_msg_ctn">
 
     <div class="detail_txt">
-        <span>{{ __('t_ingame.messages.spy_player') }}&nbsp;&nbsp;<span class="status_abbr_active">{!! $playername !!}</span></span>
+        <span>{{ __('t_ingame.messages.spy_player') }}&nbsp;&nbsp;<span class="{{ $player_status_class ?? 'status_abbr_active' }}">{!! $playername !!}</span></span>
     </div>
     <div class="detail_txt">
-        <span>{{ __('t_ingame.messages.spy_class') }}:<span class="status_abbr_inactive">&nbsp;{{ __('t_ingame.messages.spy_unknown') }}</span></span>
+        <span>{{ __('t_ingame.messages.spy_class') }}:
+            @if (!empty($character_class_name))
+                <span class="character_class {{ $character_class_machine }}">&nbsp;{{ $character_class_name }}</span>
+            @else
+                <span class="status_abbr_inactive">&nbsp;{{ __('t_ingame.messages.spy_unknown') }}</span>
+            @endif
+        </span>
     </div>
     <div class="detail_txt">
-        <span>{{ __('t_ingame.messages.spy_alliance_class') }}:&nbsp;<span class="alliance_class small none">{{ __('t_ingame.messages.spy_no_alliance_class') }}</span></span>
+        <span>{{ __('t_ingame.messages.spy_alliance_class') }}:&nbsp;
+            @if (!empty($alliance_class_name))
+                <span class="alliance_class small {{ $alliance_class_css }}">{{ $alliance_class_name }}</span>
+            @else
+                <span class="alliance_class small none">{{ __('t_ingame.messages.spy_no_alliance_class') }}</span>
+            @endif
+        </span>
     </div>
     <div class="detail_txt">
         {{ __('t_ingame.messages.spy_counter_esp') }}: {{ $counter_espionage_chance }}%
         <div class="">
-            {{ __('t_ingame.messages.spy_no_activity') }}
+            @php
+                $activityMins = $activity_minutes ?? 999;
+                $isMoon = ($planet_type ?? 1) === 3;
+                if ($activityMins < 15) {
+                    $activityDetail = $isMoon ? __('t_ingame.messages.spy_activity_15_moon') : __('t_ingame.messages.spy_activity_15');
+                } elseif ($activityMins <= 60) {
+                    $activityDetail = $isMoon
+                        ? __('t_ingame.messages.spy_activity_minutes_moon', ['minutes' => $activityMins])
+                        : __('t_ingame.messages.spy_activity_minutes', ['minutes' => $activityMins]);
+                } else {
+                    $activityDetail = $isMoon ? __('t_ingame.messages.spy_no_activity_moon') : __('t_ingame.messages.spy_no_activity');
+                }
+            @endphp
+            {{ $activityDetail }}
         </div>
     </div>
     <div class="section_title">
@@ -1122,35 +1152,5 @@
         </div>
     </div>-->
 
-    <!--
-    TODO: implement espionage report comments form
-    <br class="clearfloat">
-    <div class="section_title">
-        <div class="c-left"></div>
-        <div class="c-right"></div>
-        <span class="title_txt">Comments</span>
-    </div>
-
-    <ul class="tab_inner ctn_with_new_msg clearfix">
-        <li class="msg">
-            <form id="newCommentForm" class="clearfix" action="index.php?page=messages" method="POST">
-                <input type="hidden" name="action" value="108">
-                <input type="hidden" name="messageId" value="1645218">
-                <link rel="stylesheet" href="/cdn/css/select2.css" type="text/css">
-                <div>
-                    <button class="btn_blue js_send_comment fright ally_send_button" onclick="return false;">Send</button>
-                    <div class="editor_wrap">
-                        <textarea name="text" class="new_msg_textarea"></textarea>
-                    </div>
-                </div>
-                <script language="javascript">
-                    initBBCodeEditor(locaKeys, itemNames, false, '.new_msg_textarea', 2000, true);
-                </script>
-            </form>
-        </li>
-    </ul>
-    <script language="javascript">
-        ogame.messages.initCommentForm();
-    </script>
-    -->
+    @include('ingame.messages.partials.comments', ['messageId' => $message_id ?? 0, 'comments' => $comments ?? []])
 </div>

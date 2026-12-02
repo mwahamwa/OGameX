@@ -1,0 +1,10 @@
+{
+    "name": "ogamex/dark-matter-market",
+    "description": "Dark Matter purchase packs and resource converter module for OGameX.",
+    "type": "library",
+    "autoload": {
+        "psr-4": {
+            "Modules\\DarkMatterMarket\\": "app/"
+        }
+    }
+}

@@ -13,6 +13,9 @@ class PlanetTest extends IsolatedAccountTestCase
      */
     public function testPlanetHasBaseResourceProduction(): void
     {
+        // Reload the planet to ensure it has the latest data.
+        $this->planetService->reloadPlanet();
+
         // Assert that a planet has default production for metal and crystal.
         $this->assertGreaterThan(0, $this->planetService->getMetalProductionPerHour());
         $this->assertGreaterThan(0, $this->planetService->getCrystalProductionPerHour());
@@ -59,5 +62,16 @@ class PlanetTest extends IsolatedAccountTestCase
         // Reload planet to get updated data
         $this->planetService->reloadPlanet();
         $this->assertEquals(0, $this->planetService->getObjectLevel('lunar_base'), 'Lunar base is built on planet while it can only be built on a moon.');
+    }
+
+    /**
+     * Check that the initial planet (homeworld) has 163 base fields.
+     */
+    public function testInitialPlanetHas163Fields(): void
+    {
+        $this->planetService->reloadPlanet();
+        $settingsService = resolve(\OGame\Services\SettingsService::class);
+        $expectedFields = 163 + $settingsService->planetFieldsBonus();
+        $this->assertEquals($expectedFields, $this->planetService->getPlanetFieldMax());
     }
 }

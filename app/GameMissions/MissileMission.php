@@ -74,6 +74,11 @@ class MissileMission extends GameMission
             return $ownPlanetCheck;
         }
 
+        // Target player under newbie protection cannot be targeted with missiles
+        if ($noobCheck = $this->checkNewbieProtection($planet, $targetPlanet)) {
+            return $noobCheck;
+        }
+
         // Check if target is within missile range
         $attackerPlayer = $planet->getPlayer();
         if ($attackerPlayer === null) {

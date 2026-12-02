@@ -30,6 +30,27 @@ class BuddyService
     }
 
     /**
+     * Get all accepted buddy user IDs for a user.
+     *
+     * @param int $userId
+     * @return array<int>
+     */
+    public function getBuddyUserIds(int $userId): array
+    {
+        $senderBuddies = BuddyRequest::where('status', BuddyRequest::STATUS_ACCEPTED)
+            ->where('sender_user_id', $userId)
+            ->pluck('receiver_user_id')
+            ->all();
+
+        $receiverBuddies = BuddyRequest::where('status', BuddyRequest::STATUS_ACCEPTED)
+            ->where('receiver_user_id', $userId)
+            ->pluck('sender_user_id')
+            ->all();
+
+        return array_values(array_unique(array_merge($senderBuddies, $receiverBuddies)));
+    }
+
+    /**
      * Get all buddies (accepted buddy requests) for a user.
      *
      * @param int $userId
@@ -42,7 +63,7 @@ class BuddyService
                 $query->where('sender_user_id', $userId)
                     ->orWhere('receiver_user_id', $userId);
             })
-            ->with(['sender', 'receiver'])
+            ->with(['sender.alliance', 'receiver.alliance'])
             ->orderBy('created_at', 'desc')
             ->get();
     }
@@ -74,7 +95,13 @@ class BuddyService
      */
     public function getOnlineBuddiesCount(int $userId): int
     {
-        return $this->getOnlineBuddies($userId)->count();
+        $buddyIds = $this->getBuddyUserIds($userId);
+        if (empty($buddyIds)) {
+            return 0;
+        }
+
+        $cutoff = time() - 900;
+        return User::whereIn('id', $buddyIds)->where('time', '>=', $cutoff)->count();
     }
 
     /**
@@ -380,7 +407,7 @@ class BuddyService
     public function getIgnoredPlayers(int $userId): Collection
     {
         return IgnoredPlayer::where('user_id', $userId)
-            ->with('ignoredUser')
+            ->with('ignoredUser.alliance')
             ->orderBy('created_at', 'desc')
             ->get();
     }
@@ -390,9 +417,7 @@ class BuddyService
      *
      * Current functionality:
      * - Prevents ignored players from sending buddy requests
-     *
-     * TODO: The ignore functionality still needs to be integrated with:
-     * - Messages system: Block incoming messages from ignored players
+     * - Blocks incoming direct chat messages via ChatService::canMessagePlayer()
      *
      * @param int $userId
      * @param int $ignoredUserId

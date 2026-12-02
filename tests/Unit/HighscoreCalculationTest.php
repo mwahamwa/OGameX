@@ -4,6 +4,7 @@ namespace Tests\Unit;
 
 use Exception;
 use Illuminate\Contracts\Container\BindingResolutionException;
+use OGame\Services\ObjectService;
 use Tests\UnitTestCase;
 
 class HighscoreCalculationTest extends UnitTestCase
@@ -15,6 +16,7 @@ class HighscoreCalculationTest extends UnitTestCase
     protected function setUp(): void
     {
         parent::setUp();
+        $this->settingsService->set('economy_speed', 1);
     }
 
     /**
@@ -367,5 +369,51 @@ class HighscoreCalculationTest extends UnitTestCase
 
         // Should not throw an error and should return PHP_INT_MAX
         $this->assertEquals(PHP_INT_MAX, $score);
+    }
+
+    /**
+     * Test that score calculation takes into account economy speed.
+     */
+    public function testEconomySpeedPointsCalculation(): void
+    {
+        $this->createAndSetPlanetModel([
+            'metal_mine' => 10,
+            'crystal_mine' => 10,
+            'solar_plant' => 10,
+        ]);
+
+        // At economy_speed = 1: 33,000 resources / (1000 * 1) = 33 points
+        $this->settingsService->set('economy_speed', 1);
+        $this->assertEquals(33, $this->planetService->getPlanetScore());
+
+        // At economy_speed = 2: 33,000 resources / (1000 * 2) = 16 points
+        $this->settingsService->set('economy_speed', 2);
+        $this->assertEquals(16, $this->planetService->getPlanetScore());
+
+        // At economy_speed = 10: 33,000 resources / (1000 * 10) = 3 points
+        $this->settingsService->set('economy_speed', 10);
+        $this->assertEquals(3, $this->planetService->getPlanetScore());
+    }
+
+    /**
+     * Test that Sensor Phalanx and Jump Gate split 50% Economy / 50% Military while counting 100% in General.
+     */
+    public function testPhalanxAndJumpGateSplitScore(): void
+    {
+        $this->settingsService->set('economy_speed', 1);
+        $this->createAndSetPlanetModel([
+            'planet_type' => 3,
+            'sensor_phalanx' => 2, // 20k+40k+20k = 80k lv1 + 160k lv2 = 240k (240 pts total)
+            'jump_gate' => 1,      // 2M+4M+2M = 8M (8000 pts total)
+        ]);
+
+        $phalanxCost = ObjectService::getObjectCumulativeCost('sensor_phalanx', 2)->sum();
+        $jumpGateCost = ObjectService::getObjectCumulativeCost('jump_gate', 1)->sum();
+        $totalPoints = (int) floor(($phalanxCost + $jumpGateCost) / 1000);
+        $splitPoints = (int) floor((($phalanxCost + $jumpGateCost) * 0.5) / 1000);
+
+        $this->assertSame($totalPoints, $this->planetService->getPlanetScore());
+        $this->assertSame($splitPoints, $this->planetService->getPlanetScoreEconomy());
+        $this->assertSame($splitPoints, $this->planetService->getPlanetMilitaryScore());
     }
 }

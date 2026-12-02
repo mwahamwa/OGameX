@@ -19,7 +19,7 @@ class FuelPropertyService extends ObjectPropertyService
      */
     protected function getBonusPercentage(PlayerService $player): int
     {
-        // TODO: implement fuel bonus/extra calculation per object id.
+        // Base per-unit fuel stays invariant; class and universe consumption multipliers apply at dispatch.
         return 0;
     }
 }

@@ -4,6 +4,7 @@ namespace Tests\Feature\FleetDispatch;
 
 use Exception;
 use Illuminate\Support\Facades\Date;
+use OGame\Enums\CharacterClass;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\GameMissions\EspionageMission;
 use OGame\GameObjects\Models\Units\UnitCollection;
@@ -315,8 +316,8 @@ class FleetDispatchEspionageTest extends FleetDispatchTestCase
         $response->assertSee($this->missionName);
         $response->assertSee($this->missionName .  ' (R)');
         // Assert that we see both the parent and the return mission.
-        $response->assertSee('data-return-flight="false"', false);
-        $response->assertSee('data-return-flight="true"', false);
+        $response->assertSeeHtml('data-return-flight="false"');
+        $response->assertSeeHtml('data-return-flight="true"');
 
         // Cancel the fleet mission, so it doesn't interfere with other tests.
         $fleetMissionService = resolve(FleetMissionService::class, ['player' => $this->planetService->getPlayer()]);
@@ -609,5 +610,34 @@ class FleetDispatchEspionageTest extends FleetDispatchTestCase
         // The report should still exist with planet_user_id nulled out.
         $report->refresh();
         $this->assertNull($report->planet_user_id, 'Espionage report should be preserved with planet_user_id set to null after target player is deleted.');
+    }
+
+    /**
+     * Issue #1188: Test that espionage report displays the target player's character class.
+     */
+    public function testEspionageReportDisplaysTargetCharacterClass(): void
+    {
+        $this->basicSetup();
+
+        // Send espionage probe to a foreign planet.
+        $unitCollection = new UnitCollection();
+        $unitCollection->addUnit(ObjectService::getUnitObjectByMachineName('espionage_probe'), 1);
+        $foreignPlanet = $this->sendMissionToOtherPlayerPlanet($unitCollection, new Resources(0, 0, 0, 0));
+
+        // Assign Collector character class to the foreign player
+        $foreignPlayer = $foreignPlanet->getPlayer();
+        $this->assertNotNull($foreignPlayer);
+        $foreignUser = $foreignPlayer->getUser();
+        $foreignUser->character_class = CharacterClass::COLLECTOR->value;
+        $foreignUser->save();
+
+        // Advance time and process the mission so the espionage report is created.
+        $this->travel(10)->hours();
+        $this->get('/overview');
+
+        // Verify that the espionage report received contains 'Collector'
+        $this->assertMessageReceivedAndContains('fleets', 'espionage', [
+            'Collector',
+        ]);
     }
 }

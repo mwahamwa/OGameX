@@ -5,12 +5,17 @@ namespace OGame\Http\Controllers;
 use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use OGame\Enums\AllianceClass;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\GameConstants\UniverseConstants;
+use OGame\Models\Enums\PlanetType;
+use OGame\Models\Planet;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
 use OGame\Services\PhalanxService;
+use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
+use OGame\Services\SettingsService;
 
 class PhalanxController extends OGameController
 {
@@ -21,15 +26,16 @@ class PhalanxController extends OGameController
      * @param PlayerService $player
      * @param PlanetServiceFactory $planetServiceFactory
      * @param PhalanxService $phalanxService
+     * @param SettingsService $settingsService
      * @return JsonResponse
      * @throws Exception
      */
-    public function scan(Request $request, PlayerService $player, PlanetServiceFactory $planetServiceFactory, PhalanxService $phalanxService): JsonResponse
+    public function scan(Request $request, PlayerService $player, PlanetServiceFactory $planetServiceFactory, PhalanxService $phalanxService, SettingsService $settingsService): JsonResponse
     {
         // Validate request
         $request->validate([
-            'galaxy' => 'required|integer|min:1',
-            'system' => 'required|integer|min:1|max:' . UniverseConstants::MAX_SYSTEM_COUNT,
+            'galaxy' => 'required|integer|min:1|max:' . $settingsService->numberOfGalaxies(),
+            'system' => 'required|integer|min:1|max:' . $settingsService->numberOfSystems(),
             'position' => 'required|integer|min:1|max:' . UniverseConstants::MAX_PLANET_POSITION,
         ]);
 
@@ -48,22 +54,6 @@ class PhalanxController extends OGameController
 
         $current_planet = $player->planets->current();
 
-        // Check if current planet is a moon
-        if (!$current_planet->isMoon()) {
-            $response['is_error'] = true;
-            $response['error_message'] = 'Sensor Phalanx can only be used from a moon.';
-            return response()->json($response);
-        }
-
-        // Get sensor phalanx level
-        $phalanx_level = $current_planet->getObjectLevel('sensor_phalanx');
-
-        if ($phalanx_level === 0) {
-            $response['is_error'] = true;
-            $response['error_message'] = 'No Sensor Phalanx built on this moon.';
-            return response()->json($response);
-        }
-
         // Create target coordinates
         $target_coordinate = new Coordinate(
             (int)$request->input('galaxy'),
@@ -71,21 +61,10 @@ class PhalanxController extends OGameController
             (int)$request->input('position')
         );
 
-        // Get moon coordinates
-        $moon_coordinates = $current_planet->getPlanetCoordinates();
-
-        // Check if target is in range (includes Discoverer +20% bonus if applicable)
-        if (!$phalanxService->canScanTarget($moon_coordinates->galaxy, $moon_coordinates->system, $phalanx_level, $target_coordinate, $player->getId())) {
-            $max_range = $phalanxService->calculatePhalanxRange($phalanx_level, $player->getId());
+        $validationError = $this->validatePhalanxOrigin($current_planet, $player, $target_coordinate, $phalanxService);
+        if ($validationError !== null) {
             $response['is_error'] = true;
-            $response['error_message'] = 'Target is out of range. Your sensor phalanx (Level ' . $phalanx_level . ') can scan up to ' . $max_range . ' systems away.';
-            return response()->json($response);
-        }
-
-        // Check if enough deuterium
-        if (!$phalanxService->hasEnoughDeuterium($current_planet->deuterium()->get())) {
-            $response['is_error'] = true;
-            $response['error_message'] = 'Not enough Deuterium!';
+            $response['error_message'] = $validationError;
             return response()->json($response);
         }
 
@@ -166,5 +145,142 @@ class PhalanxController extends OGameController
             'fleet_count' => count($fleet_movements),
             'content_html' => $content_html,
         ]);
+    }
+
+    /**
+     * Scan an entire solar system using the Researcher alliance system phalanx.
+     *
+     * @throws Exception
+     */
+    public function scanSystem(
+        Request $request,
+        PlayerService $player,
+        PlanetServiceFactory $planetServiceFactory,
+        PhalanxService $phalanxService,
+        SettingsService $settingsService
+    ): JsonResponse {
+        $request->validate([
+            'galaxy' => 'required|integer|min:1|max:' . $settingsService->numberOfGalaxies(),
+            'system' => 'required|integer|min:1|max:' . $settingsService->numberOfSystems(),
+        ]);
+
+        $galaxy = (int) $request->input('galaxy');
+        $system = (int) $request->input('system');
+
+        $response = [
+            'success' => true,
+            'server_time' => time(),
+            'target' => [
+                'galaxy' => $galaxy,
+                'system' => $system,
+                'position' => 0,
+                'planet_name' => __('t_ingame.galaxy.system_phalanx_summary_title', ['galaxy' => $galaxy, 'system' => $system]),
+                'player_name' => '',
+            ],
+        ];
+
+        if (!$player->hasAllianceClass(AllianceClass::RESEARCHER)) {
+            $response['is_error'] = true;
+            $response['error_message'] = __('t_ingame.galaxy.phalanx_restricted');
+            return response()->json($response);
+        }
+
+        $currentPlanet = $player->planets->current();
+        $targetCoordinate = new Coordinate($galaxy, $system, 1);
+        $validationError = $this->validatePhalanxOrigin($currentPlanet, $player, $targetCoordinate, $phalanxService);
+        if ($validationError !== null) {
+            $response['is_error'] = true;
+            $response['error_message'] = $validationError;
+            return response()->json($response);
+        }
+
+        $planetsInSystem = Planet::where('galaxy', $galaxy)
+            ->where('system', $system)
+            ->where('planet_type', PlanetType::Planet->value)
+            ->where('destroyed', 0)
+            ->where('user_id', '!=', $player->getId())
+            ->orderBy('planet')
+            ->get();
+
+        $fleetMovements = [];
+        $seenMissionIds = [];
+        $scannableTargets = 0;
+
+        foreach ($planetsInSystem as $planetModel) {
+            $targetPlanet = $planetServiceFactory->makeFromModel($planetModel);
+            $targetPlayer = $targetPlanet->getPlayer();
+            if ($targetPlayer === null || $targetPlayer->isAdmin()) {
+                continue;
+            }
+
+            $scannableTargets++;
+            foreach ($phalanxService->scanPlanetFleets($targetPlanet->getPlanetId(), $player->getId()) as $movement) {
+                $missionId = $movement['mission_id'] ?? null;
+                if ($missionId !== null && isset($seenMissionIds[$missionId])) {
+                    continue;
+                }
+                if ($missionId !== null) {
+                    $seenMissionIds[$missionId] = true;
+                }
+                $fleetMovements[] = $movement;
+            }
+        }
+
+        if ($scannableTargets === 0) {
+            $response['is_error'] = true;
+            $response['error_message'] = __('t_ingame.galaxy.system_phalanx_no_targets');
+            return response()->json($response);
+        }
+
+        usort($fleetMovements, fn (array $a, array $b): int => ($a['display_time'] ?? 0) <=> ($b['display_time'] ?? 0));
+
+        $scanCost = new Resources(0, 0, $phalanxService->getScanCost(), 0);
+        $currentPlanet->deductResources($scanCost);
+
+        $contentHtml = view('ingame.phalanx.content', [
+            'fleet_movements' => $fleetMovements,
+            'server_time' => time(),
+            'scanner_player_id' => $player->getId(),
+        ])->render();
+
+        return response()->json([
+            'success' => true,
+            'server_time' => time(),
+            'target' => $response['target'],
+            'scan_cost' => $phalanxService->getScanCost(),
+            'fleet_count' => count($fleetMovements),
+            'content_html' => $contentHtml,
+        ]);
+    }
+
+    /**
+     * Validate moon origin, phalanx level, range, and deuterium availability.
+     */
+    private function validatePhalanxOrigin(
+        PlanetService $currentPlanet,
+        PlayerService $player,
+        Coordinate $targetCoordinate,
+        PhalanxService $phalanxService
+    ): string|null {
+        if (!$currentPlanet->isMoon()) {
+            return 'Sensor Phalanx can only be used from a moon.';
+        }
+
+        $phalanxLevel = $currentPlanet->getObjectLevel('sensor_phalanx');
+        if ($phalanxLevel === 0) {
+            return 'No Sensor Phalanx built on this moon.';
+        }
+
+        $moonCoordinates = $currentPlanet->getPlanetCoordinates();
+        if (!$phalanxService->canScanTarget($moonCoordinates->galaxy, $moonCoordinates->system, $phalanxLevel, $targetCoordinate, $player->getId())) {
+            $maxRange = $phalanxService->calculatePhalanxRange($phalanxLevel, $player->getId());
+            return 'Target is out of range. Your sensor phalanx (Level ' . $phalanxLevel . ') can scan up to ' . $maxRange . ' systems away.';
+        }
+
+        if (!$phalanxService->hasEnoughDeuterium($currentPlanet->deuterium()->get())) {
+            return 'Not enough Deuterium!';
+        }
+
+        return null;
     }
 }

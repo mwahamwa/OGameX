@@ -16,6 +16,7 @@ use OGame\Http\Controllers\OGameController;
 use OGame\Models\Ban;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\FleetMission;
+use OGame\Models\Message;
 use OGame\Models\Planet;
 use OGame\Models\User;
 use OGame\Services\FleetMissionService;
@@ -50,18 +51,19 @@ class ServerAdministrationController extends OGameController
         /** @var array<string, array{ip: string, type: string, user_ids: array<int>, cross_missions: array<int, object>}> $ipGroupsRaw */
         $ipGroupsRaw = Cache::remember('bot_detection_ip_groups', 1800, function () {
             // --- Shared IP groups ---
-            // Find IPs (last_ip) shared by 2–10 users. Groups larger than 10 are likely
-            // shared infrastructure (VPNs, university networks) and are excluded to reduce noise.
+            // Find IPs (last_ip) shared by 2–10 real human users (excluding system bots).
             $sharedLastIps = DB::table('users')
                 ->select('last_ip')
+                ->where('is_bot', false)
                 ->whereNotNull('last_ip')
                 ->groupBy('last_ip')
                 ->havingRaw('COUNT(*) > 1 AND COUNT(*) <= 10')
                 ->pluck('last_ip');
 
-            // Find IPs (register_ip) shared by 2–10 users
+            // Find IPs (register_ip) shared by 2–10 real human users (excluding system bots)
             $sharedRegisterIps = DB::table('users')
                 ->select('register_ip')
+                ->where('is_bot', false)
                 ->whereNotNull('register_ip')
                 ->groupBy('register_ip')
                 ->havingRaw('COUNT(*) > 1 AND COUNT(*) <= 10')
@@ -70,7 +72,7 @@ class ServerAdministrationController extends OGameController
             $groups = [];
 
             foreach ($sharedLastIps as $ip) {
-                $userIds = User::where('last_ip', $ip)->pluck('id')->toArray();
+                $userIds = User::where('is_bot', false)->where('last_ip', $ip)->pluck('id')->toArray();
                 $groups[$ip] = [
                     'ip'             => $ip,
                     'type'           => 'Last active IP',
@@ -83,7 +85,7 @@ class ServerAdministrationController extends OGameController
                 if (isset($groups[$ip])) {
                     continue; // already captured via last_ip pass
                 }
-                $userIds = User::where('register_ip', $ip)->pluck('id')->toArray();
+                $userIds = User::where('is_bot', false)->where('register_ip', $ip)->pluck('id')->toArray();
                 $groups[$ip] = [
                     'ip'             => $ip,
                     'type'           => 'Registration IP',
@@ -142,6 +144,48 @@ class ServerAdministrationController extends OGameController
         $stuckMissions = $this->getStuckFleetMissions($stuckMissionsSettings['min_overdue_hours']);
         $attackBlockUntil = (int) $settingsService->get('attack_block_until', 0);
 
+        /** @var mixed $decodedReports */
+        $decodedReports = json_decode((string) $settingsService->get('reported_chat_messages', '[]'), true);
+        /** @var array<int, array<string, mixed>> $rawReports */
+        $rawReports = is_array($decodedReports) ? $decodedReports : [];
+        $reportUserIds = [];
+        foreach ($rawReports as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            if (isset($entry['sender_id'])) {
+                $reportUserIds[] = (int) $entry['sender_id'];
+            }
+            if (isset($entry['reporter_id'])) {
+                $reportUserIds[] = (int) $entry['reporter_id'];
+            }
+        }
+        $uniqueReportUserIds = array_values(array_unique($reportUserIds));
+        $reportUsers = $uniqueReportUserIds === []
+            ? []
+            : User::whereIn('id', $uniqueReportUserIds)->get()->keyBy('id')->all();
+
+        $reportedChatMessages = collect($rawReports)
+            ->filter(fn ($entry) => is_array($entry))
+            ->map(function (array $entry) use ($reportUsers): array {
+                $senderId = (int) ($entry['sender_id'] ?? 0);
+                $reporterId = (int) ($entry['reporter_id'] ?? 0);
+
+                return [
+                    'message_id' => (int) ($entry['message_id'] ?? 0),
+                    'sender_id' => $senderId,
+                    'sender_username' => isset($reportUsers[$senderId]) ? $reportUsers[$senderId]->username : ('#' . $senderId),
+                    'reporter_id' => $reporterId,
+                    'reporter_username' => isset($reportUsers[$reporterId]) ? $reportUsers[$reporterId]->username : ('#' . $reporterId),
+                    'alliance_id' => isset($entry['alliance_id']) ? (int) $entry['alliance_id'] : null,
+                    'message' => (string) ($entry['message'] ?? ''),
+                    'sent_at' => (string) ($entry['sent_at'] ?? ''),
+                    'reported_at' => (string) ($entry['reported_at'] ?? ''),
+                ];
+            })
+            ->sortByDesc('reported_at')
+            ->values();
+
         return view('ingame.admin.server-administration', [
             'sharedIpGroups'        => $sharedIpGroups,
             'botSuspects'           => $botSuspects,
@@ -154,6 +198,7 @@ class ServerAdministrationController extends OGameController
             'dismissedSuspectCount' => $allSuspects->filter(fn ($s) => in_array($s['user']?->id, $dismissedUserIds, true))->count(),
             'attackBlockUntil'      => $attackBlockUntil,
             'attackBlockActive'     => $attackBlockUntil > time(),
+            'reportedChatMessages'  => $reportedChatMessages,
         ]);
     }
 
@@ -337,6 +382,11 @@ class ServerAdministrationController extends OGameController
      */
     private function getRoundTheClockSuspects(array $settings): Collection
     {
+        $realUserIds = User::where('is_bot', false)->pluck('id')->all();
+        if (empty($realUserIds)) {
+            return collect();
+        }
+
         $cutoff     = now()->subDays($settings['lookback_days'])->timestamp;
         $floorMissions = $settings['min_missions_floor'];
         $activeHoursThreshold = $settings['active_hours'];
@@ -345,6 +395,7 @@ class ServerAdministrationController extends OGameController
 
         return DB::table('fleet_missions')
             ->join('users_tech', 'fleet_missions.user_id', '=', 'users_tech.user_id')
+            ->whereIn('fleet_missions.user_id', $realUserIds)
             ->where('fleet_missions.time_departure', '>', $cutoff)
             ->where('fleet_missions.canceled', 0)
             ->whereNotIn('fleet_missions.mission_type', self::EXCLUDED_MISSION_TYPES)
@@ -374,20 +425,28 @@ class ServerAdministrationController extends OGameController
      */
     private function getInstantExpeditionRedispatch(array $settings): Collection
     {
+        $realUserIds = User::where('is_bot', false)->pluck('id')->all();
+        if (empty($realUserIds)) {
+            return collect();
+        }
+
         $cutoff     = now()->subDays($settings['lookback_days'])->timestamp;
         $gapSeconds = $settings['expedition_gap_seconds'];
         $minOccurrences = $settings['expedition_min_occurrences'];
 
         $rows = DB::table('fleet_missions as fm_return')
-            ->join('fleet_missions as fm_next', function ($join) use ($gapSeconds) {
+            ->join('fleet_missions as fm_next', function ($join) use ($gapSeconds, $realUserIds, $cutoff) {
                 $join->on('fm_next.user_id', '=', 'fm_return.user_id')
                     ->on('fm_next.planet_id_from', '=', 'fm_return.planet_id_to')
+                    ->whereIn('fm_next.user_id', $realUserIds)
                     ->where('fm_next.mission_type', '=', 15)
                     ->whereNull('fm_next.parent_id')
                     ->where('fm_next.canceled', '=', 0)
+                    ->where('fm_next.time_departure', '>', $cutoff)
                     ->whereRaw('fm_next.time_departure > fm_return.time_arrival')
                     ->whereRaw('fm_next.time_departure - fm_return.time_arrival <= ?', [$gapSeconds]);
             })
+            ->whereIn('fm_return.user_id', $realUserIds)
             ->where('fm_return.mission_type', 15)
             ->whereNotNull('fm_return.parent_id')
             ->where('fm_return.canceled', 0)
@@ -416,20 +475,28 @@ class ServerAdministrationController extends OGameController
      */
     private function getInstantFleetSaveAfterAttack(array $settings): Collection
     {
+        $realUserIds = User::where('is_bot', false)->pluck('id')->all();
+        if (empty($realUserIds)) {
+            return collect();
+        }
+
         $cutoff     = now()->subDays($settings['lookback_days'])->timestamp;
         $gapSeconds = $settings['attack_reaction_seconds'];
         $minOccurrences = $settings['attack_reaction_min_occurrences'];
 
         $rows = DB::table('fleet_missions as attack')
             ->join('planets', 'attack.planet_id_to', '=', 'planets.id')
-            ->join('fleet_missions as response', function ($join) use ($gapSeconds) {
+            ->join('fleet_missions as response', function ($join) use ($gapSeconds, $realUserIds, $cutoff) {
                 $join->on('response.user_id', '=', 'planets.user_id')
+                    ->whereIn('response.user_id', $realUserIds)
                     ->where('response.canceled', '=', 0)
                     ->whereNull('response.parent_id')
+                    ->where('response.time_departure', '>', $cutoff)
                     ->whereNotIn('response.mission_type', self::EXCLUDED_MISSION_TYPES)
                     ->whereRaw('response.time_departure >= attack.time_departure')
                     ->whereRaw('response.time_departure - attack.time_departure <= ?', [$gapSeconds]);
             })
+            ->whereIn('planets.user_id', $realUserIds)
             ->where('attack.mission_type', 1)
             ->where('attack.canceled', 0)
             ->where('attack.time_departure', '>', $cutoff)
@@ -774,7 +841,7 @@ class ServerAdministrationController extends OGameController
         foreach ($missions as $mission) {
             $originRequiresPlanet = in_array($mission->type_from, [PlanetType::Planet->value, PlanetType::Moon->value], true);
             $destinationRequiresPlanet = in_array($mission->type_to, [PlanetType::Planet->value, PlanetType::Moon->value], true);
-            $destinationCanBeMissing = $mission->parent_id === null && in_array($mission->mission_type, [7, 8, 15], true);
+            $destinationCanBeMissing = $mission->parent_id === null && in_array($mission->mission_type, [7, 8, 15, 18], true);
 
             $originExists = !$originRequiresPlanet || ($mission->planet_id_from !== null && $planets->has($mission->planet_id_from));
             $destinationExists = !$destinationRequiresPlanet
@@ -854,6 +921,95 @@ class ServerAdministrationController extends OGameController
         }
 
         return ['Ready to process', '#2ecc71', true];
+    }
+
+    /**
+     * Broadcast a universe-wide circular message to all human players (#1210).
+     */
+    public function broadcastMessage(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'broadcast_subject' => ['nullable', 'string', 'max:120'],
+            'broadcast_message' => ['required', 'string', 'max:5000'],
+        ]);
+
+        $messageBody = trim((string) $validated['broadcast_message']);
+        if ($messageBody === '') {
+            return redirect()->route('admin.server-administration.index')
+                ->with('error', 'Broadcast message cannot be empty.');
+        }
+
+        $subjectInput = trim((string) ($validated['broadcast_subject'] ?? ''));
+        $subject = $subjectInput !== '' ? $subjectInput : 'Universe Broadcast';
+        $senderName = $request->user()->username ?? 'Admin';
+
+        $recipientIds = User::where('is_bot', false)->pluck('id');
+        if ($recipientIds->isEmpty()) {
+            return redirect()->route('admin.server-administration.index')
+                ->with('error', 'No human players found to receive the broadcast.');
+        }
+
+        $now = Date::now();
+        $encodedParams = json_encode([
+            'sender_name' => $senderName,
+            'subject' => $subject,
+            'message' => $messageBody,
+        ], JSON_THROW_ON_ERROR);
+
+        $rows = [];
+        foreach ($recipientIds as $recipientId) {
+            $rows[] = [
+                'user_id' => (int) $recipientId,
+                'key' => 'universe_broadcast',
+                'params' => $encodedParams,
+                'viewed' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+        }
+
+        foreach (array_chunk($rows, 500) as $chunk) {
+            Message::insert($chunk);
+        }
+
+        $recipientCount = count($rows);
+
+        return redirect()->route('admin.server-administration.index')
+            ->with('status', "Broadcast message sent to {$recipientCount} players.");
+    }
+
+    /**
+     * Dismisses one or all reported chat messages (#1374).
+     */
+    public function dismissChatReport(Request $request): RedirectResponse
+    {
+        $settingsService = resolve(SettingsService::class);
+        if ($request->boolean('dismiss_all')) {
+            $settingsService->set('reported_chat_messages', '[]');
+
+            return redirect()->route('admin.server-administration.index')
+                ->with('status', 'All reported chat messages dismissed.');
+        }
+
+        $validated = $request->validate([
+            'message_id' => ['required', 'integer', 'min:1'],
+        ]);
+
+        $messageId = (int) $validated['message_id'];
+        /** @var mixed $decodedReports */
+        $decodedReports = json_decode((string) $settingsService->get('reported_chat_messages', '[]'), true);
+        /** @var array<int, mixed> $reports */
+        $reports = is_array($decodedReports) ? $decodedReports : [];
+
+        $filtered = array_values(array_filter(
+            $reports,
+            static fn ($entry): bool => is_array($entry) && (int) ($entry['message_id'] ?? 0) !== $messageId
+        ));
+
+        $settingsService->set('reported_chat_messages', json_encode($filtered, JSON_THROW_ON_ERROR));
+
+        return redirect()->route('admin.server-administration.index')
+            ->with('status', "Chat report #{$messageId} dismissed.");
     }
 
     private function planetTypeLabel(int $planetType): string

@@ -1,8 +1,6 @@
 <div id="fleetsgenericpage">
     <div id="messagecontainercomponent">
-    <!-- TODO: implement trash -->
-    <!--<ul class="tab_inner ctn_with_trash clearfix"> -->
-    <ul class="tab_inner clearfix">
+    <ul class="tab_inner ctn_with_trash clearfix">
         @php
             /** @var array{currentPage: int, totalPages: int, totalCount: int, perPage: int} $pagination */
             $currentPage = $pagination['currentPage'];

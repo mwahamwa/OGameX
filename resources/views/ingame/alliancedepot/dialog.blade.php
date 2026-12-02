@@ -77,6 +77,7 @@
         </div>
     </div>
     <br class="clearfloat">
+    @moduleSlot('alliancedepot.bottom', ['alliance_depot_level' => $alliance_depot_level])
 </div>
 
 <script type="text/javascript">

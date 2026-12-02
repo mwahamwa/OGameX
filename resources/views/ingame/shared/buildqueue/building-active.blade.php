@@ -10,30 +10,30 @@
                 <div>
                     <a href="javascript:void(0);" class="tooltip js_hideTipOnMobile tpd-hideOnClickOutside"
                        style="display: block;"
-                       onclick="cancelbuilding({{ $build_active->object->id }}, {{ $build_active->id }}, &quot;Cancel production of {!! $build_active->object->title !!} level {!! $build_active->level_target !!}?&quot;); return false;"
+                       onclick="cancelbuilding({{ $build_active->object->id }}, {{ $build_active->id }}, &quot;{{ __('t_ingame.buildqueue.cancel_building_confirm', ['title' => $build_active->object->title, 'level' => $build_active->level_target]) }}&quot;); return false;"
                        title="">
                         <img class="queuePic" width="40" height="40"
                              src="{!! asset('img/objects/buildings/' . $build_active->object->assets->imgSmall) !!}"
                              alt="{{ $build_active->object->title }}">
                     </a>
                     <a href="javascript:void(0);" class="tooltip js_hideTipOnMobile abortNow"
-                       onclick="cancelbuilding({{ $build_active->object->id }}, {{ $build_active->id }}, &quot;Cancel production of {!! $build_active->object->title !!} level {!! $build_active->level_target !!}?&quot;); return false;"
-                       title="Cancel production of {!! $build_active->object->title !!} level {!! $build_active->level_target !!}?">
+                       onclick="cancelbuilding({{ $build_active->object->id }}, {{ $build_active->id }}, &quot;{{ __('t_ingame.buildqueue.cancel_building_confirm', ['title' => $build_active->object->title, 'level' => $build_active->level_target]) }}&quot;); return false;"
+                       title="{{ __('t_ingame.buildqueue.cancel_building_confirm', ['title' => $build_active->object->title, 'level' => $build_active->level_target]) }}">
                         <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="15" width="15">
                     </a>
                 </div>
             </td>
             <td class="desc ausbau">
                 @if ($build_active->is_downgrade ?? false)
-                    @lang('Downgrade to')
+                    {{ __('t_ingame.buildqueue.downgrade_to') }}
                 @else
-                    @lang('Improve to')
+                    {{ __('t_ingame.buildqueue.improve_to') }}
                 @endif
-                <span class="level">@lang('Level') {!! $build_active->level_target !!}</span>
+                <span class="level">{{ __('t_ingame.buildqueue.level') }} {!! $build_active->level_target !!}</span>
             </td>
         </tr>
         <tr class="data">
-            <td class="desc">@lang('Duration'):</td>
+            <td class="desc">{{ __('t_ingame.buildqueue.duration') }}:</td>
         </tr>
         <tr class="data">
             <td class="desc timer">
@@ -45,26 +45,28 @@
             <td colspan="2">
                 @php
                     $halvingService = app(\OGame\Services\HalvingService::class);
-                    $halvingCost = $halvingService->calculateHalvingCost($build_active->time_countdown, 'building');
+                    $halvingCost = $halvingService->calculateHalvingCost($build_active->time_countdown, 'building', auth()->user());
                     $wouldComplete = $build_active->dm_halved;
                 @endphp
                 @if ($wouldComplete)
                     <a class="build-faster dark_highlight tooltipLeft js_hideTipOnMobile building tpd-hideOnClickOutside"
-                       title="@lang('Instantly completes the current building construction.')"
+                       title="{{ __('t_ingame.buildqueue.complete_tooltip_building') }}"
+                       data-dm-cost="{{ $halvingCost }}"
                        href="javascript:void(0);"
                        rel="{{ route('facilities.completebuilding') }}?queue_item_id={{ $build_active->id }}">
-                        <div class="build-finish-img" alt="@lang('Complete')"></div>
-                        <span class="build-txt">@lang('Complete')</span>
-                        <span class="dm_cost">@lang('Costs: :amount DM', ['amount' => number_format($halvingCost)])</span>
+                        <div class="build-finish-img" alt="{{ __('t_ingame.buildqueue.complete') }}"></div>
+                        <span class="build-txt">{{ __('t_ingame.buildqueue.complete') }}</span>
+                        <span class="dm_cost">{{ __('t_ingame.buildqueue.halve_cost', ['amount' => number_format($halvingCost)]) }}</span>
                     </a>
                 @else
                     <a class="build-faster dark_highlight tooltipLeft js_hideTipOnMobile building tpd-hideOnClickOutside"
-                       title="@lang('Reduces construction time by 50% of the total construction time.')"
+                       title="{{ __('t_ingame.buildqueue.halve_tooltip_building') }}"
+                       data-dm-cost="{{ $halvingCost }}"
                        href="javascript:void(0);"
                        rel="{{ route('facilities.halvebuilding') }}?queue_item_id={{ $build_active->id }}">
-                        <div class="build-faster-img" alt="@lang('Halve time')"></div>
-                        <span class="build-txt">@lang('Halve time')</span>
-                        <span class="dm_cost">@lang('Costs: :amount DM', ['amount' => number_format($halvingCost)])</span>
+                        <div class="build-faster-img" alt="{{ __('t_ingame.buildqueue.halve_time') }}"></div>
+                        <span class="build-txt">{{ __('t_ingame.buildqueue.halve_time') }}</span>
+                        <span class="dm_cost">{{ __('t_ingame.buildqueue.halve_cost', ['amount' => number_format($halvingCost)]) }}</span>
                     </a>
                 @endif
             </td>
@@ -73,19 +75,21 @@
     </table>
     <script type="text/javascript">
         @if ($wouldComplete)
-        var questionbuilding = '{!! __('Do you want to immediately complete the construction order for :dm_cost?', ['dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('Dark Matter') . '</span>']) !!}';
+        var questionbuilding = {!! json_encode(__('t_ingame.buildqueue.question_complete_building', ['dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
         @else
-        var questionbuilding = '{!! __('Do you want to reduce the construction time of the current construction project by 50% of the total construction time (:time_reduction) for :dm_cost?', ['time_reduction' => \OGame\Facades\AppUtil::formatTimeDuration(intdiv($build_active->time_total, 2)), 'dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('Dark Matter') . '</span>']) !!}';
+        var questionbuilding = {!! json_encode(__('t_ingame.buildqueue.question_halve_building', ['time_reduction' => \OGame\Facades\AppUtil::formatTimeDuration(intdiv($build_active->time_total, 2)), 'dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
         @endif
-        var pricebuilding = {{ $halvingCost }};
+        var pricebuilding = {{ (int) $halvingCost }};
+        window.questionbuilding = questionbuilding;
+        window.pricebuilding = pricebuilding;
         var cancelBuildListEntryUrl = '{{ route('resources.cancelbuildrequest') }}';
-        var referrerPage = $.deparam.querystring().page;
+        var referrerPage = (typeof $ !== 'undefined' && $.deparam && $.deparam.querystring) ? $.deparam.querystring().page : '';
 
-        new CountdownTimer('buildingCountdown', {{ $build_active->time_countdown }}, '{{ url()->current() }}', null, true, 3)
+        new CountdownTimer('buildingCountdown', {{ $build_active->time_countdown }}, '{{ url()->current() }}', null, true, 3);
 
         function cancelbuilding(id, listId, question) {
-            errorBoxDecision('Caution', "" + question + "", 'yes', 'No', function () {
-                buildListActionCancel(id, listId)
+            errorBoxDecision("{{ __('t_ingame.shared.caution') }}", "" + question + "", "{{ __('t_ingame.shared.yes') }}", "{{ __('t_ingame.shared.no') }}", function () {
+                buildListActionCancel(id, listId);
             });
         }
     </script>
@@ -95,11 +99,10 @@
         <tbody>
         <tr>
             <td colspan="2" class="idle">
-                <a class="tooltip js_hideTipOnMobile
-                                   "
-                   title="@lang('At the moment there is no building being built on this planet. Click here to go to the build page.')"
+                <a class="tooltip js_hideTipOnMobile"
+                   title="{{ __('t_ingame.buildqueue.no_buildings_idle_tooltip') }}"
                    href="{{ url()->current() }}">
-                    @lang('No buildings in construction.')</a>
+                    {{ __('t_ingame.buildqueue.no_buildings_idle') }}</a>
             </td>
         </tr>
         </tbody>

@@ -10,7 +10,7 @@ class AllianceMemberLeft extends GameMessage
     {
         $this->key = 'alliance_member_left';
         $this->params = ['member_name'];
-        $this->tab = 'alliance';
-        $this->subtab = 'membership';
+        $this->tab = 'communication';
+        $this->subtab = 'information';
     }
 }

@@ -7,8 +7,10 @@ use OGame\GameMissions\BattleEngine\Models\AttackerFleet;
 use OGame\GameMissions\BattleEngine\Models\BattleResult;
 use OGame\GameMissions\BattleEngine\Models\BattleResultRound;
 use OGame\GameMissions\BattleEngine\Models\DefenderFleet;
+use OGame\GameObjects\Models\UnitObject;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Services\CharacterClassService;
+use OGame\Services\LifeformService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\SettingsService;
@@ -32,6 +34,17 @@ class RustBattleEngine extends BattleEngine
     private FFI $ffi;
 
     /**
+     * @var FFI|null Process-wide FFI instance. FFI::cdef() parses the declaration and dlopen()s the
+     * library, which is wasteful to repeat for every battle in long-running workers.
+     */
+    private static FFI|null $sharedFfi = null;
+
+    /**
+     * @var array<int, stdClass> Rapidfire tables keyed by unit id. These are static game data.
+     */
+    private static array $rapidfireCache = [];
+
+    /**
      * RustBattleEngine constructor.
      *
      * @param array<AttackerFleet> $attackers All attacking fleets.
@@ -43,10 +56,39 @@ class RustBattleEngine extends BattleEngine
     {
         parent::__construct($attackers, $defenderPlanet, $defenders, $settings);
 
-        $this->ffi = FFI::cdef(
-            "char* fight_battle_rounds(const char* input_json);",
+        self::$sharedFfi ??= FFI::cdef(
+            "char* fight_battle_rounds(const char* input_json);
+            void free_battle_result(char* ptr);",
             base_path('storage/rust-libs/libbattle_engine_ffi.so')
         );
+        $this->ffi = self::$sharedFfi;
+    }
+
+    /**
+     * Build (or reuse) the rapidfire table of a unit.
+     *
+     * @param UnitObject $unitObject
+     * @return stdClass
+     */
+    private function getRapidfireTable(UnitObject $unitObject): stdClass
+    {
+        // Custom blueprint ships (id >= 10000) are user-editable, so only static units are memoized.
+        $cacheable = $unitObject->id < 10000;
+        if ($cacheable && isset(self::$rapidfireCache[$unitObject->id])) {
+            return self::$rapidfireCache[$unitObject->id];
+        }
+
+        $rapidfire = new stdClass();
+        foreach ($unitObject->rapidfire as $rapidfireObject) {
+            $targetUnit = ObjectService::getUnitObjectByMachineName($rapidfireObject->object_machine_name);
+            $rapidfire->{$targetUnit->id} = $rapidfireObject->amount;
+        }
+
+        if ($cacheable) {
+            self::$rapidfireCache[$unitObject->id] = $rapidfire;
+        }
+
+        return $rapidfire;
     }
 
     /**
@@ -63,16 +105,28 @@ class RustBattleEngine extends BattleEngine
         // Convert PHP battle units to format expected by Rust
         $input = $this->prepareBattleInput($result);
 
-        // Convert to JSON
-        $inputJson = json_encode($input);
+        // Convert to JSON. Fail loudly instead of passing `false` to the native library.
+        $inputJson = json_encode($input, JSON_THROW_ON_ERROR);
 
-        // Call Rust function
+        // Call Rust function. A null pointer means Rust rejected the input or caught an internal panic.
         // @phpstan-ignore-next-line
         $outputPtr = $this->ffi->fight_battle_rounds($inputJson);
-        $output = FFI::string($outputPtr);
+        if ($outputPtr === null) {
+            throw new RuntimeException('Rust battle engine failed to process the battle.');
+        }
+
+        try {
+            $output = FFI::string($outputPtr);
+        } finally {
+            // Free the Rust-allocated result buffer. Without this every battle
+            // leaks its output for the lifetime of the PHP process.
+            // @phpstan-ignore-next-line
+            $this->ffi->free_battle_result($outputPtr);
+        }
 
         // Parse JSON response
-        $battleOutput = json_decode($output, true);
+        $battleOutput = json_decode($output, true, 512, JSON_THROW_ON_ERROR);
+        unset($output, $inputJson, $input);
 
         // Convert Rust output back to PHP battle rounds
         $rounds = $this->convertBattleOutput($result, $battleOutput);
@@ -102,21 +156,24 @@ class RustBattleEngine extends BattleEngine
     {
         // Build attacker fleets
         $attackerFleets = [];
+        $lifeformService = resolve(LifeformService::class);
         foreach ($this->attackers as $attackerFleet) {
+            $lfBonuses = $attackerFleet->player ? $lifeformService->getEmpireBonuses($attackerFleet->player->getUser()) : [];
+            $combatMult = max(0.1, $attackerFleet->combatBonusMultiplier);
+            $weaponMult = (1.0 + ($lfBonuses['weapon_power'] ?? 0.0)) * $combatMult;
+            $shieldMult = (1.0 + ($lfBonuses['shield_power'] ?? 0.0)) * $combatMult;
+            $armorMult = (1.0 + ($lfBonuses['armor_power'] ?? 0.0)) * $combatMult;
+
             $attackerUnits = new stdClass();
             foreach ($attackerFleet->units->units as $unit) {
-                $rapidfire = new stdClass();
-                foreach ($unit->unitObject->rapidfire as $rapidfireObject) {
-                    $targetUnit = ObjectService::getUnitObjectByMachineName($rapidfireObject->object_machine_name);
-                    $rapidfire->{$targetUnit->id} = $rapidfireObject->amount;
-                }
+                $rapidfire = $this->getRapidfireTable($unit->unitObject);
 
                 $attackerUnits->{$unit->unitObject->id} = (object)[
                     'unit_id' => $unit->unitObject->id,
                     'amount' => $unit->amount,
-                    'shield_points' => $unit->unitObject->properties->shield->calculate($attackerFleet->player)->totalValue,
-                    'attack_power' => $unit->unitObject->properties->attack->calculate($attackerFleet->player)->totalValue,
-                    'hull_plating' => floor($unit->unitObject->properties->structural_integrity->calculate($attackerFleet->player)->totalValue / 10),
+                    'shield_points' => round($unit->unitObject->properties->shield->calculate($attackerFleet->player)->totalValue * $shieldMult),
+                    'attack_power' => round($unit->unitObject->properties->attack->calculate($attackerFleet->player)->totalValue * $weaponMult),
+                    'hull_plating' => floor(round($unit->unitObject->properties->structural_integrity->calculate($attackerFleet->player)->totalValue * $armorMult) / 10),
                     'rapidfire' => $rapidfire,
                 ];
             }
@@ -134,21 +191,25 @@ class RustBattleEngine extends BattleEngine
             throw new RuntimeException('Battle defender planet has no owner.');
         }
         $defenderFleets = [];
-        foreach ($result->defenderFleetResults as $fleetResult) {
+        foreach ($result->defenderFleetResults as $index => $fleetResult) {
+            $defenderFleet = $this->defenders[$index] ?? null;
+            $defenderFleetPlayer = $fleetResult->player ?? $defenderPlayer;
+            $lfBonuses = $defenderFleetPlayer ? $lifeformService->getEmpireBonuses($defenderFleetPlayer->getUser()) : [];
+            $combatMult = max(0.1, $defenderFleet !== null ? $defenderFleet->combatBonusMultiplier : 1.0);
+            $weaponMult = (1.0 + ($lfBonuses['weapon_power'] ?? 0.0)) * $combatMult;
+            $shieldMult = (1.0 + ($lfBonuses['shield_power'] ?? 0.0)) * $combatMult;
+            $armorMult = (1.0 + ($lfBonuses['armor_power'] ?? 0.0)) * $combatMult;
+
             $defenderUnits = new stdClass();
             foreach ($fleetResult->unitsStart->units as $unit) {
-                $rapidfire = new stdClass();
-                foreach ($unit->unitObject->rapidfire as $rapidfireObject) {
-                    $targetUnit = ObjectService::getUnitObjectByMachineName($rapidfireObject->object_machine_name);
-                    $rapidfire->{$targetUnit->id} = $rapidfireObject->amount;
-                }
+                $rapidfire = $this->getRapidfireTable($unit->unitObject);
 
                 $defenderUnits->{$unit->unitObject->id} = (object)[
                     'unit_id' => $unit->unitObject->id,
                     'amount' => $unit->amount,
-                    'shield_points' => $unit->unitObject->properties->shield->calculate($defenderPlayer)->totalValue,
-                    'attack_power' => $unit->unitObject->properties->attack->calculate($defenderPlayer)->totalValue,
-                    'hull_plating' => floor($unit->unitObject->properties->structural_integrity->calculate($defenderPlayer)->totalValue / 10),
+                    'shield_points' => round($unit->unitObject->properties->shield->calculate($defenderFleetPlayer)->totalValue * $shieldMult),
+                    'attack_power' => round($unit->unitObject->properties->attack->calculate($defenderFleetPlayer)->totalValue * $weaponMult),
+                    'hull_plating' => floor(round($unit->unitObject->properties->structural_integrity->calculate($defenderFleetPlayer)->totalValue * $armorMult) / 10),
                     'rapidfire' => $rapidfire,
                 ];
             }

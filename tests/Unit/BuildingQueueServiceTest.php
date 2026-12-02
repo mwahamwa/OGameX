@@ -4,11 +4,13 @@ namespace Tests\Unit;
 
 use Exception;
 use Illuminate\Support\Facades\DB;
+use OGame\Models\BuildingQueue;
 use OGame\Models\Planet;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\User;
 use OGame\Services\BuildingQueueService;
 use OGame\Services\ObjectService;
+use OGame\Services\SettingsService;
 use Tests\UnitTestCase;
 
 class BuildingQueueServiceTest extends UnitTestCase
@@ -19,6 +21,9 @@ class BuildingQueueServiceTest extends UnitTestCase
     {
         parent::setUp();
         $this->buildingQueueService = resolve(BuildingQueueService::class);
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 1);
+        $settingsService->set('minimum_construction_time_on', 1);
         DB::beginTransaction();
     }
 
@@ -374,5 +379,44 @@ class BuildingQueueServiceTest extends UnitTestCase
 
         $this->assertEquals(5, $upgrade_items[0]->object_level_target, 'First upgrade should target level 5 (after downgrade completes)');
         $this->assertEquals(6, $upgrade_items[1]->object_level_target, 'Second upgrade should target level 6 (after first upgrade completes)');
+    }
+
+    /**
+     * Test that BuildingQueueService::start() honors an explicit historical $time_start timestamp.
+     */
+    public function testStartQueueItemWithExplicitTimeStart(): void
+    {
+        $user = User::factory()->create();
+        $coords = $this->getSafeEmptyCoordinate(new Coordinate(1, 2, 1));
+        $planet = Planet::factory()->create([
+            'user_id' => $user->id,
+            'galaxy' => $coords->galaxy,
+            'system' => $coords->system,
+            'planet' => $coords->position,
+            'metal_mine' => 1,
+            'metal' => 500000,
+            'crystal' => 500000,
+            'deuterium' => 500000,
+        ]);
+        $this->planetService->setPlanet($planet);
+        $this->planetService->updateResourceProductionStats(false);
+
+        $building = ObjectService::getObjectByMachineName('metal_mine');
+        $expectedDuration = $this->planetService->getBuildingConstructionTime('metal_mine');
+
+        $queueItem = new BuildingQueue();
+        $queueItem->planet_id = $planet->id;
+        $queueItem->object_id = $building->id;
+        $queueItem->object_level_target = 2;
+        $queueItem->is_downgrade = false;
+        $queueItem->save();
+
+        $explicitStart = 1700001234;
+        $this->buildingQueueService->start($this->planetService, $explicitStart);
+
+        $queueItem->refresh();
+        $this->assertSame(1, (int) $queueItem->building);
+        $this->assertSame($explicitStart, (int) $queueItem->time_start);
+        $this->assertSame($explicitStart + $expectedDuration, (int) $queueItem->time_end);
     }
 }

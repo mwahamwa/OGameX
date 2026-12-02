@@ -3,20 +3,30 @@
 namespace OGame\Services;
 
 use Exception;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Queue;
+use OGame\Enums\AllianceClass;
 use OGame\Enums\FleetSpeedType;
 use OGame\Factories\GameMissionFactory;
 use OGame\Factories\PlanetServiceFactory;
-use OGame\GameConstants\UniverseConstants;
 use OGame\GameMessages\AcsDefendArrivalHost;
 use OGame\GameMessages\AcsDefendArrivalSender;
 use OGame\GameMissions\Abstracts\GameMission;
+use OGame\GameObjects\Models\UnitObject;
 use OGame\GameObjects\Models\Units\UnitCollection;
+use OGame\Jobs\ProcessFleetArrival;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\FleetMission;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
+use OGame\Support\FleetMissionPlanetFormatter;
+use Throwable;
 
 /**
  * Class FleetMissionService.
@@ -27,6 +37,34 @@ use OGame\Models\Resources;
  */
 class FleetMissionService
 {
+    public const ARRIVAL_QUEUE_NAME = 'fleet-arrivals';
+
+    /**
+     * Dedicated queue for arrivals whose processing can run a large fleet battle.
+     * A separate worker pool drains this lane so battles cannot occupy every worker
+     * and stall light traffic (transports, deployments) at unrelated destinations.
+     */
+    public const ARRIVAL_QUEUE_NAME_HEAVY = 'fleet-arrivals-heavy';
+
+    /**
+     * Outbound mission types whose arrival processing can run a large battle, routed
+     * to the heavy arrival lane. Attack (1) and ACS Attack (2) run the battle directly;
+     * Moon Destruction (9) fights the moon's defenders; ACS Defend (5) holds at a
+     * contested planet and, when arrivals batch during catch-up, can pull the attacker's
+     * battle into its own processing. Everything else — and every return mission — is light.
+     *
+     * @var array<int, int>
+     */
+    private const HEAVY_MISSION_TYPES = [1, 2, 5, 9];
+
+    /**
+     * TTL (seconds) for the per-destination processing lock. Must stay strictly greater than
+     * ProcessFleetArrival::$timeout (60s) so a long battle cannot outlive the lock
+     * and let another worker observe uncommitted writes. Mission resolution is additionally
+     * protected by a row lock + processed re-check in updateMission(), so even an expired lock
+     * cannot cause a mission to be resolved twice.
+     */
+    public const DESTINATION_LOCK_TTL = 90;
     /**
      * The queue model where this class should get its data from.
      *
@@ -43,16 +81,52 @@ class FleetMissionService
     }
 
     /**
+     * Get the configured fleet speed for a given mission (or mission ID).
+     *
+     * @param GameMission|int|null $mission
+     * @return int
+     */
+    public function getFleetSpeedForMission(GameMission|int|null $mission): int
+    {
+        if ($mission instanceof GameMission) {
+            return match ($mission->getFleetSpeedType()) {
+                FleetSpeedType::war => $this->settingsService->fleetSpeedWar(),
+                FleetSpeedType::holding => $this->settingsService->fleetSpeedHolding(),
+                FleetSpeedType::peaceful => $this->settingsService->fleetSpeedPeaceful(),
+            };
+        }
+
+        if (is_int($mission)) {
+            return match ($mission) {
+                1, 2, 6, 8, 9, 10 => $this->settingsService->fleetSpeedWar(),
+                5, 19 => $this->settingsService->fleetSpeedHolding(),
+                3, 4, 7, 15 => $this->settingsService->fleetSpeedPeaceful(),
+                default => $this->settingsService->fleetSpeed(),
+            };
+        }
+
+        $fleetSpeed = $this->settingsService->fleetSpeed();
+        if ($fleetSpeed === 1) {
+            $peaceful = $this->settingsService->fleetSpeedPeaceful();
+            if ($peaceful > 1) {
+                return $peaceful;
+            }
+        }
+
+        return $fleetSpeed;
+    }
+
+    /**
      * Calculate the duration of a fleet mission based on the current planet, target coordinates and fleet.
      *
      * @param PlanetService $fromPlanet
      * @param Coordinate $to
      * @param UnitCollection $units
-     * @param GameMission|null $mission
+     * @param GameMission|int|null $mission
      * @param float $speed_percent
      * @return int
      */
-    public function calculateFleetMissionDuration(PlanetService $fromPlanet, Coordinate $to, UnitCollection $units, GameMission|null $mission = null, float $speed_percent = 10): int
+    public function calculateFleetMissionDuration(PlanetService $fromPlanet, Coordinate $to, UnitCollection $units, GameMission|int|null $mission = null, float $speed_percent = 10): int
     {
         // Get slowest unit speed.
         $player = $fromPlanet->getPlayer();
@@ -62,21 +136,35 @@ class FleetMissionService
 
         $slowest_speed = $units->getSlowestUnitSpeed($player);
         $distance = $this->calculateFleetMissionDistance($fromPlanet, $to);
+        $fleetSpeed = $this->getFleetSpeedForMission($mission);
+        $jumpBeaconService = resolve(AllianceJumpBeaconService::class);
+        $jumpFactor = $jumpBeaconService->calculateJumpReductionFactor($fromPlanet, $to);
+        $effectiveSpeed = max(1.0, (float)$speed_percent);
+        $safeSlowestSpeed = max(1, $slowest_speed);
+        $safeFleetSpeed = max(1, $fleetSpeed);
 
-        // Determine which fleet speed to use based on mission type.
-        // If no mission is provided, use the old fleet_speed for backward compatibility (e.g., for consumption calculations).
-        if ($mission === null) {
-            $fleetSpeed = $this->settingsService->fleetSpeed();
-        } else {
-            $fleetSpeed = match ($mission->getFleetSpeedType()) {
-                FleetSpeedType::war => $this->settingsService->fleetSpeedWar(),
-                FleetSpeedType::holding => $this->settingsService->fleetSpeedHolding(),
-                FleetSpeedType::peaceful => $this->settingsService->fleetSpeedPeaceful(),
-            };
+        $missionType = $mission instanceof GameMission ? $mission::getTypeId() : (int)$mission;
+
+        // Alliance Class bonuses:
+        // Researcher: +10% speed to expedition destination (mission 15)
+        if ($player->hasAllianceClass(AllianceClass::RESEARCHER) && $missionType === 15) {
+            $safeFleetSpeed *= 1.10;
         }
+
+        // Warrior: +10% speed for flights between alliance members (ACS Defend 5, Transport 3 to ally)
+        if ($player->hasAllianceClass(AllianceClass::WARRIOR) && in_array($missionType, [3, 5], true)) {
+            $targetPlanet = resolve(PlanetServiceFactory::class)->makeForCoordinate($to);
+            if ($targetPlanet && $targetPlanet->getPlayer()) {
+                $targetAllyId = $targetPlanet->getPlayer()->getUser()->alliance_id;
+                if ($targetAllyId && $targetAllyId === $player->getUser()->alliance_id) {
+                    $safeFleetSpeed *= 1.10;
+                }
+            }
+        }
+
         return (int) max(
             round(
-                (35000 / $speed_percent * sqrt($distance * 10 / $slowest_speed) + 10) / $fleetSpeed
+                ((35000 / $effectiveSpeed * sqrt($distance * 10 / $safeSlowestSpeed) + 10) / $safeFleetSpeed) * $jumpFactor
             ),
             1
         );
@@ -136,7 +224,7 @@ class FleetMissionService
 
         // If the system are different
         if ($diffSystem != 0) {
-            $diff2 = abs($diffSystem - UniverseConstants::MAX_SYSTEM_COUNT);
+            $diff2 = abs($diffSystem - $this->settingsService->numberOfSystems());
             $deltaSystem = 0;
 
             if ($diff2 < $diffSystem) {
@@ -170,9 +258,10 @@ class FleetMissionService
      * @param Coordinate $targetCoordinate The target coordinate of the mission.
      * @param int $holdingHours The holding time of the fleet. The number represents the amount of hours the fleet will wait at the target planet and/or how long expedition will last.
      * @param float $speedPercent The speed percent of the fleet.
-     * @return float|mixed The consumption of the fleet mission.
+     * @param GameMission|int|null $mission The mission or mission type id.
+     * @return int The consumption of the fleet mission.
      */
-    public function calculateConsumption(PlanetService $fromPlanet, UnitCollection $ships, Coordinate $targetCoordinate, int $holdingHours, float $speedPercent)
+    public function calculateConsumption(PlanetService $fromPlanet, UnitCollection $ships, Coordinate $targetCoordinate, int $holdingHours, float $speedPercent, GameMission|int|null $mission = null): int
     {
         $player = $fromPlanet->getPlayer();
         if ($player === null) {
@@ -183,8 +272,9 @@ class FleetMissionService
         $holdingCosts = 0;
 
         $distance = $this->calculateFleetMissionDistance($fromPlanet, $targetCoordinate);
-        $duration = $this->calculateFleetMissionDuration($fromPlanet, $targetCoordinate, $ships, null, $speedPercent);
-        $speedValue = max(0.5, $duration * $this->settingsService->fleetSpeed() - 10);
+        $duration = $this->calculateFleetMissionDuration($fromPlanet, $targetCoordinate, $ships, $mission, $speedPercent);
+        $fleetSpeed = $this->getFleetSpeedForMission($mission);
+        $speedValue = max(0.5, $duration * $fleetSpeed - 10);
         foreach ($ships->units as $shipEntry) {
             // Get the ship object and amount
             $ship = $shipEntry->unitObject; // Ship object
@@ -192,9 +282,10 @@ class FleetMissionService
 
             // Calculate the speed of the ship
             $ship_speed = $ship->properties->speed->calculate($player)->totalValue;
+            $safeShipSpeed = max(1, $ship_speed);
 
             if (!empty($shipAmount)) {
-                $shipSpeedValue = 35000 / $speedValue * sqrt($distance * 10 / $ship_speed);
+                $shipSpeedValue = 35000 / $speedValue * sqrt($distance * 10 / $safeShipSpeed);
                 $holdingCosts += $ship->properties->fuel->rawValue * $shipAmount * $holdingHours;
 
                 $consumption += max(
@@ -217,6 +308,12 @@ class FleetMissionService
         $characterClassService = app(CharacterClassService::class);
         $consumptionMultiplier = $characterClassService->getDeuteriumConsumptionMultiplier($player->getUser());
         $consumption = (int)($consumption * $consumptionMultiplier);
+
+        // Apply universe-wide deuterium consumption multiplier (0.5–1.0)
+        $universeConsumptionMultiplier = $this->settingsService->deuteriumConsumption();
+        if ($universeConsumptionMultiplier !== 1.0) {
+            $consumption = (int)round($consumption * $universeConsumptionMultiplier);
+        }
 
         return $consumption;
     }
@@ -260,7 +357,7 @@ class FleetMissionService
         // Canceled missions are automatically excluded because they have processed = 1
         $query = $this->model->where('user_id', $this->player->getId())
             ->where('processed', 0);
-        return $query->orderBy('time_arrival')->get();
+        return $query->orderBy('time_arrival')->orderBy('time_arrival_ms')->orderBy('id')->get();
     }
 
     /**
@@ -295,14 +392,19 @@ class FleetMissionService
         $missions = $missions->sortBy(function ($mission) {
             // If the mission has not arrived yet, return the time_arrival.
             if ($mission->time_arrival >= Date::now()->timestamp) {
-                return $mission->time_arrival;
+                return sprintf('%010d-%015d-%010d', $mission->time_arrival, $mission->time_arrival_ms, $mission->id);
             }
 
             // If the mission has arrived AND has a waiting time, return the time_arrival + holding time.
             // IMPORTANT: Holding time is always real time (not affected by fleet speed)
             $actualHoldingTime = $mission->time_holding ?? 0;
 
-            return $mission->time_arrival + $actualHoldingTime;
+            return sprintf(
+                '%010d-%015d-%010d',
+                $mission->time_arrival + $actualHoldingTime,
+                $mission->time_arrival_ms,
+                $mission->id
+            );
         });
 
         return $missions;
@@ -347,6 +449,13 @@ class FleetMissionService
             $unit_count += $mission->{$ship->machine_name};
         }
 
+        // Add custom ships if present
+        if (!empty($mission->custom_ships) && is_array($mission->custom_ships)) {
+            foreach ($mission->custom_ships as $amount) {
+                $unit_count += (int)$amount;
+            }
+        }
+
         // Add missiles (they're not in ship objects but can be on missions)
         if (isset($mission->interplanetary_missile)) {
             $unit_count += $mission->interplanetary_missile;
@@ -369,6 +478,23 @@ class FleetMissionService
             $amount = $mission->{$ship->machine_name};
             if ($amount > 0) {
                 $units->addUnit($ship, $mission->{$ship->machine_name});
+            }
+        }
+
+        // Add custom ships if present
+        $customShips = is_string($mission->custom_ships) ? json_decode($mission->custom_ships, true) : $mission->custom_ships;
+        if (is_array($customShips)) {
+            foreach ($customShips as $unitId => $amount) {
+                if ((int)$amount > 0) {
+                    try {
+                        $ship = ObjectService::getObjectById((int)$unitId);
+                        if ($ship instanceof UnitObject) {
+                            $units->addUnit($ship, (int)$amount);
+                        }
+                    } catch (Exception) {
+                        // If custom ship object cannot be loaded, skip adding it
+                    }
+                }
             }
         }
 
@@ -432,6 +558,7 @@ class FleetMissionService
                     });
             })
             ->orderByRaw('CASE WHEN mission_type = 5 AND parent_id IS NULL AND time_holding IS NOT NULL THEN (time_arrival - time_holding) ELSE time_arrival END ASC')
+            ->orderBy('time_arrival_ms', 'asc')
             ->orderBy('id', 'asc')
             ->get();
 
@@ -449,7 +576,7 @@ class FleetMissionService
             }
 
             return true;
-        });
+        })->values();
     }
 
     /**
@@ -482,6 +609,7 @@ class FleetMissionService
         if ($only_active) {
             return $this->model
                 ->where('id', $id)
+                ->where('canceled', 0)
                 ->where('processed', 0)
                 ->first();
         } else {
@@ -550,8 +678,27 @@ class FleetMissionService
      */
     public function updateMission(FleetMission $mission): void
     {
-        // Load the mission object again from database to ensure we have the latest data.
-        $mission = $this->getFleetMissionById($mission->id, false);
+        // The mission row is locked for the whole transaction. A concurrent resolver (queue retry,
+        // scheduler fallback, web request) blocks here and then observes processed = 1, which makes
+        // replaying the same mission event harmless. Nested transactions join the outer one.
+        DB::transaction(function () use ($mission): void {
+            $this->resolveLockedMission($mission);
+        });
+    }
+
+    /**
+     * Resolve a mission while holding its row lock.
+     *
+     * @param FleetMission $mission
+     * @return void
+     */
+    private function resolveLockedMission(FleetMission $mission): void
+    {
+        // Load the mission object again from database (locked) to ensure we have the latest data.
+        $mission = $this->model->newQuery()
+            ->where('id', $mission->id)
+            ->lockForUpdate()
+            ->first();
         if ($mission === null) {
             return;
         }
@@ -636,12 +783,12 @@ class FleetMissionService
 
         // Send message to sender (Fleet Command)
         $this->messageService->sendSystemMessageToPlayer($origin_player, AcsDefendArrivalSender::class, [
-            'to' => '[planet]' . $mission->planet_id_to . '[/planet]',
+            'to' => FleetMissionPlanetFormatter::tag($mission, 'to'),
         ]);
 
         // Send message to host/target (Space Monitoring)
         $this->messageService->sendSystemMessageToPlayer($target_player, AcsDefendArrivalHost::class, [
-            'to' => '[planet]' . $mission->planet_id_to . '[/planet]',
+            'to' => FleetMissionPlanetFormatter::tag($mission, 'to'),
         ]);
     }
 
@@ -701,5 +848,476 @@ class FleetMissionService
             'messageService' => $this->messageService,
         ]);
         $missionObject->cancel($mission);
+    }
+
+    /**
+     * Synchronize delayed queue jobs for a fleet mission.
+     *
+     * Reuses existing jobs when they are already scheduled at the correct time,
+     * avoiding unnecessary queue churn on unrelated model updates (e.g. processed_hold flip).
+     */
+    public function syncMissionArrivalJobs(FleetMission $mission): void
+    {
+        if (!$mission->exists) {
+            return;
+        }
+
+        if (!$this->missionShouldHaveScheduledJobs($mission)) {
+            $this->cancelMissionArrivalJobs($mission);
+            return;
+        }
+
+        $completionTime = $this->getMissionCompletionTime($mission);
+        $physicalArrivalTime = $this->missionNeedsPhysicalArrivalJob($mission)
+            ? $this->getMissionPhysicalArrivalTime($mission)
+            : null;
+
+        $arrivalJobId = $this->resolveOrReplaceJob($mission->id, $mission->arrival_job_id, $completionTime);
+
+        if ($physicalArrivalTime !== null) {
+            $holdJobId = $this->resolveOrReplaceJob($mission->id, $mission->hold_job_id, $physicalArrivalTime);
+        } else {
+            if ($mission->hold_job_id !== null) {
+                $this->deleteQueuedJobById($mission->hold_job_id);
+            }
+            $holdJobId = null;
+        }
+
+        if ($arrivalJobId !== $mission->arrival_job_id || $holdJobId !== $mission->hold_job_id) {
+            $mission->forceFill([
+                'arrival_job_id' => $arrivalJobId,
+                'hold_job_id' => $holdJobId,
+            ])->saveQuietly();
+        }
+    }
+
+    /**
+     * Cancel delayed queue jobs for a fleet mission.
+     */
+    public function cancelMissionArrivalJobs(FleetMission $mission, bool $persist = true): void
+    {
+        if ($mission->arrival_job_id !== null) {
+            $this->deleteQueuedJobById($mission->arrival_job_id);
+        }
+
+        if ($mission->hold_job_id !== null) {
+            $this->deleteQueuedJobById($mission->hold_job_id);
+        }
+
+        if ($persist && ($mission->arrival_job_id !== null || $mission->hold_job_id !== null)) {
+            $mission->forceFill([
+                'arrival_job_id' => null,
+                'hold_job_id' => null,
+            ])->saveQuietly();
+        }
+    }
+
+    /**
+     * Process all due mission events for the same destination as the given mission.
+     */
+    public function processDueMissionEventsForMissionId(int $missionId): void
+    {
+        $mission = FleetMission::find($missionId);
+        if ($mission === null) {
+            return;
+        }
+
+        $this->processDueMissionEventsForMission($mission);
+    }
+
+    /**
+     * Process all due mission events for the same destination as the given mission.
+     */
+    public function processDueMissionEventsForMission(FleetMission $mission, int $blockSeconds = 10): void
+    {
+        $lockKey = $this->getMissionDestinationLockKey($mission);
+
+        // Lock TTL must stay >= ProcessFleetArrival::$timeout so a long battle cannot
+        // outlive the lock and let another worker observe uncommitted writes.
+        $lock = Cache::lock($lockKey, self::DESTINATION_LOCK_TTL);
+        $callback = function () use ($mission, $lockKey) {
+            $currentTime = (int) Date::now()->timestamp;
+
+            foreach ($this->getDueHoldArrivalMissionsForDestination($mission, $currentTime) as $holdMission) {
+                retry(3, function () use ($holdMission, $lockKey): void {
+                    DB::transaction(function () use ($holdMission, $lockKey): void {
+                        $this->updateMissionAtDestination($holdMission, $lockKey);
+                    });
+                }, 50);
+            }
+
+            foreach ($this->getDueCompletionMissionsForDestination($mission, $currentTime) as $arrivalMission) {
+                retry(3, function () use ($arrivalMission, $lockKey): void {
+                    DB::transaction(function () use ($arrivalMission, $lockKey): void {
+                        $this->updateMissionAtDestination($arrivalMission, $lockKey);
+                    });
+                }, 50);
+            }
+        };
+
+        if ($blockSeconds > 0) {
+            $lock->block($blockSeconds, $callback);
+        } else {
+            $acquired = $lock->get($callback);
+            if ($acquired === false) {
+                throw new LockTimeoutException();
+            }
+        }
+    }
+
+    /**
+     * Process a due mission only while it still belongs to the destination this worker
+     * holds the lock for. A mission can be redirected to a different destination mid-batch
+     * (e.g. a fleet targeting a moon that another mission in this same batch just destroyed).
+     * Processing it here would resolve it against its new destination under the wrong lock,
+     * racing a worker that legitimately holds that destination. Skip it instead; its own
+     * re-synced arrival job processes it under the correct lock.
+     */
+    private function updateMissionAtDestination(FleetMission $mission, string $lockKey): void
+    {
+        $current = FleetMission::find($mission->id);
+        if ($current === null) {
+            return;
+        }
+
+        if ($this->getMissionDestinationLockKey($current) !== $lockKey) {
+            return;
+        }
+
+        $this->updateMission($current);
+    }
+
+    /**
+     * Process overdue fleet arrivals after downtime.
+     */
+    public function processMissedMissionEvents(int $limit = 100): int
+    {
+        $currentTime = Date::now()->timestamp;
+
+        $missions = FleetMission::query()
+            ->where('canceled', 0)
+            ->where(function (Builder $query) use ($currentTime) {
+                $query->where(function (Builder $holdQuery) use ($currentTime) {
+                    $holdQuery->where('mission_type', 5)
+                        ->whereNull('parent_id')
+                        ->where('processed_hold', 0)
+                        ->whereNotNull('time_holding')
+                        ->where('time_holding', '>', 0)
+                        ->whereRaw('(time_arrival - time_holding) <= ?', [$currentTime]);
+                })->orWhere(function (Builder $arrivalQuery) use ($currentTime) {
+                    $arrivalQuery->where('processed', 0)
+                        ->where(function (Builder $query) use ($currentTime) {
+                            $query->where(function (Builder $query) use ($currentTime) {
+                                $query->where(function (Builder $query) {
+                                    $query->whereNull('time_holding')
+                                        ->orWhere('time_holding', 0)
+                                        ->orWhere(function (Builder $query) {
+                                            $query->where('mission_type', 5)
+                                                ->whereNull('parent_id');
+                                        });
+                                })->where('time_arrival', '<=', $currentTime);
+                            })->orWhere(function (Builder $query) use ($currentTime) {
+                                $query->where('mission_type', '!=', 5)
+                                    ->whereNotNull('time_holding')
+                                    ->where('time_holding', '>', 0)
+                                    ->whereRaw('(time_arrival + time_holding) <= ?', [$currentTime]);
+                            });
+                        });
+                });
+            })
+            ->orderBy('time_arrival')
+            ->orderBy('time_arrival_ms')
+            ->orderBy('id')
+            ->limit(max(1, $limit))
+            ->get();
+
+        $processedDestinations = 0;
+        $handledKeys = [];
+
+        foreach ($missions as $mission) {
+            $lockKey = $this->getMissionDestinationLockKey($mission);
+            if (isset($handledKeys[$lockKey])) {
+                continue;
+            }
+
+            $handledKeys[$lockKey] = true;
+
+            try {
+                $this->processDueMissionEventsForMission($mission);
+            } catch (LockTimeoutException) {
+                // A queue worker is already processing this destination (large battle in progress).
+                // Skip it this scheduler tick; the queue job will retry automatically.
+                Log::warning('Fleet destination lock busy in scheduler fallback, skipping', [
+                    'lock_key' => $lockKey,
+                    'mission_id' => $mission->id,
+                ]);
+                continue;
+            } catch (Throwable $e) {
+                Log::error('Error processing fleet destination in scheduler fallback: ' . $e->getMessage(), [
+                    'lock_key' => $lockKey,
+                    'mission_id' => $mission->id,
+                    'exception' => $e,
+                ]);
+                continue;
+            } finally {
+                gc_collect_cycles();
+            }
+
+            $processedDestinations++;
+        }
+
+        return $processedDestinations;
+    }
+
+    /**
+     * Determine the effective completion timestamp for a mission.
+     */
+    public function getMissionCompletionTime(FleetMission $mission): int
+    {
+        $isAcsDefendOutbound = ($mission->mission_type === 5 && $mission->parent_id === null);
+
+        if (!$isAcsDefendOutbound && $mission->time_holding !== null && $mission->time_holding > 0) {
+            return $mission->time_arrival + $mission->time_holding;
+        }
+
+        return $mission->time_arrival;
+    }
+
+    /**
+     * Determine the physical arrival timestamp for a mission.
+     */
+    public function getMissionPhysicalArrivalTime(FleetMission $mission): int
+    {
+        if ($mission->mission_type === 5 && $mission->parent_id === null && $mission->time_holding !== null) {
+            return $mission->time_arrival - $mission->time_holding;
+        }
+
+        return $mission->time_arrival;
+    }
+
+    /**
+     * Build the lock key used to serialize conflicting mission processing.
+     */
+    public function getMissionDestinationLockKey(FleetMission $mission): string
+    {
+        if ($mission->planet_id_to !== null) {
+            return 'fleet-destination:planet:' . $mission->planet_id_to;
+        }
+
+        return sprintf(
+            'fleet-destination:coords:%d:%d:%d:%d',
+            $mission->type_to,
+            $mission->galaxy_to ?? 0,
+            $mission->system_to ?? 0,
+            $mission->position_to ?? 0
+        );
+    }
+
+    /**
+     * Determine whether a mission should have delayed jobs scheduled.
+     */
+    private function missionShouldHaveScheduledJobs(FleetMission $mission): bool
+    {
+        return !$mission->canceled && !$mission->processed;
+    }
+
+    /**
+     * Determine whether a mission needs an additional physical-arrival trigger.
+     */
+    private function missionNeedsPhysicalArrivalJob(FleetMission $mission): bool
+    {
+        return $mission->mission_type === 5
+            && $mission->parent_id === null
+            && $mission->time_holding !== null
+            && $mission->time_holding > 0
+            && $mission->processed_hold === 0;
+    }
+
+    /**
+     * Return the existing job ID if it is already scheduled at $triggerTime, otherwise
+     * delete the stale job (if any) and dispatch a fresh one.
+     */
+    private function resolveOrReplaceJob(int $missionId, int|null $existingJobId, int $triggerTime): int|null
+    {
+        if ($existingJobId !== null && $this->jobExistsAt($existingJobId, $triggerTime)) {
+            return $existingJobId;
+        }
+
+        if ($existingJobId !== null) {
+            $this->deleteQueuedJobById($existingJobId);
+        }
+
+        $mission = FleetMission::find($missionId);
+        if ($mission === null) {
+            return null;
+        }
+
+        return $this->dispatchMissionArrivalJob($mission, $triggerTime);
+    }
+
+    /**
+     * Check whether a queued job with the given ID is still pending at the expected time.
+     */
+    private function jobExistsAt(int $jobId, int $scheduledAt): bool
+    {
+        $table = $this->queueTableName();
+        if ($table === null) {
+            return false;
+        }
+
+        return DB::table($table)
+            ->where('id', $jobId)
+            ->whereNull('reserved_at')
+            ->where('available_at', $scheduledAt)
+            ->exists();
+    }
+
+    /**
+     * Choose the arrival queue lane for a mission. Outbound combat missions whose
+     * processing can run a large battle go to the heavy lane; everything else — and
+     * every return mission (which only delivers resources home) — goes to the light
+     * lane, which has a dedicated worker pool that battles never occupy.
+     */
+    public function arrivalQueueForMission(FleetMission $mission): string
+    {
+        if ($mission->parent_id === null && in_array($mission->mission_type, self::HEAVY_MISSION_TYPES, true)) {
+            return self::ARRIVAL_QUEUE_NAME_HEAVY;
+        }
+
+        return self::ARRIVAL_QUEUE_NAME;
+    }
+
+    /**
+     * Dispatch the delayed arrival job and return the queued database job ID when available.
+     */
+    private function dispatchMissionArrivalJob(FleetMission $mission, int $triggerTime): int|null
+    {
+        if ($this->queueDriverDoesNotSupportDelays()) {
+            return null;
+        }
+
+        $jobId = Queue::laterOn(
+            $this->arrivalQueueForMission($mission),
+            Date::createFromTimestamp($triggerTime),
+            new ProcessFleetArrival($mission->id)
+        );
+
+        return is_numeric($jobId) ? (int) $jobId : null;
+    }
+
+    /**
+     * Delete a pending queued job by its jobs-table ID.
+     */
+    private function deleteQueuedJobById(int $jobId): void
+    {
+        if ($this->queueTableName() === null) {
+            return;
+        }
+
+        DB::table($this->queueTableName())
+            ->where('id', $jobId)
+            ->whereNull('reserved_at')
+            ->delete();
+    }
+
+    /**
+     * Get due ACS Defend physical-arrival message events for a destination.
+     *
+     * @return Collection<int, FleetMission>
+     */
+    private function getDueHoldArrivalMissionsForDestination(FleetMission $mission, int $currentTime): Collection
+    {
+        /** @var Collection<int, FleetMission> */
+        return $this->applyDestinationScope(FleetMission::query(), $mission)
+            ->where('mission_type', 5)
+            ->whereNull('parent_id')
+            ->where('canceled', 0)
+            ->where('processed_hold', 0)
+            ->whereNotNull('time_holding')
+            ->where('time_holding', '>', 0)
+            ->whereRaw('(time_arrival - time_holding) <= ?', [$currentTime])
+            ->orderByRaw('(time_arrival - time_holding)')
+            ->orderByRaw('(time_arrival_ms - (time_holding * 1000))')
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * Get due completion events for a destination.
+     *
+     * @return Collection<int, FleetMission>
+     */
+    private function getDueCompletionMissionsForDestination(FleetMission $mission, int $currentTime): Collection
+    {
+        /** @var Collection<int, FleetMission> */
+        return $this->applyDestinationScope(FleetMission::query(), $mission)
+            ->where('canceled', 0)
+            ->where('processed', 0)
+            ->where(function (Builder $query) use ($currentTime) {
+                $query->where(function (Builder $query) use ($currentTime) {
+                    $query->where(function (Builder $query) {
+                        $query->whereNull('time_holding')
+                            ->orWhere('time_holding', 0)
+                            ->orWhere(function (Builder $query) {
+                                $query->where('mission_type', 5)
+                                    ->whereNull('parent_id');
+                            });
+                    })->where('time_arrival', '<=', $currentTime);
+                })->orWhere(function (Builder $query) use ($currentTime) {
+                    $query->where('mission_type', '!=', 5)
+                        ->whereNotNull('time_holding')
+                        ->where('time_holding', '>', 0)
+                        ->whereRaw('(time_arrival + time_holding) <= ?', [$currentTime]);
+                });
+            })
+            ->orderBy('time_arrival')
+            ->orderBy('time_arrival_ms')
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * Limit a fleet mission query to the same destination as the reference mission.
+     */
+    private function applyDestinationScope(Builder $query, FleetMission $mission): Builder
+    {
+        $query->where('type_to', $mission->type_to)
+            ->where('galaxy_to', $mission->galaxy_to)
+            ->where('system_to', $mission->system_to)
+            ->where('position_to', $mission->position_to);
+
+        if ($mission->planet_id_to !== null) {
+            $query->where('planet_id_to', $mission->planet_id_to);
+        } else {
+            $query->whereNull('planet_id_to');
+        }
+
+        return $query;
+    }
+
+    /**
+     * Determine whether the configured queue driver supports delayed processing.
+     */
+    private function queueDriverDoesNotSupportDelays(): bool
+    {
+        $connection = config('queue.default');
+        $driver = config("queue.connections.{$connection}.driver");
+
+        return in_array($driver, ['null', 'sync'], true);
+    }
+
+    /**
+     * Resolve the jobs-table name for the active database queue connection.
+     */
+    private function queueTableName(): string|null
+    {
+        $connection = config('queue.default');
+        $driver = config("queue.connections.{$connection}.driver");
+
+        if ($driver !== 'database') {
+            return null;
+        }
+
+        return config("queue.connections.{$connection}.table", 'jobs');
     }
 }

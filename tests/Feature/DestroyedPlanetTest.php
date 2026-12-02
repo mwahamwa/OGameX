@@ -161,7 +161,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
      */
     public function testAttackEspionageAndTransportAllowedOnDestroyedPlanet(): void
     {
-        $foreignPlanet = $this->createForeignPlanet();
+        $foreignPlanet = $this->getNearbyForeignCleanPlanet();
         $foreignPlanet->addResources(new Resources(1000, 1000, 1000, 0));
         $coords = $foreignPlanet->getPlanetCoordinates();
 
@@ -197,7 +197,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
      */
     public function testAttackFightsDefenseOnDestroyedPlanet(): void
     {
-        $foreignPlanet = $this->createForeignPlanet();
+        $foreignPlanet = $this->getNearbyForeignCleanPlanet();
         $foreignPlanet->addUnit('rocket_launcher', 50);
         $foreignPlanet->addResources(new Resources(10000, 10000, 10000, 0));
         $this->assertSame(50, $foreignPlanet->getObjectAmount('rocket_launcher'));
@@ -561,7 +561,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
      */
     public function testVacationModeDoesNotProtectDestroyedPlanet(): void
     {
-        $foreignPlanet = $this->createForeignPlanet();
+        $foreignPlanet = $this->getNearbyForeignCleanPlanet();
         $coords = $foreignPlanet->getPlanetCoordinates();
 
         $formerOwner = $foreignPlanet->getPlayer();
@@ -616,7 +616,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $abandonedId = $abandonedPlanet->getPlanetId();
         $abandonedCoords = $abandonedPlanet->getPlanetCoordinates();
 
-        $foreignPlanet = $this->createForeignPlanet();
+        $foreignPlanet = $this->getNearbyForeignCleanPlanet();
         $foreignPlayer = $foreignPlanet->getPlayer();
         if ($foreignPlayer === null) {
             $this->fail('Foreign player is null.');
@@ -758,6 +758,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $mission->mission_type = 1; // Attack
         $mission->time_departure = $now;
         $mission->time_arrival = $now + 100;
+        $mission->time_arrival_ms = ($now + 100) * 1000;
         $mission->battlecruiser = 5;
         $mission->metal = 1000;
         $mission->crystal = 500;
@@ -776,7 +777,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
 
         // Process mission arrival
         $fleetMissionService = resolve(FleetMissionService::class);
-        $fleetMissionService->updateMission($mission);
+        $fleetMissionService->processDueMissionEventsForMission($mission);
 
         // Verify parent mission marked processed
         $mission->refresh();
@@ -799,7 +800,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
 
         // Fast forward to return mission arrival
         Date::setTestNow(Date::createFromTimestamp($returnMission->time_arrival + 1));
-        $fleetMissionService->updateMission($returnMission);
+        $fleetMissionService->processDueMissionEventsForMission($returnMission);
 
         $returnMission->refresh();
         $this->assertEquals(1, $returnMission->processed);
@@ -815,6 +816,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
     {
         $this->assertNotNull($this->secondPlanetService);
         $parentPlanet = $this->secondPlanetService;
+        $parentCoords = $parentPlanet->getPlanetCoordinates();
 
         $planetServiceFactory = resolve(PlanetServiceFactory::class);
         $moon = $planetServiceFactory->createMoonForPlanet($parentPlanet, 2000000, 20);
@@ -842,6 +844,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $mission->mission_type = 3; // Transport
         $mission->time_departure = $now;
         $mission->time_arrival = $now + 100;
+        $mission->time_arrival_ms = ($now + 100) * 1000;
         $mission->small_cargo = 2;
         $mission->metal = 5000;
         $mission->crystal = 2000;
@@ -864,7 +867,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         Date::setTestNow(Date::createFromTimestamp($now + 101));
 
         $fleetMissionService = resolve(FleetMissionService::class);
-        $fleetMissionService->updateMission($mission);
+        $fleetMissionService->processDueMissionEventsForMission($mission);
 
         $mission->refresh();
         $this->assertEquals(1, $mission->processed);
@@ -904,6 +907,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $m1->mission_type = 3;
         $m1->time_departure = $now - 100;
         $m1->time_arrival = $now - 10; // Arrives 2nd
+        $m1->time_arrival_ms = ($now - 10) * 1000;
         $m1->small_cargo = 1;
         $m1->processed = 0;
         $m1->canceled = 0;
@@ -924,6 +928,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $m2->mission_type = 3;
         $m2->time_departure = $now - 100;
         $m2->time_arrival = $now - 30; // Arrives 1st (earliest)
+        $m2->time_arrival_ms = ($now - 30) * 1000;
         $m2->small_cargo = 1;
         $m2->processed = 0;
         $m2->canceled = 0;
@@ -944,6 +949,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $m3->mission_type = 3;
         $m3->time_departure = $now - 100;
         $m3->time_arrival = $now - 20; // Arrives between m2 and m1
+        $m3->time_arrival_ms = ($now - 20) * 1000;
         $m3->small_cargo = 1;
         $m3->processed = 0;
         $m3->canceled = 0;

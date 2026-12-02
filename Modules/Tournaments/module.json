@@ -1,0 +1,15 @@
+{
+    "name": "Tournaments",
+    "alias": "tournaments",
+    "description": "Seasonal tournaments, leaderboards, and seasonal titles module for OGameX.",
+    "keywords": [
+        "ogamex",
+        "tournaments",
+        "seasons"
+    ],
+    "priority": 0,
+    "providers": [
+        "Modules\\Tournaments\\Providers\\TournamentsServiceProvider"
+    ],
+    "files": []
+}

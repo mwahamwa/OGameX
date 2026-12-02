@@ -4,10 +4,10 @@
         <thead>
         <tr>
             <th>{{ __('t_ingame.techtree.col_level') }}</th>
+            <th>{{ __('t_ingame.techtree.col_protected_percent') }}</th>
             <th>{{ __('t_ingame.techtree.storage_capacity') }}</th>
             <th>{{ __('t_ingame.techtree.col_difference') }}</th>
             <th>{{ __('t_ingame.techtree.col_diff_per_level') }}</th>
-            <th>{{ __('t_ingame.techtree.col_protected_percent') }}</th>
         </tr>
         </thead>
         <tbody>
@@ -16,6 +16,9 @@
                                     current
                                     @endif">
                 <td class="level" data-value="{{ $record['level'] }}">{{ $record['level'] }}</td>
+                <td class="protected" data-value="{{ $record['protected'] }}">
+                    {{ $record['protected'] }}
+                </td>
                 <td class="capacity" data-value="{{ $record['storage'] }}">
                     {{ \OGame\Facades\AppUtil::formatNumberLong($record['storage']) }}
                 </td>
@@ -24,9 +27,6 @@
                 </td>
                 <td class="capacity_level_difference" data-value="{{ $record['storage_difference_per_level'] }}">
                     {{ \OGame\Facades\AppUtil::formatNumberLong($record['storage_difference_per_level']) }}
-                </td>
-                <td class="protection" data-value="{{ $record['protected'] }}">
-                    {{ $record['protected'] }}
                 </td>
             </tr>
         @endforeach

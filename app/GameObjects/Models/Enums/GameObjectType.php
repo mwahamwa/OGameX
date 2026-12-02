@@ -31,4 +31,14 @@ enum GameObjectType: string
      * Represents a research/technology object.
      */
     case Research = 'research';
+
+    /**
+     * Represents a lifeform building object.
+     */
+    case LifeformBuilding = 'lifeform_building';
+
+    /**
+     * Represents a lifeform tech/research object.
+     */
+    case LifeformTech = 'lifeform_tech';
 }

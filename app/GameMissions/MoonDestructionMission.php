@@ -7,6 +7,7 @@ use OGame\Enums\FleetMissionStatus;
 use OGame\Enums\FleetSpeedType;
 use OGame\GameMessages\FleetLostContact;
 use OGame\GameMessages\MoonDestroyed;
+use OGame\GameMessages\MoonDestructionBothDestroyed;
 use OGame\GameMessages\MoonDestructionCatastrophic;
 use OGame\GameMessages\MoonDestructionFailure;
 use OGame\GameMessages\MoonDestructionMissionFailed;
@@ -25,6 +26,9 @@ use OGame\Models\FleetMission;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
 use OGame\Services\DebrisFieldService;
+use OGame\Services\HallOfFameService;
+use OGame\Services\HonorPointsService;
+use OGame\Services\MilitaryStatisticsService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
 use RuntimeException;
@@ -82,6 +86,11 @@ class MoonDestructionMission extends GameMission
         // If target player is in vacation mode, the mission is not possible.
         if ($vacationCheck = $this->checkTargetVacationMode($targetMoon)) {
             return $vacationCheck;
+        }
+
+        // Target player under newbie protection cannot have moon destroyed
+        if ($noobCheck = $this->checkNewbieProtection($planet, $targetMoon)) {
+            return $noobCheck;
         }
 
         // If all checks pass, the mission is possible
@@ -188,8 +197,25 @@ class MoonDestructionMission extends GameMission
                             'coordinates' => $coordinates,
                         ]);
                     } else {
-                        // Fleet survived - create return mission with surviving units
-                        $this->startReturn($defendMission, new Resources(0, 0, 0, 0), $fleetResult->unitsResult);
+                        // Fleet survived - update the outbound ACS defend mission in place
+                        // (without spawning a duplicate return mission via startReturn).
+                        $originalUnits = $this->fleetMissionService->getFleetUnits($defendMission);
+                        foreach ($originalUnits->units as $unit) {
+                            if (!($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_'))) {
+                                $defendMission->{$unit->unitObject->machine_name} = 0;
+                            }
+                        }
+
+                        $customShips = [];
+                        foreach ($fleetResult->unitsResult->units as $unit) {
+                            if ($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_')) {
+                                $customShips[$unit->unitObject->id] = $unit->amount;
+                            } else {
+                                $defendMission->{$unit->unitObject->machine_name} = $unit->amount;
+                            }
+                        }
+                        $defendMission->custom_ships = $customShips !== [] ? $customShips : null;
+                        $defendMission->save();
                     }
                 }
             }
@@ -201,8 +227,19 @@ class MoonDestructionMission extends GameMission
         $debrisFieldService->appendResources($battleResult->debris);
         $debrisFieldService->save();
 
+        // Calculate and award honor points for attacker and defender
+        $honorPointsService = resolve(HonorPointsService::class);
+        $honorResult = $honorPointsService->calculateBattleHonorPoints(
+            $attackerPlayer,
+            $targetMoonPlayer,
+            $battleResult->attackerResourceLoss->sum(),
+            $battleResult->defenderResourceLoss->sum()
+        );
+        $attackerPlayer->addHonorPoints($honorResult['attacker']);
+        $targetMoonPlayer->addHonorPoints($honorResult['defender']);
+
         // Create battle report
-        $reportId = $this->createBattleReport($attackerPlayer, $targetMoon, $battleResult);
+        $reportId = $this->createBattleReport($attackerPlayer, $targetMoon, $battleResult, $honorResult);
 
         // Only proceed with a moon destruction attempt when the attacker actually wins the
         // preceding battle. Draws still leave attacker ships alive, but must not trigger MD.
@@ -282,8 +319,19 @@ class MoonDestructionMission extends GameMission
 
         // Update surviving units if all Deathstars are lost
         if ($allDeathstarsLost) {
+            // Track military statistics for lost Deathstars
+            $militaryStatisticsService = resolve(MilitaryStatisticsService::class);
+            $attackerPlayer = $this->playerServiceFactory->make($mission->user_id, true);
+
             foreach ($survivingUnits->units as $unit) {
                 if ($unit->unitObject->machine_name === 'deathstar') {
+                    // Calculate lost points before zeroing the amount
+                    $lostPoints = $militaryStatisticsService->calculateMilitaryPointsFromMachineName('deathstar', $unit->amount);
+                    if ($lostPoints > 0) {
+                        $user = $attackerPlayer->getUser();
+                        $militaryStatisticsService->addLostPoints($user, $lostPoints);
+                    }
+
                     $unit->amount = 0;
                     break;
                 }
@@ -293,12 +341,57 @@ class MoonDestructionMission extends GameMission
         $mission->processed = 1;
         $mission->save();
 
-        if ($moonDestroyed) {
+        if ($moonDestroyed && $allDeathstarsLost) {
+            $this->handleMoonAndDeathstarsDestroyed($mission, $targetMoon, $survivingUnits, $destructionChance, $lossChance);
+        } elseif ($moonDestroyed) {
             $this->handleMoonDestructionSuccess($mission, $targetMoon, $survivingUnits, $destructionChance, $lossChance);
         } elseif ($allDeathstarsLost) {
             $this->handleCatastrophicFailure($mission, $targetMoon, $destructionChance, $lossChance);
         } else {
             $this->handleMoonDestructionFailure($mission, $targetMoon, $survivingUnits, $destructionChance, $lossChance);
+        }
+    }
+
+    private function handleMoonAndDeathstarsDestroyed(FleetMission $mission, PlanetService $targetMoon, UnitCollection $survivingUnits, float $destructionChance, float $lossChance): void
+    {
+        $attackerPlayer = $this->playerServiceFactory->make($mission->user_id, true);
+        $defenderPlayer = $targetMoon->getPlayer();
+        if ($defenderPlayer === null) {
+            throw new RuntimeException('Moon Destruction target moon has no owner.');
+        }
+        $moonName = $targetMoon->getPlanetName();
+        $moonCoords = $targetMoon->getPlanetCoordinates()->asString();
+
+        // Destroy the moon within a transaction
+        DB::transaction(function () use ($targetMoon) {
+            // Redirect all fleets targeting this moon to the parent planet
+            $this->redirectFleetsFromMoon($targetMoon);
+
+            // Delete the moon (this will cascade to buildings, units, queues)
+            $targetMoon->permanentlyDeletePlanet();
+        });
+
+        $mission->refresh();
+
+        // Send double destruction message to attacker
+        $this->messageService->sendSystemMessageToPlayer($attackerPlayer, MoonDestructionBothDestroyed::class, [
+            'moon_name' => $moonName,
+            'moon_coords' => '[coordinates]' . $moonCoords . '[/coordinates]',
+            'destruction_chance' => number_format($destructionChance, 2) . '%',
+            'loss_chance' => number_format($lossChance, 2) . '%',
+        ]);
+
+        // Send notification to moon owner
+        $this->messageService->sendSystemMessageToPlayer($defenderPlayer, MoonDestroyed::class, [
+            'moon_name' => $moonName,
+            'moon_coords' => '[coordinates]' . $moonCoords . '[/coordinates]',
+            'attacker_name' => $attackerPlayer->getUsername(),
+        ]);
+
+        // If attacker had other surviving non-deathstar units, create return mission
+        if ($survivingUnits->getAmount() > 0) {
+            $totalResources = new Resources($mission->metal, $mission->crystal, $mission->deuterium, 0);
+            $this->startReturn($mission, $totalResources, $survivingUnits);
         }
     }
 
@@ -432,11 +525,20 @@ class MoonDestructionMission extends GameMission
         ]);
     }
 
-    private function createBattleReport(PlayerService $attackPlayer, PlanetService $defenderMoon, BattleResult $battleResult): int
+    /**
+     * Creates a battle report for the given battle result.
+     *
+     * @param PlayerService $attackPlayer The player who initiated the attack.
+     * @param PlanetService $defenderMoon The moon that was attacked.
+     * @param BattleResult $battleResult The result of the battle.
+     * @param array{attacker: int, defender: int} $honorResult Honor points gained/lost by attacker and defender.
+     * @return int
+     */
+    private function createBattleReport(PlayerService $attackPlayer, PlanetService $defenderMoon, BattleResult $battleResult, array $honorResult): int
     {
         $defenderPlayer = $defenderMoon->getPlayer();
         if ($defenderPlayer === null) {
-            throw new RuntimeException('Moon Destruction battle report defender moon has no owner.');
+            throw new RuntimeException('Battle report defender moon has no owner.');
         }
 
         $report = new BattleReport();
@@ -450,6 +552,10 @@ class MoonDestructionMission extends GameMission
             'moon_existed' => true,
             'moon_chance' => 0,
             'moon_created' => false,
+            'honor' => [
+                ['side' => 'defender', 'points' => $honorResult['defender']],
+                ['side' => 'attacker', 'points' => $honorResult['attacker']],
+            ],
             'tactical_retreat' => [
                 'ratio' => $battleResult->tacticalRetreatRatio,
                 'attacker_points' => $battleResult->tacticalRetreatAttackerPoints,
@@ -464,7 +570,7 @@ class MoonDestructionMission extends GameMission
             ],
         ];
 
-        $report->attacker = [
+        $report->attacker = array_merge([
             'player_id' => $attackPlayer->getId(),
             'resource_loss' => $battleResult->attackerResourceLoss->sum(),
             'units' => $battleResult->attackerUnitsStart->toArray(),
@@ -472,7 +578,8 @@ class MoonDestructionMission extends GameMission
             'shielding_technology' => $battleResult->attackerShieldLevel,
             'armor_technology' => $battleResult->attackerArmorLevel,
             'planet_id' => $battleResult->attackerPlanetId,
-        ];
+            'honor_points' => $honorResult['attacker'],
+        ], $this->buildAttackerPlanetSnapshot($battleResult->attackerPlanetId));
 
         $report->defender = [
             'player_id' => $defenderPlayer->getId(),
@@ -481,6 +588,7 @@ class MoonDestructionMission extends GameMission
             'weapon_technology' => $battleResult->defenderWeaponLevel,
             'shielding_technology' => $battleResult->defenderShieldLevel,
             'armor_technology' => $battleResult->defenderArmorLevel,
+            'honor_points' => $honorResult['defender'],
         ];
 
         $report->loot = [
@@ -518,6 +626,10 @@ class MoonDestructionMission extends GameMission
 
         $report->rounds = $rounds;
         $report->save();
+
+        // Evaluate and record to Hall of Fame if eligible
+        $hallOfFameService = resolve(HallOfFameService::class);
+        $hallOfFameService->evaluateAndRecord($report, 'moon_destruction');
 
         return $report->id;
     }

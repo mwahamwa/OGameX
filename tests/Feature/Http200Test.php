@@ -33,6 +33,7 @@ class Http200Test extends IsolatedAccountTestCase
             '/shop',
             '/buddies',
             '/rewards',
+            '/productionqueue',
             '/highscore',
         ];
 

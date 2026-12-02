@@ -1,0 +1,67 @@
+<?php
+
+namespace OGame\Listeners;
+
+use Modules\GalacticEvents\Services\GalaxyAnomalyService;
+use Modules\ProjectOrion\Services\ControlCenterService;
+use Modules\ProjectOrion\Services\LithiumService;
+use Modules\ProjectOrion\Services\OrionAnomalyService;
+use Modules\ProjectOrion\Services\OrionGroupService;
+use OGame\Factories\PlanetServiceFactory;
+use OGame\Factories\PlayerServiceFactory;
+use OGame\Services\AllianceJumpBeaconService;
+use OGame\Services\BuildingQueueService;
+use OGame\Services\LifeformService;
+use OGame\Services\PlayerService;
+use OGame\Services\ResearchQueueService;
+use OGame\Services\UnitQueueService;
+
+/**
+ * Reset in-memory application state and cached singletons after each Octane request.
+ */
+class OctaneResetStateListener
+{
+    /**
+     * Handle the event.
+     *
+     * @param mixed $event
+     * @return void
+     */
+    public function handle(mixed $event = null): void
+    {
+        // 1. Forget request-scoped PlayerService instance
+        app()->forgetInstance(PlayerService::class);
+
+        // 2. Clear factory instance caches
+        if (app()->bound(PlayerServiceFactory::class)) {
+            app(PlayerServiceFactory::class)->clearInstances();
+        }
+
+        if (app()->bound(PlanetServiceFactory::class)) {
+            app(PlanetServiceFactory::class)->clearInstances();
+        }
+
+        // 3. Clear in-memory static caches
+        AllianceJumpBeaconService::clearCache();
+        LifeformService::clearCache();
+        BuildingQueueService::clearCache();
+        UnitQueueService::clearCache();
+        ResearchQueueService::clearCache();
+        PlayerService::clearFleetSlotCache();
+        if (app()->bound(ControlCenterService::class)) {
+            ControlCenterService::clearCache();
+        }
+        if (app()->bound(LithiumService::class)) {
+            LithiumService::clearCache();
+        }
+        if (app()->bound(OrionAnomalyService::class)) {
+            OrionAnomalyService::clearCache();
+        }
+        if (app()->bound(OrionGroupService::class)) {
+            OrionGroupService::clearCache();
+        }
+        if (class_exists(GalaxyAnomalyService::class)) {
+            GalaxyAnomalyService::clearCache();
+        }
+    }
+}

@@ -56,7 +56,7 @@
                                 title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.no_moon_building') }}"
                             @elseif (!$building->enough_resources)
                                 data-status="disabled"
-                                title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.not_enough_resources') }}"
+                                title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.not_enough_resources') }}@if (!empty($building->time_until_resources_formatted))<br/>{{ __('t_ingame.buildings.construction_possible_in', ['time' => $building->time_until_resources_formatted]) }}@endif"
                             @elseif ($build_queue_max)
                                 data-status="disabled"
                                 title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.queue_full') }}"
@@ -82,6 +82,19 @@
                                         class="upgrade tooltip hideOthers js_hideTipOnMobile"
                                         aria-label="{{ __('t_ingame.buildings.expand_button', ['title' => $building->object->title, 'level' => $building->current_level + 1]) }}" title="{{ __('t_ingame.buildings.expand_button', ['title' => $building->object->title, 'level' => $building->current_level + 1]) }}"
                                         data-technology="{{ $building->object->id }}" @if (!$building->object->consumesPlanetField) data-is-spaceprovider="1" @else data-is-spaceprovider="" @endif @if ($building->uses_last_field) data-is-last-field="1" @endif>
+                                </button>
+                                <button
+                                        class="buildmulti tooltip js_hideTipOnMobile"
+                                        title="+5 ({{ $building->object->title }})"
+                                        data-technology="{{ $building->object->id }}">+5
+                                </button>
+                            @endif
+                            @if ($building->current_level > 0 && !$build_queue_max && !$is_in_vacation_mode && !in_array($building->object->type, [\OGame\GameObjects\Models\Enums\GameObjectType::Ship, \OGame\GameObjects\Models\Enums\GameObjectType::Defense]))
+                                <button
+                                        class="demolish tooltip js_hideTipOnMobile"
+                                        title="{{ __('t_facilities.demolish') }} ({{ $building->object->title }})"
+                                        data-technology="{{ $building->object->id }}"
+                                        data-confirm="{{ str_replace('TECHNOLOGY_NAME', $building->object->title, __('t_ingame.buildings.loca_demolish')) }}">▼
                                 </button>
                             @endif
                             @if ($building->currently_building)
@@ -138,7 +151,7 @@
                     <script type="text/javascript">
                         var scheduleBuildListEntryUrl = '{{ route('resources.addbuildrequest.post') }}';
                         var LOCA_ERROR_INQUIRY_NOT_WORKED_TRYAGAIN = @json(__('t_ingame.buildings.last_inquiry_error'));
-                        redirectPremiumLink = '#TODO_index.php?page=premium&showDarkMatter=1'
+                        redirectPremiumLink = '{{ route('premium.index', ['showDarkMatter' => 1]) }}'
                         var planetMoveInProgress = {{ $planet_move_in_progress ? 'true' : 'false' }};
                     </script>
                 </div>
@@ -159,8 +172,8 @@
             ]) !!};
 
             var technologyDetailsEndpoint = "{{ route('resources.ajax') }}";
-            var selectCharacterClassEndpoint = "#TODO_page=ingame&component=characterclassselection&characterClassId=CHARACTERCLASSID&action=selectClass&ajax=1&asJson=1";
-            var deselectCharacterClassEndpoint = "#TODO_page=ingame&component=characterclassselection&characterClassId=CHARACTERCLASSID&action=deselectClass&ajax=1&asJson=1";
+            var selectCharacterClassEndpoint = "{{ route('characterclass.select') }}?characterClassId=CHARACTERCLASSID";
+            var deselectCharacterClassEndpoint = "{{ route('characterclass.deselect') }}";
 
             var technologyDetails = new TechnologyDetails({
                 technologyDetailsEndpoint: technologyDetailsEndpoint,

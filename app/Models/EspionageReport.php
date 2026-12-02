@@ -22,7 +22,8 @@ use Illuminate\Support\Carbon;
  * @property array<string, int> $ships
  * @property array<string, int> $defense
  * @property int|null $counter_espionage_chance
- * @property array<string, string> $player_info
+ * @property int|null $activity_minutes
+ * @property array<string, mixed> $player_info
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  * @property-read User|null $planetUserId

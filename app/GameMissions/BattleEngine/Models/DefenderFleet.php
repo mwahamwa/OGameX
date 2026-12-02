@@ -40,7 +40,17 @@ class DefenderFleet
     /**
      * @var FleetMission|null The fleet mission (null for planet owner's stationary forces).
      */
-    public ?FleetMission $fleetMission;
+    public FleetMission|null $fleetMission = null;
+
+    /**
+     * @var bool Whether this fleet represents the planet owner's stationary forces.
+     */
+    public bool $isPlanetOwner = false;
+
+    /**
+     * @var float Additional combat stat multiplier (e.g. Project Orion Tactical Coordination Hub).
+     */
+    public float $combatBonusMultiplier = 1.0;
 
     /**
      * Create a DefenderFleet from a planet's stationary forces.

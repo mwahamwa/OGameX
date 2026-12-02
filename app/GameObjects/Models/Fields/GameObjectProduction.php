@@ -3,11 +3,14 @@
 namespace OGame\GameObjects\Models\Fields;
 
 use Closure;
+use OGame\Enums\AllianceClass;
 use OGame\Models\{
     ProductionIndex,
+    Resource,
 };
 use OGame\Services\{
     CharacterClassService,
+    LifeformService,
     PlanetService,
     PlayerService,
 };
@@ -133,6 +136,8 @@ class GameObjectProduction
         $this->calculateCrawlerProduction($productionIndex);
         $this->calculateCommandingStaff($productionIndex);
         $this->calculateItems($productionIndex);
+        $this->calculateLifeforms($productionIndex);
+        $this->calculateAllianceClass($productionIndex);
         $this->calculateTotal($productionIndex);
 
         return $productionIndex;
@@ -554,8 +559,126 @@ class GameObjectProduction
      */
     private function calculateItems(ProductionIndex $productionIndex): void
     {
-        // TODO: when items are added into the game
-        //   - do items affect officer bonuses? or any other bonuses?
+        if (empty($this->planetService)) {
+            return;
+        }
+
+        $activeItems = $this->planetService->getActiveItems();
+        foreach ($activeItems as $activeItem) {
+            $percent = $activeItem->percentage / 100;
+
+            if ($activeItem->item_type === 'booster_metal' && $productionIndex->mine->metal->get() > 0) {
+                $productionIndex->items->metal->add(
+                    new Resource(floor(($productionIndex->mine->metal->get() + $productionIndex->planet_slot->metal->get()) * $percent))
+                );
+            } elseif ($activeItem->item_type === 'booster_crystal' && $productionIndex->mine->crystal->get() > 0) {
+                $productionIndex->items->crystal->add(
+                    new Resource(floor(($productionIndex->mine->crystal->get() + $productionIndex->planet_slot->crystal->get()) * $percent))
+                );
+            } elseif ($activeItem->item_type === 'booster_deuterium' && $productionIndex->mine->deuterium->get() > 0) {
+                $productionIndex->items->deuterium->add(
+                    new Resource(floor(($productionIndex->mine->deuterium->get() + $productionIndex->planet_slot->deuterium->get()) * $percent))
+                );
+            } elseif ($activeItem->item_type === 'booster_energy' && $productionIndex->mine->energy->get() > 0) {
+                $productionIndex->items->energy->add(
+                    new Resource(floor($productionIndex->mine->energy->get() * $percent))
+                );
+            }
+        }
+    }
+
+    /**
+     * Calculates Lifeform production bonuses
+     *
+     * @param ProductionIndex $productionIndex
+     * @return void
+     */
+    private function calculateLifeforms(ProductionIndex $productionIndex): void
+    {
+        if (empty($this->planetService) || $this->planetService->isMoon()) {
+            return;
+        }
+
+        $planet = $this->planetService->getPlanet();
+
+        $lifeformService = app(LifeformService::class);
+        $bonuses = $lifeformService->getPlanetaryBonuses($planet);
+
+        $metalBonus = ($bonuses['metal_production'] ?? 0.0) + ($bonuses['all_mine_production'] ?? 0.0) + ($bonuses['all_production'] ?? 0.0);
+        $crystalBonus = ($bonuses['crystal_production'] ?? 0.0) + ($bonuses['all_mine_production'] ?? 0.0) + ($bonuses['all_production'] ?? 0.0);
+        $deuteriumBonus = ($bonuses['deuterium_production'] ?? 0.0) + ($bonuses['all_mine_production'] ?? 0.0) + ($bonuses['all_production'] ?? 0.0);
+        $energyBonus = ($bonuses['energy_production'] ?? 0.0);
+
+        if ($metalBonus > 0 && $productionIndex->mine->metal->get() > 0) {
+            $productionIndex->lifeforms->metal->set(
+                floor(
+                    ($productionIndex->mine->metal->get() + $productionIndex->planet_slot->metal->get())
+                    * $metalBonus
+                )
+            );
+        }
+
+        if ($crystalBonus > 0 && $productionIndex->mine->crystal->get() > 0) {
+            $productionIndex->lifeforms->crystal->set(
+                floor(
+                    ($productionIndex->mine->crystal->get() + $productionIndex->planet_slot->crystal->get())
+                    * $crystalBonus
+                )
+            );
+        }
+
+        if ($deuteriumBonus > 0 && $productionIndex->mine->deuterium->get() > 0) {
+            $productionIndex->lifeforms->deuterium->set(
+                floor(
+                    ($productionIndex->mine->deuterium->get() + $productionIndex->planet_slot->deuterium->get())
+                    * $deuteriumBonus
+                )
+            );
+        }
+
+        if ($energyBonus > 0 && $productionIndex->mine->energy->get() > 0) {
+            $productionIndex->lifeforms->energy->set(
+                floor($productionIndex->mine->energy->get() * $energyBonus)
+            );
+        }
+    }
+
+    /**
+     * Calculates alliance class bonuses.
+     * Trader: +5% mine production, +5% energy production
+     *
+     * @param ProductionIndex $productionIndex
+     * @return void
+     */
+    private function calculateAllianceClass(ProductionIndex $productionIndex): void
+    {
+        if (empty($this->playerService)) {
+            return;
+        }
+
+        $allianceClass = $this->playerService->getAllianceClass();
+        if ($allianceClass === AllianceClass::TRADER) {
+            if ($productionIndex->mine->metal->get() > 0) {
+                $productionIndex->alliance_class->metal->set(
+                    floor(($productionIndex->mine->metal->get() + $productionIndex->planet_slot->metal->get()) * 0.05)
+                );
+            }
+            if ($productionIndex->mine->crystal->get() > 0) {
+                $productionIndex->alliance_class->crystal->set(
+                    floor(($productionIndex->mine->crystal->get() + $productionIndex->planet_slot->crystal->get()) * 0.05)
+                );
+            }
+            if ($productionIndex->mine->deuterium->get() > 0) {
+                $productionIndex->alliance_class->deuterium->set(
+                    floor(($productionIndex->mine->deuterium->get() + $productionIndex->planet_slot->deuterium->get()) * 0.05)
+                );
+            }
+            if ($productionIndex->mine->energy->get() > 0) {
+                $productionIndex->alliance_class->energy->set(
+                    floor($productionIndex->mine->energy->get() * 0.05)
+                );
+            }
+        }
     }
 
     /**
@@ -576,5 +699,7 @@ class GameObjectProduction
         $productionIndex->total->add($productionIndex->crawler);
         $productionIndex->total->add($productionIndex->commanding_staff);
         $productionIndex->total->add($productionIndex->items);
+        $productionIndex->total->add($productionIndex->lifeforms);
+        $productionIndex->total->add($productionIndex->alliance_class);
     }
 }

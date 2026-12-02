@@ -58,8 +58,8 @@ class TechtreeTest extends IsolatedAccountTestCase
 
         $response = $this->get('ajax/techtree?tab=4&object_id=' . $object->id);
         // Assert that no prerequisites are met for any of the applications.
-        $response->assertSee('data-prerequisites-met="false"', false);
-        $response->assertDontSee('data-prerequisites-met="true"', false);
+        $response->assertSeeHtml('data-prerequisites-met="false"');
+        $response->assertDontSeeHtml('data-prerequisites-met="true"');
 
         // Set character class to Collector (required for Crawler)
         $player = $this->planetService->getPlayer();
@@ -98,8 +98,8 @@ class TechtreeTest extends IsolatedAccountTestCase
         $response = $this->get('ajax/techtree?tab=4&object_id=' . $object->id);
 
         // Assert that all prerequisites are now met for all applications.
-        $response->assertDontSee('data-prerequisites-met="false"', false);
-        $response->assertSee('data-prerequisites-met="true"', false);
+        $response->assertDontSeeHtml('data-prerequisites-met="false"');
+        $response->assertSeeHtml('data-prerequisites-met="true"');
     }
 
     /**
@@ -140,5 +140,133 @@ class TechtreeTest extends IsolatedAccountTestCase
                 $this->fail('AJAX techinfo applications page for "' . $nonDefenseObject->title . '"');
             }
         }
+    }
+
+    /**
+     * Verify that technology overview popups return HTTP 200 for all objects.
+     */
+    public function testTechtreeTechnologyPopupsHttp200(): void
+    {
+        foreach (ObjectService::getObjects() as $object) {
+            $response = $this->get(
+                'ajax/techtree?tab=3&object_id=' . $object->id
+            );
+
+            try {
+                $response->assertStatus(200);
+            } catch (AssertionFailedError $e) {
+                $this->fail(
+                    'AJAX technology page for "' .
+                    $object->title .
+                    '" does not return HTTP 200.'
+                );
+            }
+        }
+    }
+
+    /**
+     * Verify that technology requirements show their current status.
+     */
+    public function testTechtreeTechnologyPopupRequirementStatus(): void
+    {
+        $object = ObjectService::getObjectByMachineName('metal_mine');
+
+        $this->planetSetObjectLevel('deuterium_synthesizer', 0);
+        $this->playerSetResearchLevel('energy_technology', 0);
+
+        $response = $this->get(
+            'ajax/techtree?tab=3&object_id=' . $object->id
+        );
+
+        $response->assertStatus(200);
+        $response->assertSeeHtml('data-object="fusion_plant"');
+
+        $response->assertSeeHtmlInOrder([
+            'data-requirement="deuterium_synthesizer"',
+            'data-current-level="0"',
+            'data-required-level="5"',
+            'data-requirement-met="false"',
+        ]);
+
+        $response->assertSeeHtmlInOrder([
+            'data-requirement="energy_technology"',
+            'data-current-level="0"',
+            'data-required-level="3"',
+            'data-requirement-met="false"',
+        ]);
+
+        $this->planetSetObjectLevel('deuterium_synthesizer', 5);
+        $this->playerSetResearchLevel('energy_technology', 3);
+
+        $response = $this->get(
+            'ajax/techtree?tab=3&object_id=' . $object->id
+        );
+
+        $response->assertSeeHtmlInOrder([
+            'data-requirement="deuterium_synthesizer"',
+            'data-current-level="5"',
+            'data-required-level="5"',
+            'data-requirement-met="true"',
+        ]);
+
+        $response->assertSeeHtmlInOrder([
+            'data-requirement="energy_technology"',
+            'data-current-level="3"',
+            'data-required-level="3"',
+            'data-requirement-met="true"',
+        ]);
+    }
+
+    /**
+     * Verify that techinfo dynamic pagination works properly across ranges.
+     */
+    public function testTechtreeInfoPagination(): void
+    {
+        $metalMine = ObjectService::getObjectByMachineName('metal_mine');
+
+        // Test default pagination (start level 1, range 20)
+        $response = $this->get('ajax/techtree?tab=2&object_id=' . $metalMine->id);
+        $response->assertStatus(200);
+        $response->assertSeeHtml('techinfo-pagination');
+        $response->assertSeeHtml('1 - 20');
+        $response->assertSeeHtml('start_level=21');
+
+        // Test next slice (start level 21)
+        $responseNext = $this->get('ajax/techtree?tab=2&object_id=' . $metalMine->id . '&start_level=21');
+        $responseNext->assertStatus(200);
+        $responseNext->assertSeeHtml('21 - 40');
+        $responseNext->assertSeeHtml('start_level=1');
+        $responseNext->assertSeeHtml('start_level=41');
+
+        // Test high slice (start level 41)
+        $responseHigh = $this->get('ajax/techtree?tab=2&object_id=' . $metalMine->id . '&start_level=41');
+        $responseHigh->assertStatus(200);
+        $responseHigh->assertSeeHtml('41 - 60');
+    }
+
+    /**
+     * Verify that techtree pruning merges duplicate lower-level prerequisites
+     * and keeps Deathstar (214) / Reaper (218) compact and faithful.
+     */
+    public function testTechtreePrunesDuplicatePrerequisitesAndMatchesOfficialLevels(): void
+    {
+        $response214 = $this->get('ajax/techtree?tab=1&object_id=214');
+        $response214->assertStatus(200);
+        $response214->assertSeeHtml('techt214l1');
+        $response214->assertSeeHtml('techt114l6');
+        $response214->assertDontSeeHtml('techt114l3');
+        $response214->assertDontSeeHtml('techt113l3');
+
+        $response218 = $this->get('ajax/techtree?tab=1&object_id=218');
+        $response218->assertStatus(200);
+        $response218->assertSeeHtml('techt218l1');
+        $response218->assertSeeHtml('techt21l10');
+        $response218->assertDontSeeHtml('techt109l8');
+
+        $response124 = $this->get('ajax/techtree?tab=1&object_id=124');
+        $response124->assertStatus(200);
+        $response124->assertSeeHtml('techt31l3');
+        $response124->assertDontSeeHtml('techt31l1');
+        $response124->assertDontSeeHtml('techt31l2');
     }
 }

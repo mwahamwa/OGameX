@@ -27,8 +27,8 @@ class ShipyardMoonTest extends MoonTestCase
      */
     public function testCrawlerShownOnPlanetShipyard(): void
     {
-        // Build requirements for crawler: shipyard 4, combustion_drive 4, armor_technology 4, laser_technology 4
-        $this->planetSetObjectLevel('shipyard', 4);
+        // Build requirements for crawler: shipyard 5, combustion_drive 4, armor_technology 4, laser_technology 4
+        $this->planetSetObjectLevel('shipyard', 5);
         $this->playerSetResearchLevel('combustion_drive', 4);
         $this->playerSetResearchLevel('armor_technology', 4);
         $this->playerSetResearchLevel('laser_technology', 4);

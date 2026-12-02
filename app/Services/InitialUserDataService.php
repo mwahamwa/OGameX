@@ -20,7 +20,7 @@ class InitialUserDataService
         $tech->save();
 
         $playerService = $this->playerServiceFactory->make($user->id);
-        $planetNames = ['Homeworld', 'Colony'];
+        $planetNames = [__('Homeworld'), __('Colony')];
         for ($index = 0; $index < $this->settings->registrationPlanetAmount(); $index++) {
             $this->planetServiceFactory->createInitialPlanetForPlayer($playerService, $planetNames[$index === 0 ? 0 : 1]);
         }

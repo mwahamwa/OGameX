@@ -45,7 +45,7 @@
                     <script type="text/javascript">
                         var scheduleBuildListEntryUrl = '{{ route('shipyard.addbuildrequest') }}';
                         var LOCA_ERROR_INQUIRY_NOT_WORKED_TRYAGAIN = @json(__('t_ingame.buildings.last_inquiry_error'));
-                        redirectPremiumLink = '#TODO_index.php?page=premium&showDarkMatter=1'
+                        redirectPremiumLink = '{{ route('premium.index', ['showDarkMatter' => 1]) }}'
                     </script>
                 </div>
             </div>
@@ -67,8 +67,8 @@
             ]) !!};
 
             var technologyDetailsEndpoint = "{{ route('defense.ajax') }}";
-            var selectCharacterClassEndpoint = "#TODO_page=ingame&component=characterclassselection&characterClassId=CHARACTERCLASSID&action=selectClass&ajax=1&asJson=1";
-            var deselectCharacterClassEndpoint = "#TODO_page=ingame&component=characterclassselection&characterClassId=CHARACTERCLASSID&action=deselectClass&ajax=1&asJson=1";
+            var selectCharacterClassEndpoint = "{{ route('characterclass.select') }}?characterClassId=CHARACTERCLASSID";
+            var deselectCharacterClassEndpoint = "{{ route('characterclass.deselect') }}";
 
             var technologyDetails = new TechnologyDetails({
                 technologyDetailsEndpoint: technologyDetailsEndpoint,

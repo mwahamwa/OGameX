@@ -2,12 +2,17 @@
 
 namespace OGame\GameMessages;
 
+use OGame\Enums\AllianceClass;
+use OGame\Enums\CharacterClass;
 use OGame\GameMessages\Abstracts\GameMessage;
+use OGame\Models\Alliance;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
+use OGame\Services\HonorPointsService;
 use OGame\Services\ObjectService;
 use OGame\ViewModels\UnitViewModel;
+use Throwable;
 
 class EspionageReport extends GameMessage
 {
@@ -46,6 +51,20 @@ class EspionageReport extends GameMessage
         }
 
         return $this->espionageReportModel;
+    }
+
+    /**
+     * @inheritdoc
+     */
+    public function getFrom(): string
+    {
+        $from = parent::getFrom();
+        $sharedBy = $this->message->params['shared_by'] ?? null;
+        if (is_string($sharedBy) && $sharedBy !== '') {
+            return $from . ' (' . __('t_ingame.messages.shared_by', ['player' => $sharedBy]) . ')';
+        }
+
+        return $from;
     }
 
     /**
@@ -110,12 +129,30 @@ class EspionageReport extends GameMessage
      */
     public function getFooterDetails(): string
     {
+        $espionageReportModel = $this->loadEspionageReportModel();
+        $links = [];
+        if ($espionageReportModel->id && $espionageReportModel->planet_galaxy && $espionageReportModel->planet_system && $espionageReportModel->planet_position) {
+            $attackUrl = route('fleet.index', [
+                'galaxy' => $espionageReportModel->planet_galaxy,
+                'system' => $espionageReportModel->planet_system,
+                'position' => $espionageReportModel->planet_position,
+                'type' => $espionageReportModel->planet_type,
+                'mission' => 1,
+            ]);
+            $links[] = '<a class="fleft txt_link msg_action_link" href="' . $attackUrl . '">' . __('t_ingame.messages.battle_attack') . '</a>';
+
+            $simUrl = route('simulator.index', ['report_id' => $espionageReportModel->id]);
+            $links[] = '<a class="fleft txt_link msg_action_link" href="' . $simUrl . '">' . __('t_ingame.simulator.simulate') . '</a>';
+        }
+
         // Show more details link in the footer of the espionage report.
-        return ' <a class="fright txt_link msg_action_link overlay"
+        $links[] = '<a class="fright txt_link msg_action_link overlay"
                    href="' . $this->getFullMessageUrl() . '"
-                   data-overlay-title="More details">
-                    More details
+                   data-overlay-title="' . __('t_ingame.more_details') . '">
+                    ' . __('t_ingame.more_details') . '
                 </a>';
+
+        return implode(' ', $links);
     }
 
     /**
@@ -127,9 +164,6 @@ class EspionageReport extends GameMessage
     {
         // Sanity check to make sure the espionage report model is loaded.
         $espionageReportModel = $this->loadEspionageReportModel();
-
-        // TODO: add feature test for code below and check edgecases, such as when the planet has been deleted and
-        // does not exist anymore. What should we show in that case?
 
         // Load planet by coordinate.
         $coordinate = new Coordinate($espionageReportModel->planet_galaxy, $espionageReportModel->planet_system, $espionageReportModel->planet_position);
@@ -143,7 +177,13 @@ class EspionageReport extends GameMessage
             // It is theoretically possible that the original player has deleted their planet and another user has
             // colonized the same position of the original planet. In that case, we should load the player by user_id
             // from the espionage report.
-            $player = $this->playerServiceFactory->make($espionageReportModel->planet_user_id);
+            try {
+                $player = $espionageReportModel->planet_user_id !== null
+                    ? $this->playerServiceFactory->make($espionageReportModel->planet_user_id, true)
+                    : null;
+            } catch (Throwable) {
+                $player = null;
+            }
         }
 
         // Extract resources
@@ -155,35 +195,12 @@ class EspionageReport extends GameMessage
             $debris = new Resources($espionageReportModel->debris['metal'] ?? 0, $espionageReportModel->debris['crystal'] ?? 0, $espionageReportModel->debris['deuterium'] ?? 0, 0);
         }
 
-        // Extract ships
+        // Extract ships and defense view models with total resource values
         $ships = [];
-        if ($espionageReportModel->ships !== null) {
-            foreach ($espionageReportModel->ships as $machine_name => $amount) {
-                // Get object
-                $unit = ObjectService::getUnitObjectByMachineName($machine_name);
+        $fleetValue = $this->populateUnitViewModels($espionageReportModel->ships, $ships);
 
-                $unitViewModel = new UnitViewModel();
-                $unitViewModel->amount = $amount;
-                $unitViewModel->object = $unit;
-
-                $ships[$unit->machine_name] = $unitViewModel;
-            }
-        }
-
-        // Extract defense
         $defense = [];
-        if ($espionageReportModel->defense !== null) {
-            foreach ($espionageReportModel->defense as $machine_name => $amount) {
-                // Get object
-                $unit = ObjectService::getUnitObjectByMachineName($machine_name);
-
-                $unitViewModel = new UnitViewModel();
-                $unitViewModel->amount = $amount;
-                $unitViewModel->object = $unit;
-
-                $defense[$unit->machine_name] = $unitViewModel;
-            }
-        }
+        $defenseValue = $this->populateUnitViewModels($espionageReportModel->defense, $defense);
 
         // Extract buildings
         $buildings = [];
@@ -215,10 +232,68 @@ class EspionageReport extends GameMessage
             }
         }
 
+        $lootPercentage = 50;
+        if (!empty($this->message->user_id) && $player !== null) {
+            $viewerPlayer = $this->playerServiceFactory->make((int) $this->message->user_id);
+            if ($viewerPlayer->getId() !== $player->getId()) {
+                $lootPercentage = resolve(HonorPointsService::class)->getLootPercentage($viewerPlayer, $player);
+            }
+        }
+        $lootRatio = $lootPercentage / 100;
+        $lootMetal = (int) floor($resources->metal->get() * $lootRatio);
+        $lootCrystal = (int) floor($resources->crystal->get() * $lootRatio);
+        $lootDeuterium = (int) floor($resources->deuterium->get() * $lootRatio);
+        $totalLoot = $lootMetal + $lootCrystal + $lootDeuterium;
+
+        // Calculate needed cargos for calculated plunder (base capacities: Small Cargo = 5000, Large Cargo = 25000)
+        $smallCargosNeeded = $totalLoot > 0 ? (int) ceil($totalLoot / 5000) : 0;
+        $largeCargosNeeded = $totalLoot > 0 ? (int) ceil($totalLoot / 25000) : 0;
+
+        $playerStatusClass = $player === null ? 'status_abbr_inactive' : match (true) {
+            $player->isAdmin() => 'status_abbr_admin',
+            $player->isBanned() => 'status_abbr_banned',
+            $player->isInVacationMode() => 'status_abbr_vacation',
+            $player->isLongInactive() => 'status_abbr_longinactive',
+            $player->isInactive() => 'status_abbr_inactive',
+            $player->isOutlaw() => 'status_abbr_outlaw',
+            default => 'status_abbr_active',
+        };
+
+        // Resolve character class and alliance class for the spied player
+        $characterClassName = null;
+        $characterClassMachine = null;
+        $userModel = $player?->getUser();
+        if ($userModel !== null && $userModel->character_class !== null) {
+            $charEnum = CharacterClass::tryFrom($userModel->character_class);
+            if ($charEnum !== null) {
+                $characterClassName = $charEnum->getName();
+                $characterClassMachine = $charEnum->getMachineName();
+            }
+        }
+
+        $allianceClassName = null;
+        $allianceClassCss = null;
+        if ($userModel !== null && $userModel->alliance_id !== null) {
+            $alliance = Alliance::find($userModel->alliance_id);
+            if ($alliance !== null && $alliance->alliance_class instanceof AllianceClass && $alliance->alliance_class !== AllianceClass::NONE) {
+                $allianceClassName = $alliance->alliance_class->getName();
+                $allianceClassCss = $alliance->alliance_class->getCssClass();
+            }
+        }
+
+        $activityMinutes = $espionageReportModel->activity_minutes ?? ($planet !== null ? $planet->getMinutesSinceLastUpdate() : 999);
+        $comments = is_array($this->message->params['comments'] ?? null)
+            ? $this->message->params['comments']
+            : (is_array($espionageReportModel->player_info['comments'] ?? null) ? $espionageReportModel->player_info['comments'] : []);
+
         return [
             'subject' => $this->getSubject(),
             'from' => $this->getFrom(),
-            'playername' => $player->getUsername(),
+            'playername' => $player !== null ? $player->getUsername() : ($espionageReportModel->player_info['player_name'] ?? __('Unknown')),
+            'character_class_name' => $characterClassName,
+            'character_class_machine' => $characterClassMachine,
+            'alliance_class_name' => $allianceClassName,
+            'alliance_class_css' => $allianceClassCss,
             'date' => $this->getDateFormatted(),
             'resources' => $resources,
             'debris' => $debris,
@@ -227,10 +302,50 @@ class EspionageReport extends GameMessage
             'buildings' => $buildings,
             'research' => $research,
             'counter_espionage_chance' => $espionageReportModel->counter_espionage_chance ?? 0,
+            'activity_minutes' => $activityMinutes,
             'galaxy' => $espionageReportModel->planet_galaxy,
             'system' => $espionageReportModel->planet_system,
             'position' => $espionageReportModel->planet_position,
             'planet_type' => $espionageReportModel->planet_type,
+            'report_id' => $espionageReportModel->id,
+            'message_id' => $this->message->id,
+            'comments' => $comments,
+            'loot' => $totalLoot,
+            'loot_percentage' => $lootPercentage,
+            'fleet_value' => $fleetValue,
+            'defense_value' => $defenseValue,
+            'player_status_class' => $playerStatusClass,
+            'small_cargos_needed' => $smallCargosNeeded,
+            'large_cargos_needed' => $largeCargosNeeded,
         ];
+    }
+
+    /**
+     * Populate unit view models from machine-name counts and return total resource value.
+     *
+     * @param array<string, int>|null $unitCounts
+     * @param array<string, UnitViewModel> $viewModels
+     * @return int|null
+     */
+    private function populateUnitViewModels(array|null $unitCounts, array &$viewModels): int|null
+    {
+        if ($unitCounts === null) {
+            return null;
+        }
+
+        $totalValue = 0;
+        foreach ($unitCounts as $machineName => $amount) {
+            $unit = ObjectService::getUnitObjectByMachineName($machineName);
+
+            $unitViewModel = new UnitViewModel();
+            $unitViewModel->amount = $amount;
+            $unitViewModel->object = $unit;
+
+            $viewModels[$unit->machine_name] = $unitViewModel;
+            $unitCost = (int) ($unit->price->resources->metal->get() + $unit->price->resources->crystal->get() + $unit->price->resources->deuterium->get());
+            $totalValue += ((int) $amount) * $unitCost;
+        }
+
+        return $totalValue;
     }
 }

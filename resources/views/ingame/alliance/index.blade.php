@@ -29,38 +29,37 @@
                             @if($alliance)
                                 {{-- User is in an alliance - show alliance management tabs --}}
                                 <li class="aktiv">
-                                    <a class="overview navi" rel="{{ route('alliance.ajax.overview') }}" data-tab="overview">
+                                    <a href="javascript:void(0);" class="overview navi" rel="{{ route('alliance.ajax.overview') }}" data-tab="overview">
                                         <span>{{ __('t_ingame.alliance.tab_overview') }}</span>
                                     </a>
                                 </li>
                                 @if($member && $member->hasPermission(\OGame\Models\AllianceRank::PERMISSION_MANAGE_ALLY))
                                     <li>
-                                        <a class="management navi" rel="{{ route('alliance.ajax.management') }}" data-tab="management">
+                                        <a href="javascript:void(0);" class="management navi" rel="{{ route('alliance.ajax.management') }}" data-tab="management">
                                             <span>{{ __('t_ingame.alliance.tab_management') }}</span>
                                         </a>
                                     </li>
                                 @endif
                                 @if($member && $member->hasPermission(\OGame\Models\AllianceRank::PERMISSION_SEND_CIRCULAR_MSG))
                                     <li>
-                                        <a class="broadcast navi" rel="{{ route('alliance.ajax.broadcast') }}" data-tab="broadcast">
+                                        <a href="javascript:void(0);" class="broadcast navi" rel="{{ route('alliance.ajax.broadcast') }}" data-tab="broadcast">
                                             <span>{{ __('t_ingame.alliance.tab_communication') }}</span>
                                         </a>
                                     </li>
                                 @endif
                                 @if($member && $member->hasPermission(\OGame\Models\AllianceRank::PERMISSION_SEE_APPLICATIONS))
                                     <li>
-                                        <a class="applications navi" rel="{{ route('alliance.ajax.applications') }}" data-tab="applications">
+                                        <a href="javascript:void(0);" class="applications navi" rel="{{ route('alliance.ajax.applications') }}" data-tab="applications">
                                             <span id="applicationTab">{{ __('t_ingame.alliance.tab_applications') }} ({{ $applications->count() }})<span class="newApplications undermark" style="display: {{ $applications->count() > 0 ? 'inline' : 'none' }}"></span></span>
                                         </a>
                                     </li>
                                 @endif
-                                @if($member && $member->hasPermission(\OGame\Models\AllianceRank::PERMISSION_MANAGE_CLASSES))
-                                    <li>
-                                        <a class="classselection navi" rel="{{ route('alliance.ajax.classes') }}" data-tab="classselection">
-                                            <span>{{ __('t_ingame.alliance.tab_classes') }}</span>
-                                        </a>
-                                    </li>
-                                @endif
+                                {{-- All members can view the alliance classes and active bonuses --}}
+                                <li>
+                                    <a href="javascript:void(0);" class="classselection navi" rel="{{ route('alliance.ajax.classes') }}" data-tab="classselection">
+                                        <span>{{ __('t_ingame.alliance.tab_classes') }}</span>
+                                    </a>
+                                </li>
                             @else
                                 {{-- User is not in an alliance - show create/search or apply options --}}
                                 @if($targetAllianceId)

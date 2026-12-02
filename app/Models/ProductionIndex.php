@@ -77,6 +77,21 @@ class ProductionIndex
     public Resources $character_class;
 
     /**
+     * Lifeform bonus amount
+     *
+     * @var Resources
+     */
+    public Resources $lifeforms;
+
+    /**
+     * Alliance class bonus amount
+     * - Trader: +5% mines, +5% energy
+     *
+     * @var Resources
+     */
+    public Resources $alliance_class;
+
+    /**
      * Crawler bonus amount (Collector only)
      *
      * @var Resources
@@ -95,7 +110,9 @@ class ProductionIndex
         $this->commanding_staff = new Resources();
         $this->items = new Resources();
         $this->character_class = new Resources();
+        $this->alliance_class = new Resources();
         $this->crawler = new Resources();
+        $this->lifeforms = new Resources();
     }
 
     /**
@@ -116,6 +133,8 @@ class ProductionIndex
         $this->commanding_staff->add($productionIndex->commanding_staff);
         $this->items->add($productionIndex->items);
         $this->character_class->add($productionIndex->character_class);
+        $this->alliance_class->add($productionIndex->alliance_class);
         $this->crawler->add($productionIndex->crawler);
+        $this->lifeforms->add($productionIndex->lifeforms);
     }
 }

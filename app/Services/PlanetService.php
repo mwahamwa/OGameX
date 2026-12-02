@@ -3,10 +3,15 @@
 namespace OGame\Services;
 
 use Exception;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Modules\DailyTasks\Services\DailyTaskService;
+use Modules\ProjectOrion\Services\LithiumService;
+use Modules\ShipArchitect\Models\PlanetCustomShip;
+use OGame\Enums\AllianceClass;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\GameObjects\Models\Abstracts\GameObject;
@@ -18,6 +23,7 @@ use OGame\Models\Enums\ResourceType;
 use OGame\Models\FleetMission;
 use OGame\Models\Planet;
 use OGame\Models\Planet\Coordinate;
+use OGame\Models\PlanetActiveItem;
 use OGame\Models\PlanetMove;
 use OGame\Models\ProductionIndex;
 use OGame\Models\ResearchQueue;
@@ -49,6 +55,13 @@ class PlanetService
      * @var PlayerService
      */
     private PlayerService $player;
+
+    /**
+     * Per-request cache of active items on this planet.
+     *
+     * @var Collection<int, PlanetActiveItem>|null
+     */
+    private Collection|null $activeItemsCache = null;
 
     /**
      * Planet constructor.
@@ -101,6 +114,7 @@ class PlanetService
         }
 
         $this->planet = $planet;
+        $this->activeItemsCache = null;
     }
 
     /**
@@ -176,6 +190,17 @@ class PlanetService
     public function setPlanet(Planet $planet): void
     {
         $this->planet = $planet;
+        $this->activeItemsCache = null;
+    }
+
+    /**
+     * Get the underlying Planet model.
+     *
+     * @return Planet
+     */
+    public function getPlanet(): Planet
+    {
+        return $this->planet;
     }
 
     /**
@@ -285,6 +310,9 @@ class PlanetService
         BuildingQueue::where('planet_id', $this->planet->id)->delete();
         ResearchQueue::where('planet_id', $this->planet->id)->delete();
         UnitQueue::where('planet_id', $this->planet->id)->delete();
+        BuildingQueueService::clearCache($this->planet->id);
+        UnitQueueService::clearCache($this->planet->id);
+        ResearchQueueService::clearCache($this->planet->user_id);
         PlanetMove::where('planet_id', $this->planet->id)->delete();
 
         $player = $this->getPlayer();
@@ -353,6 +381,9 @@ class PlanetService
             BuildingQueue::where('planet_id', $this->planet->id)->delete();
             ResearchQueue::where('planet_id', $this->planet->id)->delete();
             UnitQueue::where('planet_id', $this->planet->id)->delete();
+            BuildingQueueService::clearCache($this->planet->id);
+            UnitQueueService::clearCache($this->planet->id);
+            ResearchQueueService::clearCache($this->planet->user_id);
             PlanetMove::where('planet_id', $this->planet->id)->delete();
 
             // Update the player's current planet if it is the planet being abandoned.
@@ -444,7 +475,7 @@ class PlanetService
      *
      * @param bool $parentBeingDeleted True when the parent planet is permanently deleting this moon.
      */
-    private function redirectActiveOutgoingMoonMissionsToParentPlanet(bool $parentBeingDeleted = false): void
+    public function redirectActiveOutgoingMoonMissionsToParentPlanet(bool $parentBeingDeleted = false): void
     {
         $homePlanet = $this->resolveMoonFleetRebindPlanet($parentBeingDeleted);
         if ($homePlanet === null) {
@@ -875,6 +906,81 @@ class PlanetService
     }
 
     /**
+     * Get the time in seconds until the planet has accumulated enough resources to afford the given price.
+     * Returns 0 if already affordable.
+     * Returns null if impossible (e.g. required resource exceeds storage, production is zero/negative, or energy deficit).
+     *
+     * @param Resources $resources
+     * @param bool $useProductionEnergy
+     * @return int|null
+     */
+    public function getTimeUntilResourcesAvailable(Resources $resources, bool $useProductionEnergy = false): int|null
+    {
+        if ($this->hasResources($resources, $useProductionEnergy)) {
+            return 0;
+        }
+
+        // Energy cannot be passively accumulated over time.
+        if (!empty($resources->energy->get())) {
+            $energyAvailable = $useProductionEnergy
+                ? $this->energyProduction()->get()
+                : $this->energy()->get();
+            if (ceil($energyAvailable) < $resources->energy->get()) {
+                return null;
+            }
+        }
+
+        $timeSeconds = 0;
+
+        // Metal
+        $metalReq = (float) $resources->metal->get();
+        $metalCur = (float) $this->metal()->get();
+        if ($metalReq > ceil($metalCur)) {
+            if ($metalReq > $this->metalStorage()->get()) {
+                return null;
+            }
+            $metalProdPerSec = $this->getMetalProductionPerSecond();
+            if ($metalProdPerSec <= 0) {
+                return null;
+            }
+            $metalTime = (int) ceil(($metalReq - $metalCur) / $metalProdPerSec);
+            $timeSeconds = max($timeSeconds, $metalTime);
+        }
+
+        // Crystal
+        $crystalReq = (float) $resources->crystal->get();
+        $crystalCur = (float) $this->crystal()->get();
+        if ($crystalReq > ceil($crystalCur)) {
+            if ($crystalReq > $this->crystalStorage()->get()) {
+                return null;
+            }
+            $crystalProdPerSec = $this->getCrystalProductionPerSecond();
+            if ($crystalProdPerSec <= 0) {
+                return null;
+            }
+            $crystalTime = (int) ceil(($crystalReq - $crystalCur) / $crystalProdPerSec);
+            $timeSeconds = max($timeSeconds, $crystalTime);
+        }
+
+        // Deuterium
+        $deutReq = (float) $resources->deuterium->get();
+        $deutCur = (float) $this->deuterium()->get();
+        if ($deutReq > ceil($deutCur)) {
+            if ($deutReq > $this->deuteriumStorage()->get()) {
+                return null;
+            }
+            $deutProdPerSec = $this->getDeuteriumProductionPerSecond();
+            if ($deutProdPerSec <= 0) {
+                return null;
+            }
+            $deutTime = (int) ceil(($deutReq - $deutCur) / $deutProdPerSec);
+            $timeSeconds = max($timeSeconds, $deutTime);
+        }
+
+        return $timeSeconds;
+    }
+
+    /**
      * Check if this planet has equal or more than the requested units.
      *
      * @param UnitCollection $units
@@ -942,6 +1048,49 @@ class PlanetService
     }
 
     /**
+     * Get the amount of protected resources on this planet (safeguarded by storage buildings).
+     *
+     * In OGame, each level of storage building protects 1% of the daily base mine production
+     * up to a maximum of 10% (at storage level 10+).
+     *
+     * @return Resources
+     */
+    public function getProtectedResources(): Resources
+    {
+        if ($this->isMoon() || $this->isDestroyed()) {
+            return new Resources(0, 0, 0, 0);
+        }
+
+        $metalStorageLevel = $this->getObjectLevel('metal_store');
+        $crystalStorageLevel = $this->getObjectLevel('crystal_store');
+        $deuteriumStorageLevel = $this->getObjectLevel('deuterium_store');
+
+        if ($metalStorageLevel === 0 && $crystalStorageLevel === 0 && $deuteriumStorageLevel === 0) {
+            return new Resources(0, 0, 0, 0);
+        }
+
+        $economySpeed = $this->settingsService->economySpeed();
+        if ($economySpeed <= 0) {
+            $economySpeed = 1;
+        }
+
+        $metalMineLevel = $this->getObjectLevel('metal_mine');
+        $crystalMineLevel = $this->getObjectLevel('crystal_mine');
+        $deutSynthLevel = $this->getObjectLevel('deuterium_synthesizer');
+
+        // Daily base production without plasma/class bonuses:
+        $metalDailyBase = 30 * $metalMineLevel * (1.1 ** $metalMineLevel) * $economySpeed * 24;
+        $crystalDailyBase = 20 * $crystalMineLevel * (1.1 ** $crystalMineLevel) * $economySpeed * 24;
+        $deutDailyBase = 10 * $deutSynthLevel * (1.1 ** $deutSynthLevel) * max(0, 1.44 - 0.004 * $this->getPlanetTempMax()) * $economySpeed * 24;
+
+        $protectedMetal = round($metalDailyBase * 0.01 * min(10, $metalStorageLevel));
+        $protectedCrystal = round($crystalDailyBase * 0.01 * min(10, $crystalStorageLevel));
+        $protectedDeut = round($deutDailyBase * 0.01 * min(10, $deuteriumStorageLevel));
+
+        return new Resources($protectedMetal, $protectedCrystal, $protectedDeut, 0);
+    }
+
+    /**
      * Get the total amount of ship unit objects on this planet that can fly.
      *
      * @return int
@@ -1005,7 +1154,6 @@ class PlanetService
      */
     public function getBuildingArray(): array
     {
-        // TODO: can this logic be moved to the EspionageReport class if its not used elsewehere?
         $array = [];
         $objects = [...ObjectService::getBuildingObjects(), ...ObjectService::getStationObjects()];
         foreach ($objects as $object) {
@@ -1032,10 +1180,10 @@ class PlanetService
 
         $robotfactory_level = $this->getObjectLevel('robot_factory');
         $nanitefactory_level = $this->getObjectLevel('nano_factory');
-        $universe_speed = $this->settingsService->economySpeed();
+        $universe_speed = $this->settingsService->economySpeed() * $this->settingsService->constructionSpeed();
 
         // Sanity check: if universe speed is 0, set it to 1 to prevent division by zero.
-        if ($universe_speed == 0) {
+        if ($universe_speed <= 0) {
             $universe_speed = 1;
         }
 
@@ -1060,9 +1208,10 @@ class PlanetService
 
         $time_seconds = (int)($time_hours * 3600);
 
-        // Minimum time is always 1 second for all objects/units.
-        if ($time_seconds < 1) {
-            $time_seconds = 1;
+        // Minimum time check (1s if enabled, 0s if disabled)
+        $minTime = $this->settingsService->minimumConstructionTimeOn() ? 1 : 0;
+        if ($time_seconds < $minTime) {
+            $time_seconds = $minTime;
         }
 
         return $time_seconds;
@@ -1083,9 +1232,11 @@ class PlanetService
         // Otherwise, use current_level
         $level_for_calculation = $target_level ?? $current_level;
 
+        $minTime = $this->settingsService->minimumConstructionTimeOn() ? 1 : 0;
+
         // Cannot downgrade if already at level 0
         if ($level_for_calculation <= 0) {
-            return 1;
+            return $minTime;
         }
 
         // Get the price for the level (cost to build from level-1 to level)
@@ -1093,10 +1244,10 @@ class PlanetService
 
         $robotfactory_level = $this->getObjectLevel('robot_factory');
         $nanitefactory_level = $this->getObjectLevel('nano_factory');
-        $universe_speed = $this->settingsService->economySpeed();
+        $universe_speed = $this->settingsService->economySpeed() * $this->settingsService->constructionSpeed();
 
         // Sanity check: if universe speed is 0, set it to 1 to prevent division by zero.
-        if ($universe_speed == 0) {
+        if ($universe_speed <= 0) {
             $universe_speed = 1;
         }
 
@@ -1122,9 +1273,8 @@ class PlanetService
 
         $time_seconds = (int)($time_hours * 3600);
 
-        // Minimum time is always 1 second for all objects/units.
-        if ($time_seconds < 1) {
-            $time_seconds = 1;
+        if ($time_seconds < $minTime) {
+            $time_seconds = $minTime;
         }
 
         return $time_seconds;
@@ -1164,10 +1314,10 @@ class PlanetService
 
         $shipyard_level = $this->getObjectLevel('shipyard');
         $nanitefactory_level = $this->getObjectLevel('nano_factory');
-        $universe_speed = $this->settingsService->economySpeed();
+        $universe_speed = $this->settingsService->economySpeed() * $this->settingsService->constructionSpeed();
 
         // Sanity check: if universe speed is 0, set it to 1 to prevent division by zero.
-        if ($universe_speed == 0) {
+        if ($universe_speed <= 0) {
             $universe_speed = 1;
         }
 
@@ -1181,9 +1331,10 @@ class PlanetService
 
         $time_seconds = (int)($time_hours * 3600);
 
-        // Minimum time is always 1 second for all objects/units.
-        if ($time_seconds < 1) {
-            $time_seconds = 1;
+        // Minimum time check (1s if enabled, 0s if disabled)
+        $minTime = $this->settingsService->minimumConstructionTimeOn() ? 1 : 0;
+        if ($time_seconds < $minTime) {
+            $time_seconds = $minTime;
         }
 
         return $time_seconds;
@@ -1205,7 +1356,7 @@ class PlanetService
         $universe_speed = $this->settingsService->economySpeed() * $this->settingsService->researchSpeed();
 
         // Sanity check: if universe speed is 0, set it to 1 to prevent division by zero.
-        if ($universe_speed == 0) {
+        if ($universe_speed <= 0) {
             $universe_speed = 1;
         }
 
@@ -1226,9 +1377,16 @@ class PlanetService
             $time_seconds = (int)($time_seconds * $timeMultiplier);
         }
 
-        // Minimum time is always 1 second for all objects/units.
-        if ($time_seconds < 1) {
-            $time_seconds = 1;
+        // Apply Technocrat research time multiplier (-25%)
+        $officerTimeMultiplier = $this->player->getUser()->getResearchTimeMultiplier();
+        if ($officerTimeMultiplier != 1.0) {
+            $time_seconds = (int)($time_seconds * $officerTimeMultiplier);
+        }
+
+        // Minimum time check (1s if enabled, 0s if disabled)
+        $minTime = $this->settingsService->minimumConstructionTimeOn() ? 1 : 0;
+        if ($time_seconds < $minTime) {
+            $time_seconds = $minTime;
         }
 
         return $time_seconds;
@@ -1286,10 +1444,11 @@ class PlanetService
      *
      * @param int $building_id
      * @param int $percentage
+     * @param bool $update_production Whether to automatically update resource and energy production stats
      * @return bool
      * @throws Exception
      */
-    public function setBuildingPercent(int $building_id, int $percentage): bool
+    public function setBuildingPercent(int $building_id, int $percentage, bool $update_production = true): bool
     {
         $building = ObjectService::getObjectById($building_id);
 
@@ -1313,6 +1472,10 @@ class PlanetService
         $this->planet->{$building->machine_name . '_percent'} = $percentage;
         $this->save();
 
+        if ($update_production) {
+            $this->updateResourceProductionStats(true);
+        }
+
         return true;
     }
 
@@ -1326,6 +1489,12 @@ class PlanetService
      */
     public function update(): void
     {
+        // Skip update if already updated within the current second, unless a newly created planet
+        // has not initialized its storage stats yet.
+        if ($this->planet->time_last_update >= Date::now()->timestamp && (!$this->isPlanet() || $this->planet->metal_max > 0)) {
+            return;
+        }
+
         DB::transaction(function () {
             // Attempt to acquire a lock on the row for this planet. This is to prevent
             // race conditions when multiple requests are updating the same planet and
@@ -1368,7 +1537,7 @@ class PlanetService
             } else {
                 throw new Exception('Could not acquire planet update lock.');
             }
-        });
+        }, 5);
     }
 
     /**
@@ -1378,7 +1547,7 @@ class PlanetService
      */
     public function getUpdatedAt(): Carbon
     {
-        return new Carbon($this->planet->time_last_update);
+        return Date::createFromTimestamp($this->planet->time_last_update ?? 0);
     }
 
     /**
@@ -1388,8 +1557,16 @@ class PlanetService
      */
     public function getMinutesSinceLastUpdate(): int
     {
-        $lastUpdate = $this->getUpdatedAt();
-        return (int) $lastUpdate->diffInMinutes(Date::now());
+        if (empty($this->planet->time_last_update)) {
+            return 999;
+        }
+
+        $elapsedSeconds = (int) Date::now()->timestamp - (int) $this->planet->time_last_update;
+        if ($elapsedSeconds <= 0) {
+            return 0;
+        }
+
+        return (int) floor($elapsedSeconds / 60);
     }
 
     /**
@@ -1401,16 +1578,6 @@ class PlanetService
      *   but can be set to FALSE when update happens in bulk and the caller method calls
      *   the save planet itself to prevent on unnecessary multiple updates.
      */
-    // TODO: add unittest to check that updating fractional resources
-    // e.g. if planet has production of 30/hour.. that when it updates
-    // every 30 seconds it still gets the 30 per hour overall instead
-    // of getting 0 because every update the added resource rounds down to 0.
-
-    // TODO: add unittest to check that adding resources to planet via transport
-    // missions works correctly and that the resources are added to the planet.
-    // But that resources are not added by mine production. And that when resources
-    // are added in bulk e.g. after 2 days of inactivity it still maxes out at the
-    // storage limit.
     public function updateResources(bool $save_planet = true): void
     {
         $current_time = (int)Date::now()->timestamp;
@@ -1490,8 +1657,17 @@ class PlanetService
                 }
             }
 
+            $secondsElapsed = $until_time - $time_last_update;
+
             $this->addResources($add_resources, $save_planet);
             $this->planet->time_last_update = $until_time;
+
+            if ($this->isPlanet() && $secondsElapsed > 0) {
+                app(LifeformService::class)->updatePopulationAndFood($this->planet, $secondsElapsed);
+                if (app()->bound(LithiumService::class)) {
+                    app(LithiumService::class)->processPlanetConversion($this, $secondsElapsed, $until_time);
+                }
+            }
 
             if ($save_planet) {
                 $this->save();
@@ -1600,6 +1776,15 @@ class PlanetService
             return false;
         }
 
+        // Fast-path: if player and planets list is already loaded for this player, look in-memory
+        $player = $this->getPlayer();
+        if ($player !== null && isset($player->planets)) {
+            $moon = $player->planets->getMoonByCoordinates($this->getPlanetCoordinates());
+            if ($moon !== null) {
+                return true;
+            }
+        }
+
         // Look up by coordinates so destroyed/unowned planets still resolve moons.
         $planetServiceFactory = resolve(PlanetServiceFactory::class);
 
@@ -1613,6 +1798,15 @@ class PlanetService
      */
     public function moon(): PlanetService
     {
+        // Fast-path: if player and planets list is already loaded for this player, look in-memory
+        $player = $this->getPlayer();
+        if ($player !== null && isset($player->planets)) {
+            $moon = $player->planets->getMoonByCoordinates($this->getPlanetCoordinates());
+            if ($moon !== null) {
+                return $moon;
+            }
+        }
+
         // Look up by coordinates so destroyed/unowned planets still resolve moons.
         $planetServiceFactory = resolve(PlanetServiceFactory::class);
         $moon = $planetServiceFactory->makeMoonForCoordinate($this->getPlanetCoordinates());
@@ -1752,7 +1946,7 @@ class PlanetService
                 // ended up in the building queue due to a prior bug), skip it gracefully. The item is
                 // already marked processed above, so it will not be retried on the next page load.
                 try {
-                    $this->setObjectLevel($item->object_id, $item->object_level_target, $save_planet);
+                    $this->setObjectLevel($item->object_id, $item->object_level_target, false);
                 } catch (RuntimeException $e) {
                     Log::error('Building queue item skipped due to invalid object type.', [
                         'planet_id' => $this->getPlanetId(),
@@ -1765,6 +1959,20 @@ class PlanetService
                 // Update production/storage stats for subsequent resource calculations
                 $this->updateResourceProductionStats(false);
                 $this->updateResourceStorageStats(false);
+                if ($save_planet) {
+                    $this->save();
+                }
+
+                // Increment daily task progress if it is an upgrade/construction
+                if (!$is_downgrade && app()->bound(DailyTaskService::class)) {
+                    $dailyTaskService = resolve(DailyTaskService::class);
+                    $dailyTaskService->incrementProgress($player->getUser(), 'upgrade_building', 1);
+                }
+
+                // Grant one-time Lithium bonus on Interstellar Anomaly Scanner upgrade
+                if (!$is_downgrade && $item->object_id === 38 && app()->bound(LithiumService::class)) {
+                    app(LithiumService::class)->grantIasLevelBonus($player->getId(), $item->object_level_target);
+                }
 
                 // Start next item in queue (if any)
                 $queue->start($this, $item->time_end);
@@ -1811,6 +2019,12 @@ class PlanetService
         }
 
         $this->planet->{$object->machine_name} = $level;
+        $percentField = $object->machine_name . '_percent';
+        if (in_array($percentField, ['metal_mine_percent', 'crystal_mine_percent', 'deuterium_synthesizer_percent', 'solar_plant_percent', 'fusion_plant_percent', 'solar_satellite_percent', 'crawler_percent'], true)) {
+            if (empty($this->planet->{$percentField})) {
+                $this->planet->{$percentField} = 10;
+            }
+        }
         if ($save_planet) {
             $this->save();
         }
@@ -1840,69 +2054,67 @@ class PlanetService
 
         $queue = resolve(UnitQueueService::class);
         $unit_queue = $queue->retrieveBuilding($this->getPlanetId());
+        if ($unit_queue->isEmpty()) {
+            return;
+        }
 
-        // @TODO: add DB transaction wrapper
-        foreach ($unit_queue as $item) {
-            // Get object information.
-            $object = ObjectService::getUnitObjectById($item->object_id);
+        DB::transaction(function () use ($unit_queue, $queue, $save_planet): void {
+            $now = (int) Date::now()->timestamp;
 
-            $now = (int)Date::now()->timestamp;
+            foreach ($unit_queue as $item) {
+                // Get object information.
+                $object = ObjectService::getUnitObjectById($item->object_id);
 
-            // If time_end has fully elapsed, award all remaining units at once.
-            // This handles cases where time was reduced (e.g. via DM halving/complete).
-            if ($now >= $item->time_end) {
-                $remaining = $item->object_amount - $item->object_amount_progress;
-                if ($remaining > 0) {
-                    $item->time_progress = $item->time_end;
-                    $item->object_amount_progress = $item->object_amount;
-                    $item->processed = 1;
+                // If time_end has fully elapsed, award all remaining units at once.
+                // This handles cases where time was reduced (e.g. via DM halving/complete).
+                if ($now >= $item->time_end) {
+                    $remaining = $item->object_amount - $item->object_amount_progress;
+                    if ($remaining > 0) {
+                        $item->time_progress = $item->time_end;
+                        $item->object_amount_progress = $item->object_amount;
+                        $item->processed = 1;
+                        $item->save();
+
+                        $this->addUnit($object->machine_name, $remaining, $save_planet);
+                    }
+                    continue;
+                }
+
+                // Calculate if we can partially (or fully) complete this order
+                // yet based on time per unit and amount of ordered units.
+                $progress = $queue->calculateUnitProgress($item, $now);
+                $time_per_unit = $progress['time_per_unit'];
+                $last_update = $progress['last_update'];
+                $last_update_diff = $progress['elapsed'];
+
+                // If difference between last update and now is equal to or bigger
+                // than the time per unit, give the unit and record progress.
+                if ($last_update_diff >= $time_per_unit) {
+                    // Get exact amount of units to reward
+                    $unit_amount = (int) floor($last_update_diff / $time_per_unit);
+
+                    // Unit amount cannot be more than the order in total.
+                    if ($item->object_amount_progress + $unit_amount > $item->object_amount) {
+                        $unit_amount = $item->object_amount - $item->object_amount_progress;
+                    }
+
+                    $new_time_progress = (int) round($last_update + ($time_per_unit * $unit_amount));
+
+                    // Update build record
+                    $item->time_progress = $new_time_progress;
+                    $item->object_amount_progress += $unit_amount;
+
+                    if ($item->object_amount_progress >= $item->object_amount) {
+                        $item->processed = 1;
+                    }
+
                     $item->save();
 
-                    $this->addUnit($object->machine_name, $remaining, $save_planet);
+                    // Update planet fleet amount
+                    $this->addUnit($object->machine_name, $unit_amount, $save_planet);
                 }
-                continue;
             }
-
-            // Calculate if we can partially (or fully) complete this order
-            // yet based on time per unit and amount of ordered units.
-            $time_per_unit = ($item->time_end - $item->time_start) / $item->object_amount;
-
-            // Get timestamp where a unit has been presented lastly.
-            // @TODO: refactor this and abstract it as the UnitQueueService
-            // uses the exact same logic for displaying purposes in the queue.
-            $last_update = $item->time_progress;
-            if ($last_update < $item->time_start) {
-                $last_update = $item->time_start;
-            }
-            $last_update_diff = $now - $last_update;
-
-            // If difference between last update and now is equal to or bigger
-            // than the time per unit, give the unit and record progress.
-            if ($last_update_diff >= $time_per_unit) {
-                // Get exact amount of units to reward
-                $unit_amount = (int)floor($last_update_diff / $time_per_unit);
-
-                // Unit amount cannot be more than the order in total.
-                if ($item->object_amount_progress + $unit_amount > $item->object_amount) {
-                    $unit_amount = $item->object_amount - $item->object_amount_progress;
-                }
-
-                $new_time_progress = $last_update + ($time_per_unit * $unit_amount);
-
-                // Update build record
-                $item->time_progress = $new_time_progress;
-                $item->object_amount_progress += $unit_amount;
-
-                if ($item->object_amount_progress >= $item->object_amount) {
-                    $item->processed = 1;
-                }
-
-                $item->save();
-
-                // Update planet fleet amount
-                $this->addUnit($object->machine_name, $unit_amount, $save_planet);
-            }
-        }
+        });
     }
 
     /**
@@ -1916,6 +2128,20 @@ class PlanetService
     public function addUnit(string $machine_name, int $amount, bool $save_planet = true): void
     {
         $object = ObjectService::getUnitObjectByMachineName($machine_name);
+
+        if (($object->id >= 10000 || str_starts_with($object->machine_name, 'custom_ship_')) && class_exists(PlanetCustomShip::class)) {
+            $bpId = $object->id >= 10000 ? $object->id - 10000 : (int)str_replace('custom_ship_', '', $object->machine_name);
+            // Make sure the row exists, then increment in SQL so concurrent writers cannot overwrite each other.
+            PlanetCustomShip::firstOrCreate(
+                ['planet_id' => $this->getPlanetId(), 'blueprint_id' => $bpId],
+                ['amount' => 0]
+            );
+            PlanetCustomShip::where('planet_id', $this->getPlanetId())
+                ->where('blueprint_id', $bpId)
+                ->increment('amount', $amount);
+            return;
+        }
+
         $this->planet->{$object->machine_name} += $amount;
 
         if ($save_planet) {
@@ -1954,6 +2180,21 @@ class PlanetService
     public function removeUnit(string $machine_name, int $amount, bool $save_planet = true): void
     {
         $object = ObjectService::getUnitObjectByMachineName($machine_name);
+
+        if (($object->id >= 10000 || str_starts_with($object->machine_name, 'custom_ship_')) && class_exists(PlanetCustomShip::class)) {
+            $bpId = $object->id >= 10000 ? $object->id - 10000 : (int)str_replace('custom_ship_', '', $object->machine_name);
+            $customShip = PlanetCustomShip::where('planet_id', $this->getPlanetId())
+                ->where('blueprint_id', $bpId)
+                ->first();
+
+            if ($customShip === null || $customShip->amount < $amount) {
+                throw new RuntimeException('Planet does not have enough units.');
+            }
+
+            $customShip->amount -= $amount;
+            $customShip->save();
+            return;
+        }
 
         if ($save_planet) {
             // Use atomic update to prevent race conditions
@@ -2079,37 +2320,55 @@ class PlanetService
             return true;
         }
 
-        // Build the update query with WHERE conditions for all units
-        $query = Planet::where('id', $this->getPlanetId());
-        $updates = [];
-
-        foreach ($units->units as $unit) {
-            $machineName = $unit->unitObject->machine_name;
-            $amount = $unit->amount;
-
-            if ($amount > 0) {
-                $query->where($machineName, '>=', $amount);
-                $updates[$machineName] = DB::raw("{$machineName} - {$amount}");
-            }
-        }
-
-        if (empty($updates)) {
-            return true;
-        }
-
-        // Execute atomic update
-        $affected = $query->update($updates);
-
-        if ($affected > 0) {
-            // Sync in-memory model
+        return DB::transaction(function () use ($units) {
+            $standardUnits = new UnitCollection();
             foreach ($units->units as $unit) {
-                $machineName = $unit->unitObject->machine_name;
-                $this->planet->{$machineName} -= $unit->amount;
-            }
-            return true;
-        }
+                if ($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_')) {
+                    if (class_exists(PlanetCustomShip::class)) {
+                        $bpId = $unit->unitObject->id >= 10000 ? $unit->unitObject->id - 10000 : (int)str_replace('custom_ship_', '', $unit->unitObject->machine_name);
+                        $affected = PlanetCustomShip::where('planet_id', $this->getPlanetId())
+                            ->where('blueprint_id', $bpId)
+                            ->where('amount', '>=', $unit->amount)
+                            ->decrement('amount', $unit->amount);
 
-        return false;
+                        if ($affected === 0) {
+                            return false;
+                        }
+                    }
+                } else {
+                    $standardUnits->addUnit($unit->unitObject, $unit->amount);
+                }
+            }
+
+            if (count($standardUnits->units) > 0) {
+                $query = Planet::where('id', $this->getPlanetId());
+                $updates = [];
+
+                foreach ($standardUnits->units as $unit) {
+                    $machineName = $unit->unitObject->machine_name;
+                    $amount = $unit->amount;
+
+                    if ($amount > 0) {
+                        $query->where($machineName, '>=', $amount);
+                        $updates[$machineName] = DB::raw("{$machineName} - {$amount}");
+                    }
+                }
+
+                if (!empty($updates)) {
+                    $affected = $query->update($updates);
+                    if ($affected === 0) {
+                        return false;
+                    }
+
+                    foreach ($standardUnits->units as $unit) {
+                        $machineName = $unit->unitObject->machine_name;
+                        $this->planet->{$machineName} -= $unit->amount;
+                    }
+                }
+            }
+
+            return true;
+        });
     }
 
     /**
@@ -2150,6 +2409,8 @@ class PlanetService
      */
     public function updateResourceProductionStats(bool $save_planet = true): void
     {
+        $this->activeItemsCache = null;
+
         // Destroyed planets produce nothing (including base income) until permanent purge.
         if ($this->isDestroyed()) {
             $this->planet->metal_production = 0;
@@ -2492,16 +2753,9 @@ class PlanetService
             return 0.0;
         }
 
-        $ratio = $this->energyProduction()->get() / $this->energyConsumption()->get();
+        $ratio = (float) ($this->energyProduction()->get() / $this->energyConsumption()->get());
 
-        // Force min 0.0, max 1.0.
-        if ($ratio > 1.0) {
-            $ratio = 1.0;
-        } elseif ($ratio < 0.0) {
-            $ratio = 0.0;
-        }
-
-        return (float) $ratio;
+        return max(0.0, min(1.0, $ratio));
     }
 
     /**
@@ -2557,8 +2811,9 @@ class PlanetService
     {
         $building = ObjectService::getObjectByMachineName($machine_name);
 
-        // Sanity check: model property exists.
-        return $this->planet->{$building->machine_name . '_percent'} ?? 0;
+        // Sanity check: model property exists, default to 10 (100%) only when null.
+        $percent = $this->planet->{$building->machine_name . '_percent'} ?? 10;
+        return (int) $percent;
     }
 
     /**
@@ -2596,15 +2851,15 @@ class PlanetService
     /**
      * Get is the current planet building the object or not
      *
+     * When no level is passed any queue entry for the object counts, including a tear down.
+     * A building that is being torn down is under construction just like one that is being
+     * upgraded, so locks such as the Research Lab blocking research apply either way.
+     *
      * @return bool
      */
     public function isBuildingObject(string $machine_name, int|null $level = null): bool
     {
         $object = ObjectService::getObjectByMachineName($machine_name);
-
-        if ($level === null) {
-            $level = $this->getObjectLevel($machine_name) + 1;
-        }
 
         // Check only building queue objects
         if ($object->type !== GameObjectType::Building && $object->type !== GameObjectType::Station) {
@@ -2691,10 +2946,25 @@ class PlanetService
             $storage_sum->add($storage);
         }
 
+        if ($this->getPlayer() && $this->getPlayer()->hasAllianceClass(AllianceClass::TRADER)) {
+            // Trader bonus 4 & 5: +10% planet storage capacity, +10% moon storage capacity
+            $storage_sum->multiply(1.10);
+        }
+
+        // Apply lifeform storage_capacity bonus (e.g. Rock'tal Subterranean Bunkers / Monumental Citadel)
+        $storageMultiplier = 1.0;
+        try {
+            $lifeformService = resolve(LifeformService::class);
+            $planetBonuses = $lifeformService->getPlanetBonuses($this->planet);
+            $storageMultiplier += ($planetBonuses['storage_capacity'] ?? 0.0);
+        } catch (Throwable) {
+            // Fallback if lifeform service is unavailable
+        }
+
         // Write values to planet
-        $this->planet->metal_max = $storage_sum->metal->get();
-        $this->planet->crystal_max = $storage_sum->crystal->get();
-        $this->planet->deuterium_max = $storage_sum->deuterium->get();
+        $this->planet->metal_max = (int) floor($storage_sum->metal->get() * $storageMultiplier);
+        $this->planet->crystal_max = (int) floor($storage_sum->crystal->get() * $storageMultiplier);
+        $this->planet->deuterium_max = (int) floor($storage_sum->deuterium->get() * $storageMultiplier);
         if ($save_planet) {
             $this->save();
         }
@@ -2756,9 +3026,10 @@ class PlanetService
             $resources_spent->add($raw_price->multiply($this->getObjectAmount($object->machine_name)));
         }
 
-        // Divide the score by 1000 to get the amount of points. Floor the result.
+        // Divide the score by (1000 * economy_speed) to get the amount of points. Floor the result.
         $resources_sum = $resources_spent->sum();
-        return (int)floor($resources_sum / 1000);
+        $divisor = 1000 * max(1, $this->settingsService->economySpeed());
+        return (int)floor($resources_sum / $divisor);
     }
 
     /**
@@ -2772,6 +3043,11 @@ class PlanetService
     public function getObjectAmount(string $machine_name): int
     {
         $object = ObjectService::getUnitObjectByMachineName($machine_name);
+
+        if (($object->id >= 10000 || str_starts_with($object->machine_name, 'custom_ship_')) && class_exists(PlanetCustomShip::class)) {
+            $bpId = $object->id >= 10000 ? $object->id - 10000 : (int)str_replace('custom_ship_', '', $object->machine_name);
+            return (int)(PlanetCustomShip::where('planet_id', $this->getPlanetId())->where('blueprint_id', $bpId)->value('amount') ?? 0);
+        }
 
         if (!empty($this->planet->{$object->machine_name})) {
             return $this->planet->{$object->machine_name};
@@ -2800,13 +3076,14 @@ class PlanetService
         // The score is the sum of all these values.
         $resources_spent = 0;
 
-        // Buildings (100%)
+        // Buildings (100%, except Sensor Phalanx & Jump Gate which split 50% Economy / 50% Military)
         $building_objects = [ ...ObjectService::getBuildingObjects(), ...ObjectService::getStationObjects() ];
         foreach ($building_objects as $object) {
             $level = $this->getObjectLevel($object->machine_name);
             if ($level > 0) {
                 $cumulative_cost = ObjectService::getObjectCumulativeCost($object->machine_name, $level);
-                $resources_spent += $cumulative_cost->sum();
+                $weight = in_array($object->machine_name, ['sensor_phalanx', 'jump_gate'], true) ? 0.5 : 1.0;
+                $resources_spent += $cumulative_cost->sum() * $weight;
             }
         }
 
@@ -2824,10 +3101,9 @@ class PlanetService
             $resources_spent += $raw_price->multiply($this->getObjectAmount($object->machine_name))->sum() * 0.5;
         }
 
-        // TODO: add phalanx and jump gate (50%) when moon is implemented.
-
-        // Divide the score by 1000 to get the amount of points. Floor the result.
-        return (int)floor($resources_spent / 1000);
+        // Divide the score by (1000 * economy_speed) to get the amount of points. Floor the result.
+        $divisor = 1000 * max(1, $this->settingsService->economySpeed());
+        return (int)floor($resources_spent / $divisor);
     }
 
     /**
@@ -2872,9 +3148,93 @@ class PlanetService
             $resources_spent += $raw_price->multiply($this->getObjectAmount($object->machine_name))->sum() * 0.5;
         }
 
-        // TODO: add phalanx and jump gate (50%) when moon is implemented.
+        // Phalanx & Jump Gate (50%)
+        foreach (['sensor_phalanx', 'jump_gate'] as $moonMilitaryBuilding) {
+            $level = $this->getObjectLevel($moonMilitaryBuilding);
+            if ($level > 0) {
+                $cumulative_cost = ObjectService::getObjectCumulativeCost($moonMilitaryBuilding, $level);
+                $resources_spent += $cumulative_cost->sum() * 0.5;
+            }
+        }
 
-        // Divide the score by 1000 to get the amount of points. Floor the result.
-        return (int)floor($resources_spent / 1000);
+        // Divide the score by (1000 * economy_speed) to get the amount of points. Floor the result.
+        $divisor = 1000 * max(1, $this->settingsService->economySpeed());
+        return (int)floor($resources_spent / $divisor);
+    }
+
+    /**
+     * Prime the per-request active items cache for this planet.
+     *
+     * @param Collection<int, PlanetActiveItem> $items
+     */
+    public function setActiveItemsCache(Collection $items): void
+    {
+        $this->activeItemsCache = $items;
+    }
+
+    /**
+     * Batch-preload active items for multiple planets in a single query.
+     *
+     * @param array<int, PlanetService> $planets
+     */
+    public static function preloadActiveItemsForPlanets(array $planets): void
+    {
+        $planetsToLoad = [];
+        foreach ($planets as $planet) {
+            if ($planet->activeItemsCache === null) {
+                $planetsToLoad[$planet->getPlanetId()] = $planet;
+            }
+        }
+
+        if ($planetsToLoad === []) {
+            return;
+        }
+
+        $grouped = PlanetActiveItem::whereIn('planet_id', array_keys($planetsToLoad))
+            ->where('time_end', '>', (int) Date::now()->timestamp)
+            ->orderBy('time_end', 'asc')
+            ->get()
+            ->groupBy('planet_id');
+
+        /** @var ItemService $itemService */
+        $itemService = app(ItemService::class);
+        foreach ($grouped as $planetItems) {
+            foreach ($planetItems as $item) {
+                $itemService->sanitizeActiveItem($item);
+            }
+        }
+
+        foreach ($planetsToLoad as $planetId => $planet) {
+            /** @var Collection<int, PlanetActiveItem> $itemsForPlanet */
+            $itemsForPlanet = $grouped->get($planetId) ?? new Collection();
+            $planet->setActiveItemsCache($itemsForPlanet);
+        }
+    }
+
+    /**
+     * Get active items / boosters on this planet.
+     *
+     * @return Collection<int, PlanetActiveItem>
+     */
+    public function getActiveItems(): Collection
+    {
+        if ($this->activeItemsCache !== null) {
+            return $this->activeItemsCache;
+        }
+
+        $items = PlanetActiveItem::where('planet_id', $this->getPlanetId())
+            ->where('time_end', '>', (int)Date::now()->timestamp)
+            ->orderBy('time_end', 'asc')
+            ->get();
+
+        /** @var ItemService $itemService */
+        $itemService = app(ItemService::class);
+        foreach ($items as $item) {
+            $itemService->sanitizeActiveItem($item);
+        }
+
+        $this->activeItemsCache = $items;
+
+        return $items;
     }
 }

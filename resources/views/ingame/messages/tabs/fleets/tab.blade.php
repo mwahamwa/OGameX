@@ -5,7 +5,7 @@
                 role="tablist">
                 <li id="subtabs-nfFleet20"
                     class="list_item first ui-tabs-tab ui-corner-top ui-state-default ui-tab ui-tabs-active ui-state-active"
-                    data-subtabname="Espionage" data-tabid="20" role="tab" tabindex="0"
+                    data-subtabname="{{ __('t_ingame.messages.subtab_espionage') }}" data-tabid="20" role="tab" tabindex="0"
                     aria-controls="ui-id-14" aria-labelledby="ui-id-13" aria-selected="true"
                     aria-expanded="true">
                     <a href="{{ route('messages.ajax.gettabcontents', ['tab' => 'fleets', 'subtab' => 'espionage']) }}"
@@ -19,7 +19,7 @@
                 </li>
                 <li id="subtabs-nfFleet21"
                     class="list_item ui-tabs-tab ui-corner-top ui-state-default ui-tab"
-                    data-subtabname="Combat Reports" data-tabid="21" role="tab" tabindex="-1"
+                    data-subtabname="{{ __('t_ingame.messages.subtab_combat') }}" data-tabid="21" role="tab" tabindex="-1"
                     aria-controls="ui-id-16" aria-labelledby="ui-id-15" aria-selected="false"
                     aria-expanded="false">
                     <a href="{{ route('messages.ajax.gettabcontents', ['tab' => 'fleets', 'subtab' => 'combat_reports' ]) }}"
@@ -33,7 +33,7 @@
                 </li>
                 <li id="subtabs-nfFleet22"
                     class="list_item ui-tabs-tab ui-corner-top ui-state-default ui-tab"
-                    data-subtabname="Expeditions" data-tabid="22" role="tab" tabindex="-1"
+                    data-subtabname="{{ __('t_ingame.messages.subtab_expeditions') }}" data-tabid="22" role="tab" tabindex="-1"
                     aria-controls="ui-id-18" aria-labelledby="ui-id-17" aria-selected="false"
                     aria-expanded="false">
                     <a href="{{ route('messages.ajax.gettabcontents', ['tab' => 'fleets', 'subtab' => 'expeditions' ]) }}"
@@ -47,7 +47,7 @@
                 </li>
                 <li id="subtabs-nfFleet23"
                     class="list_item ui-tabs-tab ui-corner-top ui-state-default ui-tab"
-                    data-subtabname="Unions/Transport" data-tabid="23" role="tab" tabindex="-1"
+                    data-subtabname="{{ __('t_ingame.messages.subtab_transport') }}" data-tabid="23" role="tab" tabindex="-1"
                     aria-controls="ui-id-20" aria-labelledby="ui-id-19" aria-selected="false"
                     aria-expanded="false">
                     <a href="{{ route('messages.ajax.gettabcontents', ['tab' => 'fleets', 'subtab' => 'transport' ]) }}"
@@ -61,7 +61,7 @@
                 </li>
                 <li id="subtabs-nfFleet24"
                     class="list_item last ui-tabs-tab ui-corner-top ui-state-default ui-tab"
-                    data-subtabname="Other" data-tabid="24" role="tab" tabindex="-1"
+                    data-subtabname="{{ __('t_ingame.messages.subtab_other') }}" data-tabid="24" role="tab" tabindex="-1"
                     aria-controls="ui-id-22" aria-labelledby="ui-id-21" aria-selected="false"
                     aria-expanded="false">
                     <a href="{{ route('messages.ajax.gettabcontents', ['tab' => 'fleets', 'subtab' => 'other' ]) }}"
@@ -74,32 +74,21 @@
                         <span></span>
                     </a>
                 </li>
-                <!-- TODO: Implement trash tab -->
-                <!--
-            <li id="subtabs-nfFleetTrash"
-                class="trash_tab ui-tabs-tab ui-corner-top ui-state-default ui-tab"
-                data-subtabname="Trash" data-tabid="25" role="tab" tabindex="-1"
-                aria-controls="ui-id-24" aria-labelledby="ui-id-23" aria-selected="false"
-                aria-expanded="false">
+                <li id="subtabs-nfFleetTrash"
+                    class="trash_tab ui-tabs-tab ui-corner-top ui-state-default ui-tab"
+                    data-subtabname="{{ __('t_ingame.messages.subtab_trash') }}" data-tabid="25" role="tab" tabindex="-1"
+                    aria-controls="ui-id-24" aria-labelledby="ui-id-23" aria-selected="false"
+                    aria-expanded="false">
                     <div class="trash_box">
-                    <h3 class="trash_title in_trash" style="display: none;">Trash</h3>
-                    <span class="not_in_trash"><span class="trash_action js_actionKillAll">Delete</span></span><span
-                            class="in_trash" style="display: none;"><span
-                                class="trash_action js_actionReviveAll">restore</span> or <span
-                                class="trash_action js_actionDeleteAll">delete permanently</span></span>
-                    all in tab <span class="js_active_tab">Espionage</span>.
-                </div>
-                <a href="index.php?page=messages&amp;tab=25&amp;ajax=1"
-                   class="btn_blue btn_trash ui-tabs-anchor" role="presentation"
-                   tabindex="-1" id="ui-id-23">
-                    Trash
-                    <span></span>
-                </a>
-                </li>-->
+                        <span class="not_in_trash"><span class="trash_action js_actionKillAll">{{ __('t_ingame.messages.delete_action') }}</span></span>
+                        {{ __('t_ingame.messages.all_in_tab') }} <span class="js_active_tab">{{ __('t_ingame.messages.subtab_espionage') }}</span>.
+                    </div>
+                </li>
             </ul>
             <div id="ui-id-14" aria-live="polite" aria-labelledby="ui-id-13" role="tabpanel"
                  class="ui-tabs-panel ui-corner-bottom ui-widget-content" aria-hidden="false"
                  style="">
+                {!! $subtab_content ?? '' !!}
             </div>
             <div id="ui-id-16" aria-live="polite" aria-labelledby="ui-id-15" role="tabpanel"
                  class="ui-tabs-panel ui-corner-bottom ui-widget-content" aria-hidden="true"

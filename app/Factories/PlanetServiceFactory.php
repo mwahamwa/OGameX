@@ -22,14 +22,14 @@ class PlanetServiceFactory
     /**
      * Cached instances of planetService for planets.
      *
-     * @var array<string, PlanetService>
+     * @var array<string, PlanetService|null>
      */
     protected array $planetInstancesByCoordinate = [];
 
     /**
      * Cached instances of planetService for moons.
      *
-     * @var array<string, PlanetService>
+     * @var array<string, PlanetService|null>
      */
     protected array $moonInstancesByCoordinate = [];
 
@@ -79,6 +79,19 @@ class PlanetServiceFactory
     }
 
     /**
+     * Clear all local instance caches. Useful for long-running jobs (e.g. batch deletion) that
+     * would otherwise accumulate a PlanetService for every processed planet/moon in memory.
+     *
+     * @return void
+     */
+    public function clearInstances(): void
+    {
+        $this->planetInstancesByCoordinate = [];
+        $this->moonInstancesByCoordinate = [];
+        $this->instancesById = [];
+    }
+
+    /**
      * Drop cached PlanetService instances for a planet/moon so subsequent lookups reload from DB.
      */
     public function forgetPlanetCache(int $planetId, string|null $coordinateKey = null, PlanetType|null $type = null): void
@@ -110,24 +123,11 @@ class PlanetServiceFactory
     public function make(int $planetId, bool $reloadCache = false): PlanetService|null
     {
         if ($reloadCache || !isset($this->instancesById[$planetId])) {
-            $player = null;
-            $planet = null;
-
-            if ($reloadCache) {
-                $planet = Planet::find($planetId);
-                if ($planet === null) {
-                    throw new RuntimeException('Planet not found.');
-                }
-
-                $player = $this->playerServiceFactory->make($planet->user_id);
-                $player->refreshUser();
-            }
-
             /** @var PlanetService */
             $planetService = resolve(PlanetService::class, [
-                'player' => $player,
-                'planet_id' => $planet === null ? $planetId : null,
-                'planet' => $planet,
+                'player' => null,
+                'planet_id' => $planetId,
+                'planet' => null,
             ]);
 
             // Verify planet type is valid
@@ -224,11 +224,12 @@ class PlanetServiceFactory
      */
     public function makeForCoordinate(Coordinate $coordinate, bool $useCache = true, PlanetType $type = PlanetType::Planet): PlanetService|null
     {
+        $coordinateKey = $coordinate->asString();
         $instancesArray = $type === PlanetType::Planet ?
             $this->planetInstancesByCoordinate :
             $this->moonInstancesByCoordinate;
 
-        if (!$useCache || !isset($instancesArray[$coordinate->asString()])) {
+        if (!$useCache || !array_key_exists($coordinateKey, $instancesArray)) {
             $planet = Planet::where('galaxy', $coordinate->galaxy)
                 ->where('system', $coordinate->system)
                 ->where('planet', $coordinate->position)
@@ -236,6 +237,12 @@ class PlanetServiceFactory
                 ->first();
 
             if (!$planet) {
+                if ($type === PlanetType::Planet) {
+                    $this->planetInstancesByCoordinate[$coordinateKey] = null;
+                } else {
+                    $this->moonInstancesByCoordinate[$coordinateKey] = null;
+                }
+
                 return null;
             }
 
@@ -247,19 +254,19 @@ class PlanetServiceFactory
             ]);
 
             if ($type === PlanetType::Planet) {
-                $this->planetInstancesByCoordinate[$coordinate->asString()] = $planetService;
+                $this->planetInstancesByCoordinate[$coordinateKey] = $planetService;
             } else {
-                $this->moonInstancesByCoordinate[$coordinate->asString()] = $planetService;
+                $this->moonInstancesByCoordinate[$coordinateKey] = $planetService;
             }
 
             $this->instancesById[$planetService->getPlanetId()] = $planetService;
 
             return $type === PlanetType::Planet ?
-                $this->planetInstancesByCoordinate[$coordinate->asString()] :
-                $this->moonInstancesByCoordinate[$coordinate->asString()];
+                $this->planetInstancesByCoordinate[$coordinateKey] :
+                $this->moonInstancesByCoordinate[$coordinateKey];
         }
 
-        return $instancesArray[$coordinate->asString()];
+        return $instancesArray[$coordinateKey];
     }
 
     /**
@@ -433,7 +440,7 @@ class PlanetServiceFactory
      */
     public function createAdditionalPlanetForPlayer(PlayerService $player, Coordinate $coordinate): PlanetService
     {
-        return $this->createPlanet($player, $coordinate, 'Colony', PlanetType::Planet);
+        return $this->createPlanet($player, $coordinate, __('Colony'), PlanetType::Planet);
     }
 
     /**
@@ -485,7 +492,7 @@ class PlanetServiceFactory
             throw new RuntimeException('Planet has no owner.');
         }
 
-        return $this->createPlanet($player, $planet->getPlanetCoordinates(), 'Moon', PlanetType::Moon, $debrisAmount, $moonChance, $xFactor);
+        return $this->createPlanet($player, $planet->getPlanetCoordinates(), __('Moon'), PlanetType::Moon, $debrisAmount, $moonChance, $xFactor);
     }
 
     /**
@@ -552,8 +559,12 @@ class PlanetServiceFactory
             $x = max(10, min(20, $xFactor));
         }
 
+        // Cap the debris amount considered for moon diameter at 2,000,000 (standard OGame 20% cap)
+        // This ensures natural variation between 8366 km (x=10) and 8944 km (x=20)
+        $effectiveDebris = min(2000000, $debrisAmount);
+
         // Apply the official formula
-        $diameter = (int)floor(pow($x + (3 * $debrisAmount / 100000), 0.5) * 1000);
+        $diameter = (int)floor(pow($x + (3 * $effectiveDebris / 100000), 0.5) * 1000);
 
         // Cap the maximum diameter at what x=20 with 2M debris would generate (8944 km)
         // This ensures moons remain destructible by Deathstars
@@ -731,11 +742,12 @@ class PlanetServiceFactory
             ],
         ];
 
-        // First planet static data.
+        // First planet static data (homeworld has fixed 163 fields in OGame).
         if ($is_first_planet) {
-            return $data[$planetPosition] ?? [
+            $temperature = $data[$planetPosition]['temperature'] ?? [20, 60];
+            return [
                 'fields' => [163, 163],
-                'temperature' => [20, 60],
+                'temperature' => $temperature,
             ];
         }
 

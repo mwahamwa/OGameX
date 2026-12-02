@@ -66,10 +66,38 @@ class DeleteOldMessagesCommandTest extends TestCase
         $this->assertNotSoftDeleted('chat_messages', ['id' => $recentMessage->id]);
     }
 
+    public function test_deletes_bot_messages_according_to_bot_retention_window(): void
+    {
+        $this->travelTo(Date::parse('2026-05-05 12:00:00'));
+
+        $botUser = User::factory()->create(['is_bot' => true]);
+
+        try {
+            $oldBotMessage = $this->createInboxMessageForUser($botUser, Date::now()->subDays(1)->subSecond());
+            $cutoffBotMessage = $this->createInboxMessageForUser($botUser, Date::now()->subDays(1));
+            $recentBotMessage = $this->createInboxMessageForUser($botUser, Date::now()->subDays(1)->addSecond());
+
+            // @phpstan-ignore-next-line
+            $this->artisan('ogamex:scheduler:delete-old-messages')->assertSuccessful();
+
+            $this->assertDatabaseMissing('messages', ['id' => $oldBotMessage->id]);
+            $this->assertDatabaseMissing('messages', ['id' => $cutoffBotMessage->id]);
+            $this->assertDatabaseHas('messages', ['id' => $recentBotMessage->id]);
+        } finally {
+            Message::where('user_id', $botUser->id)->delete();
+            $botUser->delete();
+        }
+    }
+
     private function createInboxMessage(Carbon $createdAt): Message
     {
+        return $this->createInboxMessageForUser($this->user, $createdAt);
+    }
+
+    private function createInboxMessageForUser(User $user, Carbon $createdAt): Message
+    {
         $message = new Message();
-        $message->user_id = $this->user->id;
+        $message->user_id = $user->id;
         $message->key = 'welcome_message';
         $message->subject = 'Test message';
         $message->body = 'Test body';

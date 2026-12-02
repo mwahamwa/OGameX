@@ -78,10 +78,11 @@ class FleetTimingController extends OGameController
             ->firstOrFail();
 
         $mission->time_arrival = (int) Date::now()->timestamp - 1;
+        $mission->time_arrival_ms = ((int) Date::now()->valueOf()) - 1000;
         $mission->time_holding = 0;
         $mission->save();
 
-        return redirect()->back()->with('success', "Mission #{$mission->id} → arrival set to now.");
+        return redirect()->back()->with('success', __('Mission #:id → arrival set to now.', ['id' => $mission->id]));
     }
 
     /**
@@ -99,12 +100,24 @@ class FleetTimingController extends OGameController
             $query->where('user_id', (int) $request->input('user_id'));
         }
 
-        $now   = (int) Date::now()->timestamp - 1;
-        $count = $query->update(['time_arrival' => $now, 'time_holding' => 0]);
+        $now = Date::now();
+        $arrivalTime = (int) $now->timestamp - 1;
+        $arrivalTimeMs = (int) $now->valueOf() - 1000;
+        $count = 0;
 
-        $scope = $request->filled('user_id') ? "for user #{$request->input('user_id')}" : 'globally';
+        foreach ($query->get() as $mission) {
+            $mission->time_arrival = $arrivalTime;
+            $mission->time_arrival_ms = $arrivalTimeMs;
+            $mission->time_holding = 0;
+            $mission->save();
+            $count++;
+        }
 
-        return redirect()->back()->with('success', "{$count} mission(s) fast-forwarded {$scope}.");
+        $scope = $request->filled('user_id')
+            ? __('for user #:id', ['id' => $request->input('user_id')])
+            : __('globally');
+
+        return redirect()->back()->with('success', __(':count mission(s) fast-forwarded :scope.', ['count' => $count, 'scope' => $scope]));
     }
 
     /**
@@ -128,11 +141,12 @@ class FleetTimingController extends OGameController
 
         // Don't go past "now" — clamp to now-1 so the scheduler picks it up immediately
         $mission->time_arrival = max($newArrival, (int) Date::now()->timestamp - 1);
+        $mission->time_arrival_ms = $mission->time_arrival * 1000;
         if ($newArrival <= Date::now()->timestamp) {
             $mission->time_holding = 0;
         }
         $mission->save();
 
-        return redirect()->back()->with('success', "Mission #{$mission->id} → arrival reduced by {$validated['minutes']} min.");
+        return redirect()->back()->with('success', __('Mission #:id → arrival reduced by :minutes min.', ['id' => $mission->id, 'minutes' => $validated['minutes']]));
     }
 }

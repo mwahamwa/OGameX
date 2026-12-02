@@ -1,0 +1,15 @@
+{
+    "name": "GalacticEvents",
+    "alias": "galacticevents",
+    "description": "Universe-wide galactic events, multipliers, and space anomalies module for OGameX.",
+    "keywords": [
+        "ogamex",
+        "galactic-events",
+        "anomalies"
+    ],
+    "priority": 0,
+    "providers": [
+        "Modules\\GalacticEvents\\Providers\\GalacticEventsServiceProvider"
+    ],
+    "files": []
+}

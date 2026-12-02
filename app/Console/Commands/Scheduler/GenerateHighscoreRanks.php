@@ -6,9 +6,9 @@ use Cache;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
-use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use OGame\Enums\HighscoreTypeEnum;
-use OGame\Models\AllianceHighscore;
+use OGame\Enums\MilitaryHighscoreTypeEnum;
 use OGame\Models\Highscore;
 use OGame\Models\User;
 use OGame\Services\SettingsService;
@@ -25,8 +25,19 @@ class GenerateHighscoreRanks extends Command
         $adminVisible = $settingsService->highscoreAdminVisible();
 
         foreach (HighscoreTypeEnum::cases() as $type) {
-            $this->updatePlayerRank($type, $adminVisible);
-            $this->updateAllianceRank($type);
+            if ($type === HighscoreTypeEnum::military) {
+                foreach (MilitaryHighscoreTypeEnum::cases() as $militaryType) {
+                    $this->updatePlayerRankCustom('military_' . $militaryType->name, 'military_' . $militaryType->name . '_rank', $adminVisible);
+                }
+            } else {
+                $scoreColumn = $type === HighscoreTypeEnum::honor ? 'honor_points' : $type->name;
+                $rankColumn = $type->name . '_rank';
+                $this->updatePlayerRankCustom($scoreColumn, $rankColumn, $adminVisible);
+            }
+
+            if ($type !== HighscoreTypeEnum::honor && $type !== HighscoreTypeEnum::achievements) {
+                $this->updateAllianceRank($type);
+            }
         }
 
         // Clear highscore cache so changes are reflected immediately
@@ -47,112 +58,83 @@ class GenerateHighscoreRanks extends Command
         Cache::forget('highscore-alliance-count');
 
         // Clear highscore list cache for all types and pages
-        foreach (HighscoreTypeEnum::cases() as $type) {
+        $cacheKeys = ['general', 'economy', 'research', 'military_built', 'military_destroyed', 'military_lost', 'honor', 'honor_points', 'lifeform', 'achievements'];
+        foreach ($cacheKeys as $key) {
             for ($page = 1; $page <= 100; $page++) {
-                Cache::forget(sprintf('highscores-%s-%d-0', $type->name, $page));
-                Cache::forget(sprintf('highscores-%s-%d-1', $type->name, $page));
-                Cache::forget(sprintf('alliance-highscores-%s-%d', $type->name, $page));
+                Cache::forget(sprintf('highscores-%s-%d-0', $key, $page));
+                Cache::forget(sprintf('highscores-%s-%d-1', $key, $page));
+                Cache::forget(sprintf('alliance-highscores-%s-%d', $key, $page));
             }
         }
     }
 
-    private function updatePlayerRank(HighscoreTypeEnum $type, bool $adminVisible): void
+    private function updatePlayerRankCustom(string $scoreColumn, string $rankColumn, bool $adminVisible): void
     {
-        $rank = 1;
-        $this->info("\nUpdating player highscore ranks for $type->name...");
+        $this->info("\nUpdating player highscore ranks for $scoreColumn ($rankColumn)...");
 
         // Set Legor's rank to 0 (Legor is excluded from highscore, ranked players start at 1)
         $legor = User::where('username', 'Legor')->first();
         if ($legor) {
-            $legorHighscore = Highscore::where('player_id', $legor->id)->first();
-            if ($legorHighscore) {
-                $legorHighscore->{$type->name.'_rank'} = 0;
-                $legorHighscore->save();
-            }
+            Highscore::where('player_id', $legor->id)->update([$rankColumn => 0]);
         }
 
         // Set admin users' ranks to 0 if admins are excluded from highscore
+        $adminFilter = '';
         if (!$adminVisible) {
-            $adminUsers = User::whereHas('roles', function ($query) {
+            $adminUserIds = User::whereHas('roles', function ($query) {
                 $query->where('name', 'admin');
-            })->get();
+            })->pluck('id');
 
-            foreach ($adminUsers as $adminUser) {
-                $adminHighscore = Highscore::where('player_id', $adminUser->id)->first();
-                if ($adminHighscore) {
-                    $adminHighscore->{$type->name.'_rank'} = 0;
-                    $adminHighscore->save();
-                }
+            if ($adminUserIds->isNotEmpty()) {
+                Highscore::whereIn('player_id', $adminUserIds)->update([$rankColumn => 0]);
+                $adminFilter = "AND NOT EXISTS (
+                    SELECT 1 FROM model_has_roles mhr 
+                    JOIN roles r ON mhr.role_id = r.id 
+                    WHERE mhr.model_id = u.id 
+                    AND mhr.model_type = 'OGame\\\\Models\\\\User' 
+                    AND r.name = 'admin'
+                )";
             }
         }
 
-        // Order by the highscore value in descending order, and by the player creation date in ascending order.
-        // This ensures that:
-        // - The highest ranked players are at the top of the list.
-        // - If two players have the same highscore value, the player who joined the game first will be ranked higher.
-        // Legor is excluded from highscore ranking entirely.
-        // Admin users are excluded if the highscore_admin_visible setting is disabled.
-        $query = Highscore::query()
-            ->join('users', 'highscores.player_id', '=', 'users.id')
-            ->where('users.username', '!=', 'Legor')
-            ->select('highscores.*')
-            ->orderByDesc($type->name)
-            ->oldest('users.created_at');
+        // Execute atomic SQL window function ranking in a single query
+        DB::statement("
+            UPDATE highscores h
+            JOIN (
+                SELECT 
+                    h2.id,
+                    ROW_NUMBER() OVER (ORDER BY h2.{$scoreColumn} DESC, u.created_at ASC) as calculated_rank
+                FROM highscores h2
+                JOIN users u ON h2.player_id = u.id
+                WHERE u.username != 'Legor'
+                {$adminFilter}
+            ) ranked ON h.id = ranked.id
+            SET h.{$rankColumn} = ranked.calculated_rank,
+                h.updated_at = NOW()
+        ");
 
-        // Exclude admin users from ranking if setting is disabled
-        if (!$adminVisible) {
-            $query->whereNotExists(function ($subQuery) {
-                $subQuery->selectRaw('1')
-                    ->from('model_has_roles')
-                    ->join('roles', 'model_has_roles.role_id', '=', 'roles.id')
-                    ->whereColumn('model_has_roles.model_id', 'users.id')
-                    ->where('model_has_roles.model_type', User::class)
-                    ->where('roles.name', 'admin');
-            });
-        }
-
-        $bar = $this->output->createProgressBar();
-        $bar->start($query->count());
-
-        $query->chunk(200, function ($highscores) use ($type, &$bar, &$rank) {
-            /** @var Collection<int, Highscore> $highscores */
-            foreach ($highscores as $highscore) {
-                $highscore->{$type->name.'_rank'} = $rank;
-                $highscore->save();
-                $bar->advance();
-                $rank++;
-            }
-        });
-        $this->info("\nAll player highscores for type $type->name completed!\n");
+        $this->info("All player highscores for $scoreColumn completed!\n");
     }
 
     private function updateAllianceRank(HighscoreTypeEnum $type): void
     {
-        $rank = 1;
-        $this->info("\nUpdating alliance highscore ranks for $type->name...");
+        $scoreColumn = $type->name;
+        $rankColumn = ($type === HighscoreTypeEnum::military) ? 'military_built_rank' : $type->name . '_rank';
+        $this->info("\nUpdating alliance highscore ranks for $type->name ($rankColumn)...");
 
-        // Order by the highscore value in descending order, and by the alliance creation date in ascending order.
-        // This ensures that:
-        // - The highest ranked alliances are at the top of the list.
-        // - If two alliances have the same highscore value, the alliance that was created first will be ranked higher.
-        $query = AllianceHighscore::query()
-            ->join('alliances', 'alliance_highscores.alliance_id', '=', 'alliances.id')
-            ->select('alliance_highscores.*')
-            ->orderByDesc($type->name)
-            ->oldest('alliances.created_at');
+        DB::statement("
+            UPDATE alliance_highscores ah
+            JOIN (
+                SELECT 
+                    ah2.id,
+                    ROW_NUMBER() OVER (ORDER BY ah2.{$scoreColumn} DESC, a.created_at ASC) as calculated_rank
+                FROM alliance_highscores ah2
+                JOIN alliances a ON ah2.alliance_id = a.id
+            ) ranked ON ah.id = ranked.id
+            SET ah.{$rankColumn} = ranked.calculated_rank,
+                ah.updated_at = NOW()
+        ");
 
-        $bar = $this->output->createProgressBar();
-        $bar->start($query->count());
-
-        $query->chunk(200, function ($highscores) use ($type, &$bar, &$rank) {
-            /** @var Collection<int, AllianceHighscore> $highscores */
-            foreach ($highscores as $highscore) {
-                $highscore->{$type->name.'_rank'} = $rank;
-                $highscore->save();
-                $bar->advance();
-                $rank++;
-            }
-        });
-        $this->info("\nAll alliance highscores for type $type->name completed!\n");
+        $this->info("All alliance highscores for type $type->name completed!\n");
     }
 }

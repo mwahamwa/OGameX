@@ -5,6 +5,7 @@ namespace OGame\Services;
 use Exception;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Date;
+use Modules\DailyTasks\Services\DailyTaskService;
 use OGame\GameObjects\Models\Enums\GameObjectType;
 use OGame\Models\BuildingQueue;
 use OGame\Models\Resources;
@@ -21,6 +22,48 @@ use RuntimeException;
  */
 class BuildingQueueService
 {
+    /** @var array<int, Collection<int, BuildingQueue>> */
+    private static array $queueItemsCache = [];
+
+    public static function clearCache(int|null $planetId = null): void
+    {
+        if ($planetId === null) {
+            self::$queueItemsCache = [];
+            return;
+        }
+        unset(self::$queueItemsCache[$planetId]);
+    }
+
+    /**
+     * Batch-preload active building queue items for multiple planets into the static cache.
+     *
+     * @param array<int, int> $planetIds
+     */
+    public static function preloadForPlanets(array $planetIds): void
+    {
+        $missingIds = [];
+        foreach ($planetIds as $planetId) {
+            if (!isset(self::$queueItemsCache[$planetId])) {
+                $missingIds[] = $planetId;
+                self::$queueItemsCache[$planetId] = new Collection();
+            }
+        }
+
+        if ($missingIds === []) {
+            return;
+        }
+
+        $items = BuildingQueue::whereIn('planet_id', $missingIds)
+            ->where('processed', 0)
+            ->where('canceled', 0)
+            ->orderBy('id', 'asc')
+            ->get();
+
+        foreach ($items as $item) {
+            self::$queueItemsCache[$item->planet_id]->push($item);
+        }
+    }
+
     /**
      * Retrieve all build queue items that already should be finished for a planet.
      *
@@ -29,6 +72,18 @@ class BuildingQueueService
      */
     public function retrieveFinished(int $planet_id): Collection
     {
+        if (isset(self::$queueItemsCache[$planet_id])) {
+            $now = Date::now()->timestamp;
+
+            return self::$queueItemsCache[$planet_id]
+                ->filter(static fn (BuildingQueue $item): bool => (int) $item->building === 1
+                    && (int) $item->processed === 0
+                    && (int) $item->canceled === 0
+                    && (int) $item->time_end <= $now)
+                ->sortBy('time_start')
+                ->values();
+        }
+
         // Fetch queue items from model
         return BuildingQueue::where([
             ['planet_id', $planet_id],
@@ -48,15 +103,20 @@ class BuildingQueueService
      */
     public function retrieveQueueItems(PlanetService $planet): Collection
     {
-        // Fetch queue items from model
-        // For items not yet started (time_start = 0), order by ID to maintain queue order
-        return BuildingQueue::where([
-            ['planet_id', $planet->getPlanetId()],
-            ['processed', 0],
-            ['canceled', 0],
-        ])
-            ->orderBy('id', 'asc') // Primary sort by ID (insertion order)
-            ->get();
+        $planetId = $planet->getPlanetId();
+        if (!isset(self::$queueItemsCache[$planetId])) {
+            // Fetch queue items from model
+            // For items not yet started (time_start = 0), order by ID to maintain queue order
+            self::$queueItemsCache[$planetId] = BuildingQueue::where([
+                ['planet_id', $planetId],
+                ['processed', 0],
+                ['canceled', 0],
+            ])
+                ->orderBy('id', 'asc') // Primary sort by ID (insertion order)
+                ->get();
+        }
+
+        return self::$queueItemsCache[$planetId];
     }
 
     /**
@@ -71,7 +131,6 @@ class BuildingQueueService
         $build_queue = $this->retrieveQueue($planet);
 
         // Max amount of buildings that can be in the queue in a given time.
-        // TODO: refactor throw exception into a more user-friendly message.
         if ($build_queue->isQueueFull()) {
             // Max amount of build queue items already exist, throw exception.
             throw new Exception('Maximum number of items already in queue.');
@@ -91,8 +150,9 @@ class BuildingQueueService
             throw new Exception('This building can not be built on this planet type (planet or moon specific).');
         }
 
-        // @TODO: add checks that current logged in user is owner of planet
-        // and is able to add this object to the building queue.
+        if (auth()->check() && $planet->getPlayer()?->getId() !== (int) auth()->id()) {
+            throw new Exception('Cannot add building to a planet not owned by the current player.');
+        }
         $current_level = $planet->getObjectLevel($building->machine_name);
 
         // Calculate the level after all queue items (upgrades and downgrades) complete
@@ -111,7 +171,6 @@ class BuildingQueueService
         $next_level = $level_after_queue + 1;
 
         // Check if user satisfies requirements to build this object.
-        // TODO: refactor throw exception into a more user-friendly message.
         $requirements_met = ObjectService::objectRequirementsMetWithQueue($building->machine_name, $next_level, $planet);
         if (!$requirements_met) {
             throw new Exception('Requirements not met to build this object.');
@@ -141,6 +200,13 @@ class BuildingQueueService
 
         // Save the new queue item
         $queue->save();
+
+        // Increment daily task progress for building upgrade
+        $player = $planet->getPlayer();
+        if ($player !== null && app()->bound(DailyTaskService::class)) {
+            $dailyTaskService = resolve(DailyTaskService::class);
+            $dailyTaskService->incrementProgress($player->getUser(), 'upgrade_building', 1);
+        }
 
         // Set the new queue item to start (if applicable)
         $this->start($planet);
@@ -198,10 +264,9 @@ class BuildingQueueService
             }
         }
 
-        // Check if building can be downgraded (no dependencies)
-        // Note: We check based on level_after_queue, not current_level
+        // Permanent buildings have no tear down button in UI, so this guard handles direct requests.
         if (!ObjectService::canDowngradeBuilding($building->machine_name, $planet)) {
-            throw new Exception('Cannot downgrade building: other buildings or research depend on this level.');
+            throw new Exception('This building cannot be torn down.');
         }
 
         // Check if Research Lab is being downgraded while research is in progress
@@ -219,9 +284,10 @@ class BuildingQueueService
             }
         }
 
-        // Check if Shipyard is being downgraded while ships/defense are being built
-        if ($building->machine_name === 'shipyard' && $player->isBuildingShipsOrDefense()) {
-            throw new Exception('Cannot downgrade Shipyard while ships or defense are being built.');
+        // Check if Shipyard or Nanite Factory is being downgraded while ships/defense are being built
+        if (($building->machine_name === 'shipyard' || $building->machine_name === 'nano_factory')
+            && $player->isBuildingShipsOrDefense()) {
+            throw new Exception('Cannot downgrade ' . $building->title . ' while ships or defense are being built.');
         }
 
         // Cannot downgrade if level_after_queue is already 0
@@ -302,14 +368,7 @@ class BuildingQueueService
      */
     public function activeBuildingQueueItemCount(PlanetService $planet, int $building_id): int
     {
-        // Fetch queue items from model
-        return BuildingQueue::where([
-            ['planet_id', $planet->getPlanetId()],
-            ['object_id', $building_id],
-            ['processed', 0],
-            ['canceled', 0],
-        ])
-            ->count();
+        return $this->retrieveQueueItems($planet)->where('object_id', $building_id)->count();
     }
 
     /**
@@ -334,7 +393,6 @@ class BuildingQueueService
             throw new Exception('Planet has no owner.');
         }
 
-        // TODO: add unittest for case described above with $time_start.
         $queue_items = BuildingQueue::where([
             ['planet_id', $planet->getPlanetId()],
             ['canceled', 0],
@@ -450,10 +508,10 @@ class BuildingQueueService
             $queue_item->deuterium = $price->deuterium->get();
             $queue_item->save();
 
-            // If the calculated end time is lower than the current time,
+            // If the calculated end time is lower than or equal to the current time,
             // we force that the planet is updated again which will grant
             // the building immediately without having to wait for a refresh.
-            if ($queue_item->time_end < Date::now()->timestamp) {
+            if ($queue_item->time_end <= Date::now()->timestamp) {
                 $planet->updateBuildingQueue();
             }
         }
@@ -517,16 +575,22 @@ class BuildingQueueService
     /**
      * Get is object in building queue
      *
+     * When no level is passed any queue entry for the object matches, both upgrades and tear downs.
+     *
      * @return bool
      */
-    public function objectInBuildingQueue(PlanetService $planet, string $machine_name, int $level): bool
+    public function objectInBuildingQueue(PlanetService $planet, string $machine_name, int|null $level = null): bool
     {
         $queue_items = $this->retrieveQueueItems($planet);
 
         foreach ($queue_items as $item) {
             $object = ObjectService::getObjectById($item->object_id);
 
-            if ($object->machine_name === $machine_name && $item->object_level_target === $level) {
+            if ($object->machine_name !== $machine_name) {
+                continue;
+            }
+
+            if ($level === null || $item->object_level_target === $level) {
                 return true;
             }
         }
@@ -583,5 +647,6 @@ class BuildingQueueService
         BuildingQueue::where('id', $queueItemId)
             ->where('planet_id', $planetId)
             ->update(['time_end' => $newTimeEnd]);
+        self::clearCache($planetId);
     }
 }

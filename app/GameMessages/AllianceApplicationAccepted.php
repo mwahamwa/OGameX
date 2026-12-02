@@ -10,7 +10,7 @@ class AllianceApplicationAccepted extends GameMessage
     {
         $this->key = 'alliance_application_accepted';
         $this->params = ['alliance_name', 'alliance_tag'];
-        $this->tab = 'alliance';
-        $this->subtab = 'membership';
+        $this->tab = 'communication';
+        $this->subtab = 'information';
     }
 }

@@ -4,6 +4,7 @@ namespace OGame\GameMissions\Abstracts;
 
 use Exception;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use OGame\Enums\FleetMissionStatus;
 use OGame\Enums\FleetSpeedType;
 use OGame\Factories\PlanetServiceFactory;
@@ -27,6 +28,8 @@ use OGame\Services\MessageService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
 use OGame\Services\SettingsService;
+use OGame\Support\FleetMissionPlanetFormatter;
+use Throwable;
 
 abstract class GameMission
 {
@@ -59,6 +62,11 @@ abstract class GameMission
      * @var FleetMissionStatus The friendly status for UI styling.
      */
     protected static FleetMissionStatus $friendlyStatus;
+
+    /**
+     * @var int|null Target planet activity in minutes prior to updating resources on arrival.
+     */
+    protected int|null $targetPlanetActivityMinutes = null;
 
     /**
      * @param FleetMissionService $fleetMissionService
@@ -160,7 +168,8 @@ abstract class GameMission
             $fleetUnionService->handleFleetRecall($mission);
         }
 
-        $currentTime = (int)Date::now()->timestamp;
+        $currentMoment = Date::now();
+        $currentTime = (int) $currentMoment->timestamp;
 
         // Store the original arrival time before modifying it.
         // For ACS Defend, we need physical arrival time for return trip calculation.
@@ -178,6 +187,7 @@ abstract class GameMission
         // Always update time_arrival to now for consistency.
         // This ensures startReturn() calculates departure time as "now".
         $mission->time_arrival = $currentTime;
+        $mission->time_arrival_ms = (int) $currentMoment->valueOf();
 
         // Clear the holding time for recalled missions (expeditions, ACS Defend, etc.)
         // The fleet should return immediately without waiting at the destination.
@@ -214,25 +224,25 @@ abstract class GameMission
     public function startMissionSanityChecks(PlanetService $planet, Coordinate $targetCoordinate, PlanetType $targetType, UnitCollection $units, Resources $resources): void
     {
         if (!$planet->hasResources($resources)) {
-            throw new Exception('Not enough resources on the planet to send the fleet.');
+            throw new Exception(__('Not enough resources on the planet to send the fleet.'));
         }
 
         if (!$planet->hasUnits($units)) {
             $unitNames = [];
             foreach ($units->units as $unit) {
-                $unitNames[] = $unit->unitObject->machine_name;
+                $unitNames[] = $unit->unitObject->title ?? $unit->unitObject->machine_name;
             }
 
             $unitNames = implode(', ', $unitNames);
-            throw new Exception('Not enough units on the planet to send the fleet. Units required: ' . $unitNames);
+            throw new Exception(__('Not enough units on the planet to send the fleet. Units required: :units', ['units' => $unitNames]));
         }
 
         $player = $planet->getPlayer();
         if ($player === null) {
-            throw new Exception('Mission origin planet has no owner.');
+            throw new Exception(__('Mission origin planet has no owner.'));
         }
         if ($player->getFleetSlotsInUse() >= $player->getFleetSlotsMax()) {
-            throw new Exception('Maximum number of fleets reached.');
+            throw new Exception(__('Maximum number of fleets reached.'));
         }
 
         $missionPossibleStatus = $this->isMissionPossible($planet, $targetCoordinate, $targetType, $units);
@@ -271,17 +281,43 @@ abstract class GameMission
      */
     public function start(PlanetService $planet, Coordinate $targetCoordinate, PlanetType $targetType, UnitCollection $units, Resources $resources, float $speedPercent, int $holdingHours = 0, int $parentId = 0, bool $retreatAfterDefenderRetreat = false): FleetMission
     {
-        $consumption = $this->fleetMissionService->calculateConsumption($planet, $units, $targetCoordinate, $holdingHours, $speedPercent);
+        $consumption = $this->fleetMissionService->calculateConsumption($planet, $units, $targetCoordinate, $holdingHours, $speedPercent, $this);
         $consumption_resources = new Resources(0, 0, $consumption, 0);
 
-        $total_deuterium = $resources->deuterium->get() + $consumption_resources->deuterium->get();
+        // If the planet has enough deuterium for fuel, but cargo + fuel slightly exceeds planet deuterium
+        // (due to timing, fusion reactor consumption, or JS/PHP rounding differences when clicking "all resources"),
+        // clamp the cargo deuterium to the remaining available deuterium instead of failing the mission.
+        $availableDeuterium = $planet->deuterium()->get();
+        $total_deuterium = $resources->deuterium->get() + $consumption;
+        if ($total_deuterium > $availableDeuterium && $availableDeuterium >= $consumption) {
+            $excess = $total_deuterium - $availableDeuterium;
+            if ($excess <= max(500, (int) $consumption)) {
+                $adjustedCargoDeut = max(0, (int) floor($availableDeuterium - $consumption));
+                $resources->deuterium->set($adjustedCargoDeut);
+                $total_deuterium = $resources->deuterium->get() + $consumption;
+            }
+        }
+
+        if ($resources->metal->get() > $planet->metal()->get()) {
+            $excess = $resources->metal->get() - $planet->metal()->get();
+            if ($excess <= 50) {
+                $resources->metal->set((int) floor($planet->metal()->get()));
+            }
+        }
+        if ($resources->crystal->get() > $planet->crystal()->get()) {
+            $excess = $resources->crystal->get() - $planet->crystal()->get();
+            if ($excess <= 50) {
+                $resources->crystal->set((int) floor($planet->crystal()->get()));
+            }
+        }
+
         $deduct_resources = new Resources($resources->metal->get(), $resources->crystal->get(), $total_deuterium, 0);
 
         $this->startMissionSanityChecks($planet, $targetCoordinate, $targetType, $units, $deduct_resources);
 
         $player = $planet->getPlayer();
         if ($player === null) {
-            throw new Exception('Mission origin planet has no owner.');
+            throw new Exception(__('Mission origin planet has no owner.'));
         }
         $totalCargoCapacity = $units->getTotalCargoCapacity($player);
         $totalFuelCapacity = $units->getTotalFuelCapacity($player);
@@ -294,15 +330,17 @@ abstract class GameMission
         // Check if the fleet will exceed the fleet cargo capacity.
         $total_resources = $resources->sum();
         if ($total_resources > $totalCargoCapacity) {
-            throw new Exception('Resources exceed fleet cargo capacity.');
+            throw new Exception(__('Resources exceed fleet cargo capacity.'));
         }
 
         // Time this fleet mission will depart (now).
-        $time_start = (int)Date::now()->timestamp;
+        $dispatchMoment = Date::now();
+        $time_start = (int) $dispatchMoment->timestamp;
+        $time_start_ms = (int) $dispatchMoment->valueOf();
 
-        // Time fleet mission will arrive.
-        // TODO: refactor calculate to gamemission base class?
-        $time_end = $time_start + $this->fleetMissionService->calculateFleetMissionDuration($planet, $targetCoordinate, $units, $this, $speedPercent);
+        // Time fleet mission will arrive (computed via FleetMissionService).
+        $flightDuration = $this->fleetMissionService->calculateFleetMissionDuration($planet, $targetCoordinate, $units, $this, $speedPercent);
+        $time_end = $time_start + $flightDuration;
 
         $mission = new FleetMission();
 
@@ -311,7 +349,7 @@ abstract class GameMission
         if (!empty($parentId)) {
             $parentMission = $this->fleetMissionService->getFleetMissionById($parentId);
             if ($parentMission === null) {
-                throw new Exception('Parent mission not found.');
+                throw new Exception(__('Parent mission not found.'));
             }
             $mission->parent_id = $parentMission->id;
         }
@@ -336,14 +374,17 @@ abstract class GameMission
             $mission->time_holding = $holdingHours * 3600;
             $targetType = PlanetType::DeepSpace;
             $mission->time_arrival = $time_end;
+            $mission->time_arrival_ms = $time_start_ms + ($flightDuration * 1000);
         } elseif (static::class === AcsDefendMission::class) {
             $mission->time_holding = $holdingHours * 3600;
             // For ACS Defend, time_arrival includes the hold time.
             // This means the mission won't be processed until hold time expires.
             // Hold time is stored as raw game time (not affected by fleet speed).
             $mission->time_arrival = $time_end + ($holdingHours * 3600);
+            $mission->time_arrival_ms = $time_start_ms + (($flightDuration + ($holdingHours * 3600)) * 1000);
         } else {
             $mission->time_arrival = $time_end;
+            $mission->time_arrival_ms = $time_start_ms + ($flightDuration * 1000);
         }
 
         $mission->type_to = $targetType->value;
@@ -367,8 +408,16 @@ abstract class GameMission
         $mission->system_to = $targetCoordinate->system;
         $mission->position_to = $targetCoordinate->position;
 
+        $customShips = [];
         foreach ($units->units as $unit) {
-            $mission->{$unit->unitObject->machine_name} = $unit->amount;
+            if ($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_')) {
+                $customShips[$unit->unitObject->id] = $unit->amount;
+            } else {
+                $mission->{$unit->unitObject->machine_name} = $unit->amount;
+            }
+        }
+        if (!empty($customShips)) {
+            $mission->custom_ships = $customShips;
         }
 
         $mission->metal = $resources->metal->getRounded();
@@ -400,41 +449,58 @@ abstract class GameMission
      */
     public function process(FleetMission $mission): void
     {
-        if (empty($mission->parent_id)) {
-            // Target planet was relocated — return fleet (or cancel if no return trip).
-            // Only applies to mission types that normally target an existing planet/moon.
-            // Colonize (7), recycle (8), and expedition (15) legitimately have null planet_id_to.
-            if ($mission->planet_id_to === null && !in_array($mission->mission_type, [7, 8, 15], true)) {
-                $mission->processed = 1;
-                $mission->save();
-                if (static::$hasReturnMission) {
-                    $this->startReturn($mission, $this->fleetMissionService->getResources($mission), $this->fleetMissionService->getFleetUnits($mission));
+        // Single transaction so the planet row lock taken below is held until every write of this
+        // mission has been committed, including when called directly from start()/startReturn()
+        // outside the destination-locked batch. Nested calls simply join the outer transaction.
+        DB::transaction(function () use ($mission): void {
+            $this->lockTargetPlanet($mission);
+
+            if (empty($mission->parent_id)) {
+                // Target planet was relocated — return fleet (or cancel if no return trip).
+                // Only applies to mission types that normally target an existing planet/moon.
+                // Colonize (7), recycle (8), expedition (15), and lifeform discovery (18) legitimately have null planet_id_to.
+                if ($mission->planet_id_to === null && !in_array($mission->mission_type, [7, 8, 15, 18], true)) {
+                    $mission->processed = 1;
+                    $mission->save();
+                    if (static::$hasReturnMission) {
+                        $this->startReturn($mission, $this->fleetMissionService->getResources($mission), $this->fleetMissionService->getFleetUnits($mission));
+                    }
+                    return;
                 }
-                return;
-            }
 
-            // Issue #1639: Handle fleets arriving at a destroyed moon.
-            if ($mission->planet_id_to !== null && (int) $mission->type_to === PlanetType::Moon->value) {
-                $targetMoon = $this->planetServiceFactory->make($mission->planet_id_to, true);
-                if ($targetMoon !== null && $targetMoon->isDestroyed()) {
-                    $moonOwnerId = (int) $targetMoon->getPlayer()?->getId();
-                    $isOwnFleet = ((int) $mission->user_id === $moonOwnerId);
-                    $isAcsDefend = ($mission->mission_type === 5);
+                // Issue #1639: Handle fleets arriving at a destroyed moon.
+                if ($mission->planet_id_to !== null && (int) $mission->type_to === PlanetType::Moon->value) {
+                    $targetMoon = $this->planetServiceFactory->make($mission->planet_id_to, true);
+                    if ($targetMoon !== null && $targetMoon->isDestroyed()) {
+                        $moonOwnerId = (int) $targetMoon->getPlayer()?->getId();
+                        $isOwnFleet = ((int) $mission->user_id === $moonOwnerId);
+                        $isAcsDefend = ($mission->mission_type === 5);
 
-                    if ($isOwnFleet || $isAcsDefend) {
-                        // In OGame: Own fleets and ACS defend fleets heading to a destroyed moon are redirected to the parent planet.
-                        $parentPlanet = $targetMoon->getParentPlanet();
-                        if ($parentPlanet !== null && !$parentPlanet->isDestroyed()) {
-                            $parentCoords = $parentPlanet->getPlanetCoordinates();
-                            $mission->planet_id_to = $parentPlanet->getPlanetId();
-                            $mission->type_to = PlanetType::Planet->value;
-                            $mission->galaxy_to = $parentCoords->galaxy;
-                            $mission->system_to = $parentCoords->system;
-                            $mission->position_to = $parentCoords->position;
-                            $mission->save();
-                            // Proceed to processArrival on the parent planet!
+                        if ($isOwnFleet || $isAcsDefend) {
+                            // In OGame: Own fleets and ACS defend fleets heading to a destroyed moon are redirected to the parent planet.
+                            $parentPlanet = $targetMoon->getParentPlanet();
+                            if ($parentPlanet !== null && !$parentPlanet->isDestroyed()) {
+                                $parentCoords = $parentPlanet->getPlanetCoordinates();
+                                $mission->planet_id_to = $parentPlanet->getPlanetId();
+                                $mission->type_to = PlanetType::Planet->value;
+                                $mission->galaxy_to = $parentCoords->galaxy;
+                                $mission->system_to = $parentCoords->system;
+                                $mission->position_to = $parentCoords->position;
+                                $mission->save();
+                                // Proceed to processArrival on the parent planet!
+                            } else {
+                                // Parent planet also destroyed/not found - return fleet untouched
+                                $mission->processed = 1;
+                                $mission->save();
+                                if (static::$hasReturnMission) {
+                                    $this->startReturn($mission, $this->fleetMissionService->getResources($mission), $this->fleetMissionService->getFleetUnits($mission));
+                                }
+                                return;
+                            }
                         } else {
-                            // Parent planet also destroyed/not found - return fleet untouched
+                            // Foreign fleet (Attack, ACS Attack, Espionage, Missile, Moon Destruction, Transport, Deployment):
+                            // In OGame: The fleet keeps flying to the destroyed moon and returns normally.
+                            // Arriving triggers NO ACTION: no battle, no unloading, no report. Cargo and ships return untouched.
                             $mission->processed = 1;
                             $mission->save();
                             if (static::$hasReturnMission) {
@@ -442,44 +508,70 @@ abstract class GameMission
                             }
                             return;
                         }
-                    } else {
-                        // Foreign fleet (Attack, ACS Attack, Espionage, Missile, Moon Destruction, Transport, Deployment):
-                        // In OGame: The fleet keeps flying to the destroyed moon and returns normally.
-                        // Arriving triggers NO ACTION: no battle, no unloading, no report. Cargo and ships return untouched.
-                        $mission->processed = 1;
-                        $mission->save();
-                        if (static::$hasReturnMission) {
-                            $this->startReturn($mission, $this->fleetMissionService->getResources($mission), $this->fleetMissionService->getFleetUnits($mission));
-                        }
-                        return;
                     }
                 }
-            }
 
-            // This is an arrival mission as it has no parent mission.
-            // Process arrival.
-            $this->processArrival($mission);
-        } else {
-            // If return destination was a moon and the moon was destroyed, ensure it lands on the parent planet:
-            if ($mission->planet_id_to !== null && (int) $mission->type_to === PlanetType::Moon->value) {
-                $returnMoon = $this->planetServiceFactory->make($mission->planet_id_to, true);
-                if ($returnMoon !== null && $returnMoon->isDestroyed()) {
-                    $parentPlanet = $returnMoon->getParentPlanet();
-                    if ($parentPlanet !== null) {
-                        $parentCoords = $parentPlanet->getPlanetCoordinates();
-                        $mission->planet_id_to = $parentPlanet->getPlanetId();
+                // This is an arrival mission as it has no parent mission.
+                // Process arrival.
+                $this->processArrival($mission);
+            } else {
+                // This is a return mission as it has a parent mission.
+                // If planet_id_to is null (e.g. body was permanently deleted), attempt fallback to coordinate's planet:
+                if ($mission->planet_id_to === null && $mission->galaxy_to !== null && $mission->system_to !== null && $mission->position_to !== null) {
+                    $coordPlanet = $this->planetServiceFactory->makeForCoordinate(new Coordinate($mission->galaxy_to, $mission->system_to, $mission->position_to));
+                    if ($coordPlanet !== null) {
+                        $mission->planet_id_to = $coordPlanet->getPlanetId();
                         $mission->type_to = PlanetType::Planet->value;
-                        $mission->galaxy_to = $parentCoords->galaxy;
-                        $mission->system_to = $parentCoords->system;
-                        $mission->position_to = $parentCoords->position;
                         $mission->save();
                     }
                 }
-            }
 
-            // This is a return mission as it has a parent mission.
-            $this->processReturn($mission);
+                // If return destination was a moon and the moon was destroyed, ensure it lands on the parent planet:
+                if ($mission->planet_id_to !== null && (int) $mission->type_to === PlanetType::Moon->value) {
+                    $returnMoon = $this->planetServiceFactory->make($mission->planet_id_to, true);
+                    if ($returnMoon !== null && $returnMoon->isDestroyed()) {
+                        $parentPlanet = $returnMoon->getParentPlanet();
+                        if ($parentPlanet !== null) {
+                            $parentCoords = $parentPlanet->getPlanetCoordinates();
+                            $mission->planet_id_to = $parentPlanet->getPlanetId();
+                            $mission->type_to = PlanetType::Planet->value;
+                            $mission->galaxy_to = $parentCoords->galaxy;
+                            $mission->system_to = $parentCoords->system;
+                            $mission->position_to = $parentCoords->position;
+                            $mission->save();
+                        }
+                    }
+                }
+
+                $this->processReturn($mission);
+            }
+        });
+    }
+
+    /**
+     * Take the row lock of the planet this mission lands on and bring it up to date (production, queues)
+     * before any cargo or units are credited. Without this, the read-modify-write in addResources() /
+     * addUnit() can overwrite a concurrent atomic spend on the same planet and refund it.
+     * The lock is held until the surrounding transaction commits.
+     *
+     * @param FleetMission $mission
+     * @return void
+     */
+    private function lockTargetPlanet(FleetMission $mission): void
+    {
+        if ($mission->planet_id_to === null) {
+            return;
         }
+
+        // Reload from the database so the instance used by the handlers reflects the post-lock state.
+        $targetPlanet = $this->planetServiceFactory->make($mission->planet_id_to, true);
+        if ($targetPlanet === null || !$targetPlanet->planetInitialized()) {
+            return;
+        }
+
+        $this->targetPlanetActivityMinutes = $targetPlanet->getMinutesSinceLastUpdate();
+
+        $targetPlanet->update();
     }
 
     /**
@@ -530,6 +622,33 @@ abstract class GameMission
         if ($targetPlanet !== null && $planet->getPlayer()?->equals($targetPlanet->getPlayer())) {
             return new MissionPossibleStatus(false);
         }
+        return null;
+    }
+
+    /**
+     * Checks if target player is protected by newbie protection against the origin player.
+     *
+     * @param PlanetService $planet The origin planet.
+     * @param PlanetService|null $targetPlanet The target planet/moon.
+     * @return MissionPossibleStatus|null Returns MissionPossibleStatus if protected, null otherwise.
+     */
+    protected function checkNewbieProtection(PlanetService $planet, PlanetService|null $targetPlanet): MissionPossibleStatus|null
+    {
+        if ($targetPlanet === null || $targetPlanet->isDestroyed()) {
+            return null;
+        }
+
+        $originPlayer = $planet->getPlayer();
+        $targetPlayer = $targetPlanet->getPlayer();
+
+        if ($originPlayer === null || $targetPlayer === null || $originPlayer->equals($targetPlayer)) {
+            return null;
+        }
+
+        if ($targetPlayer->isNewbie($originPlayer)) {
+            return new MissionPossibleStatus(false, __('t_ingame.err_newbie_protection'));
+        }
+
         return null;
     }
 
@@ -596,6 +715,10 @@ abstract class GameMission
             $time_start = $parentMission->time_arrival + $actualHoldingTime;
         }
 
+        $departureTimeMs = ($parentMission->mission_type === 5)
+            ? $parentMission->time_arrival_ms
+            : ($parentMission->time_arrival_ms + ($actualHoldingTime * 1000));
+
         // Time fleet mission will arrive (departure time + one-way duration)
         // If an override duration is provided (e.g. recalculated natural speed after battle), use it.
         // For ACS Defend, one-way duration = physical arrival - departure
@@ -637,6 +760,7 @@ abstract class GameMission
         $mission->mission_type = $parentMission->mission_type;
         $mission->time_departure = $time_start;
         $mission->time_arrival = $time_end;
+        $mission->time_arrival_ms = $departureTimeMs + (($oneWayDuration + $additionalReturnTripTime) * 1000);
         $mission->planet_id_to = $parentMission->planet_id_from;
 
         // Coordinates
@@ -674,8 +798,16 @@ abstract class GameMission
         }
 
         // Fill in the units
+        $customShips = [];
         foreach ($units->units as $unit) {
-            $mission->{$unit->unitObject->machine_name} = $unit->amount;
+            if ($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_')) {
+                $customShips[$unit->unitObject->id] = $unit->amount;
+            } else {
+                $mission->{$unit->unitObject->machine_name} = $unit->amount;
+            }
+        }
+        if (!empty($customShips)) {
+            $mission->custom_ships = $customShips;
         }
 
         // Set return mission resources.
@@ -712,21 +844,8 @@ abstract class GameMission
     {
         $return_resources = $this->fleetMissionService->getResources($mission);
 
-        // Define from string based on whether the planet is available or not.
-        $from = "[coordinates]{$mission->galaxy_from}:{$mission->system_from}:{$mission->position_from}[/coordinates]";
-        switch ($mission->type_from) {
-            case PlanetType::Planet->value:
-            case PlanetType::Moon->value:
-                if ($mission->planet_id_from !== null) {
-                    $from = __('planet') . " [planet]{$mission->planet_id_from}[/planet]";
-                }
-                break;
-            case PlanetType::DebrisField->value:
-                $from = "[debrisfield]{$mission->galaxy_from}:{$mission->system_from}:{$mission->position_from}[/debrisfield]";
-                break;
-        }
-
-        $to = __('planet') . " [planet]{$mission->planet_id_to}[/planet]";
+        $from = FleetMissionPlanetFormatter::returnEndpointLabel($mission, 'from');
+        $to = FleetMissionPlanetFormatter::returnEndpointLabel($mission, 'to');
 
         if ($return_resources->any()) {
             $params = [
@@ -745,6 +864,36 @@ abstract class GameMission
             ];
 
             $this->messageService->sendSystemMessageToPlayer($targetPlayer, ReturnOfFleet::class, $params);
+        }
+    }
+
+    /**
+     * Snapshot attacker origin display fields for battle reports.
+     *
+     * PlanetServiceFactory::make() throws when the body no longer exists, so this
+     * must catch failures and return an empty array rather than aborting report creation.
+     *
+     * @return array{planet_coords?: string, planet_name?: string, planet_type?: string}
+     */
+    protected function buildAttackerPlanetSnapshot(int|null $planetId): array
+    {
+        if ($planetId === null) {
+            return [];
+        }
+
+        try {
+            $planet = $this->planetServiceFactory->make($planetId, true);
+            if ($planet === null) {
+                return [];
+            }
+
+            return [
+                'planet_coords' => $planet->getPlanetCoordinates()->asString(),
+                'planet_name' => $planet->getPlanetName(),
+                'planet_type' => $planet->getPlanetType() === PlanetType::Moon ? 'Moon' : 'Planet',
+            ];
+        } catch (Throwable) {
+            return [];
         }
     }
 

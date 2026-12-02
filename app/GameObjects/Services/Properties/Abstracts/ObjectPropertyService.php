@@ -46,10 +46,7 @@ abstract class ObjectPropertyService
 
         $totalValue = $this->base_value + $bonusValue;
 
-        // Prepare the breakdown for future-proofing (assuming more components might be added)
-        // TODO: add model for breakdown
-        // TODO: Add more components to the breakdown if necessary like class bonuses, premium member
-        // bonuses, item bonuses etc.
+        // Breakdown array exposed via GameObjectPropertyDetails for subclass extensions (e.g. class/item bonuses).
         $breakdown = [
             'rawValue' => $this->base_value,
             'bonuses' => [

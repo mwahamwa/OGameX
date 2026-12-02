@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use Illuminate\Support\Facades\Date;
+use OGame\Enums\CharacterClass;
 use OGame\Models\BuildingQueue;
 use OGame\Models\DarkMatterTransaction;
 use OGame\Models\ResearchQueue;
@@ -415,5 +416,33 @@ class HalvingIntegrationTest extends IsolatedAccountTestCase
 
         $user->refresh();
         $this->assertEquals($initialBalance, $user->dark_matter, 'Dark Matter should not be deducted');
+    }
+
+    /**
+     * Test #1005: Character class -10% Dark Matter speedup discount applies to matching queue types.
+     */
+    public function testCharacterClassSpeedupDiscountAppliesToMatchingQueueType(): void
+    {
+        $halvingService = app(HalvingService::class);
+        $user = $this->findCurrentUser();
+
+        // 30 minutes = 1800s -> base cost = 750 DM, 10% discounted = 675 DM
+        $user->character_class = CharacterClass::COLLECTOR->value;
+        $user->save();
+        $this->assertSame(675, $halvingService->calculateHalvingCost(1800, 'building', $user));
+        $this->assertSame(750, $halvingService->calculateHalvingCost(1800, 'research', $user));
+        $this->assertSame(750, $halvingService->calculateHalvingCost(1800, 'unit', $user));
+
+        $user->character_class = CharacterClass::GENERAL->value;
+        $user->save();
+        $this->assertSame(675, $halvingService->calculateHalvingCost(1800, 'unit', $user));
+        $this->assertSame(750, $halvingService->calculateHalvingCost(1800, 'building', $user));
+        $this->assertSame(750, $halvingService->calculateHalvingCost(1800, 'research', $user));
+
+        $user->character_class = CharacterClass::DISCOVERER->value;
+        $user->save();
+        $this->assertSame(675, $halvingService->calculateHalvingCost(1800, 'research', $user));
+        $this->assertSame(750, $halvingService->calculateHalvingCost(1800, 'building', $user));
+        $this->assertSame(750, $halvingService->calculateHalvingCost(1800, 'unit', $user));
     }
 }

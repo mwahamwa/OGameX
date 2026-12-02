@@ -20,6 +20,12 @@ class NumberFormatTest extends TestCase
         $this->assertEquals('50K', AppUtil::formatNumberShort(50000));
         $this->assertEquals('125K', AppUtil::formatNumberShort(125500));
         $this->assertEquals('1Mn', AppUtil::formatNumberShort(1000000));
+        $this->assertEquals('1Bn', AppUtil::formatNumberShort(1000000000, 'en'));
+        $this->assertEquals('1Mrd', AppUtil::formatNumberShort(1000000000, 'fr'));
+        $this->assertEquals('1Tr', AppUtil::formatNumberShort(1000000000000, 'en'));
+        $this->assertEquals('1B', AppUtil::formatNumberShort(1000000000000, 'fr'));
+        $this->assertEquals('1Qa', AppUtil::formatNumberShort(1000000000000000, 'en'));
+        $this->assertEquals('1Brd', AppUtil::formatNumberShort(1000000000000000, 'fr'));
     }
 
     /**
@@ -32,6 +38,14 @@ class NumberFormatTest extends TestCase
         $this->assertEquals('2.9Mn', AppUtil::formatNumberLong(2900000));
         $this->assertEquals('2Mn', AppUtil::formatNumberLong(2000000));
         $this->assertEquals('347,598', AppUtil::formatNumberLong(347598));
+        $this->assertEquals('1.5Bn', AppUtil::formatNumberLong(1500000000, 'en'));
+        $this->assertEquals('1.5Mrd', AppUtil::formatNumberLong(1500000000, 'fr'));
+        $this->assertEquals('1.336Tr', AppUtil::formatNumberLong(1336065793971.3, 'en'));
+        $this->assertEquals('1.336B', AppUtil::formatNumberLong(1336065793971.3, 'fr'));
+        $this->assertEquals('54.809Tr', AppUtil::formatNumberLong(54809437764000, 'en'));
+        $this->assertEquals('54.809B', AppUtil::formatNumberLong(54809437764000, 'fr'));
+        $this->assertEquals('2Qa', AppUtil::formatNumberLong(2000000000000000, 'en'));
+        $this->assertEquals('2Brd', AppUtil::formatNumberLong(2000000000000000, 'fr'));
     }
 
     /**
@@ -62,8 +76,16 @@ class NumberFormatTest extends TestCase
         // Test b (billion) variations
         $this->assertEquals(1000000000, AppUtil::parseResourceValue('1b'));
         $this->assertEquals(1000000000, AppUtil::parseResourceValue('1B'));
+        $this->assertEquals(1000000000, AppUtil::parseResourceValue('1bn'));
+        $this->assertEquals(1000000000, AppUtil::parseResourceValue('1mrd'));
         $this->assertEquals(1500000000, AppUtil::parseResourceValue('1.5b'));
         $this->assertEquals(2500000000, AppUtil::parseResourceValue('2.5b'));
+
+        // Test t (trillion) and higher variations
+        $this->assertEquals(1000000000000, AppUtil::parseResourceValue('1t'));
+        $this->assertEquals(1500000000000, AppUtil::parseResourceValue('1.5tr'));
+        $this->assertEquals(2000000000000000, AppUtil::parseResourceValue('2qa'));
+        $this->assertEquals(2000000000000000, AppUtil::parseResourceValue('2brd'));
 
         // Test plain numbers
         $this->assertEquals(5000, AppUtil::parseResourceValue('5000'));

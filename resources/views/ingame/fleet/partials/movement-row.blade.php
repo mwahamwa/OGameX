@@ -16,7 +16,7 @@ if ($fleet_event->is_return_trip) {
      data-arrival-time="{{ $fleet_event->mission_time_arrival }}">
 
     <span class="timer tooltip" title="{{ date('d.m.Y H:i:s', $fleet_event->timer_time) }}" id="timer_{{ $fleet_event->id }}">{{ $fleet_event->remaining_time > 0 ? __('t_ingame.fleet.load_dots') : '-' }}</span>
-    <span class="absTime">{{ date('H:i:s', $fleet_event->timer_time) }} {{ __('t_ingame.fleet.clock') }}</span>
+    <span class="absTime">{{ date('H:i:s', $fleet_event->timer_time) }}</span>
     <span class="mission {{ $fleet_event->friendly_status }} textBeefy">{{ $fleet_event->mission_label }}{{ $fleet_event->is_return_trip ? ' (R)' : '' }}</span>
     <span class="allianceName">{{ $fleet_event->alliance_name }}</span>
 
@@ -86,33 +86,45 @@ if ($fleet_event->is_return_trip) {
                         <h1>{{ __('t_ingame.fleet.fleet_details') }}:</h1>
                         <div class="splitLine"></div>
                         <table cellpadding="0" cellspacing="0" class="fleetinfo">
-                            <tr>
-                                <th colspan="2">{{ __('t_ingame.fleet.ships') }}:</th>
-                            </tr>
-                            @foreach ($fleet_event->fleet_units->units as $fleet_unit)
+                            @if ($fleet_event->fleet_intel_level->showsShipTypes())
                                 <tr>
-                                    <td>{{ $fleet_unit->unitObject->title }}:</td>
-                                    <td class="value">{{ number_format($fleet_unit->amount) }}</td>
+                                    <th colspan="2">{{ __('t_ingame.fleet.ships') }}:</th>
                                 </tr>
-                            @endforeach
-                            <tr>
-                                <td colspan="2">&nbsp;</td>
-                            </tr>
-                            <tr>
-                                <th colspan="2">{{ __('t_ingame.fleet.shipment') }}:</th>
-                            </tr>
-                            <tr>
-                                <td>{{ __('t_ingame.fleet.metal') }}:</td>
-                                <td class="value">{{ $fleet_event->resources->metal->getFormattedLong() }}</td>
-                            </tr>
-                            <tr>
-                                <td>{{ __('t_ingame.fleet.crystal') }}:</td>
-                                <td class="value">{{ $fleet_event->resources->crystal->getFormattedLong() }}</td>
-                            </tr>
-                            <tr>
-                                <td>{{ __('t_ingame.fleet.deuterium') }}:</td>
-                                <td class="value">{{ $fleet_event->resources->deuterium->getFormattedLong() }}</td>
-                            </tr>
+                                @foreach ($fleet_event->fleet_units->units as $fleet_unit)
+                                    <tr>
+                                        <td>{{ $fleet_unit->unitObject->title }}:</td>
+                                        <td class="value">{{ $fleet_event->fleet_intel_level->showsShipAmounts() ? number_format($fleet_unit->amount) : '?' }}</td>
+                                    </tr>
+                                @endforeach
+                            @elseif ($fleet_event->fleet_intel_level->showsTotalCount())
+                                <tr>
+                                    <th colspan="2">{{ __('t_ingame.fleet.ships') }}:</th>
+                                </tr>
+                                <tr>
+                                    <td>{{ __('t_ingame.fleet.ships') }}:</td>
+                                    <td class="value">{{ number_format($fleet_event->fleet_unit_count) }}</td>
+                                </tr>
+                            @endif
+                            @if ($fleet_event->show_shipment)
+                                <tr>
+                                    <td colspan="2">&nbsp;</td>
+                                </tr>
+                                <tr>
+                                    <th colspan="2">{{ __('t_ingame.fleet.shipment') }}:</th>
+                                </tr>
+                                <tr>
+                                    <td>{{ __('t_ingame.fleet.metal') }}:</td>
+                                    <td class="value">{{ $fleet_event->resources->metal->getFormattedLong() }}</td>
+                                </tr>
+                                <tr>
+                                    <td>{{ __('t_ingame.fleet.crystal') }}:</td>
+                                    <td class="value">{{ $fleet_event->resources->crystal->getFormattedLong() }}</td>
+                                </tr>
+                                <tr>
+                                    <td>{{ __('t_ingame.fleet.deuterium') }}:</td>
+                                    <td class="value">{{ $fleet_event->resources->deuterium->getFormattedLong() }}</td>
+                                </tr>
+                            @endif
                         </table>
                     </div>
                 </div>
@@ -171,7 +183,7 @@ if ($fleet_event->is_return_trip) {
 
     @if ($fleet_event->has_return_trip && $fleet_event->return_time_arrival)
         <span class="nextTimer tooltip" title="{{ date('d.m.Y H:i:s', $fleet_event->return_time_arrival) }}" id="timerNext_{{ $fleet_event->id }}">{{ __('t_ingame.fleet.load_dots') }}</span>
-        <span class="nextabsTime">{{ date('H:i:s', $fleet_event->return_time_arrival) }} {{ __('t_ingame.fleet.clock') }}</span>
+        <span class="nextabsTime">{{ date('H:i:s', $fleet_event->return_time_arrival) }}</span>
         <span class="nextMission friendly textBeefy">{{ __('t_ingame.fleet.return_trip') }}</span>
     @endif
 

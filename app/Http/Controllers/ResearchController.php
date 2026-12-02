@@ -6,6 +6,7 @@ use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
+use OGame\Facades\AppUtil;
 use OGame\Http\Traits\ObjectAjaxTrait;
 use OGame\Services\CharacterClassService;
 use OGame\Services\HalvingService;
@@ -89,7 +90,8 @@ class ResearchController extends OGameController
                 $requirements_met = ObjectService::objectRequirementsMetWithQueue($object->machine_name, $next_level, $planet);
 
                 // Check if the current planet has enough resources to research this technology.
-                $enough_resources = $planet->hasResources(ObjectService::getObjectPrice($object->machine_name, $planet));
+                $techPrice = ObjectService::getObjectPrice($object->machine_name, $planet);
+                $enough_resources = $planet->hasResources($techPrice);
 
                 $view_model = new ResearchViewModel();
                 $view_model->object = $object;
@@ -97,6 +99,11 @@ class ResearchController extends OGameController
                 $view_model->requirements_met = $requirements_met;
                 $view_model->count = $count;
                 $view_model->enough_resources = $enough_resources;
+                if (!$enough_resources) {
+                    $timeUntil = $planet->getTimeUntilResourcesAvailable($techPrice);
+                    $view_model->time_until_resources_available = $timeUntil;
+                    $view_model->time_until_resources_formatted = $timeUntil !== null ? AppUtil::formatTimeDuration($timeUntil) : null;
+                }
                 $view_model->currently_building = (!empty($research_active) && $research_active->object->machine_name === $object->machine_name);
                 $view_model->research_lab_upgrading = $research_lab_upgrading;
 
@@ -133,6 +140,7 @@ class ResearchController extends OGameController
             'build_queue_max' => $build_queue_max,
             'research_lab_upgrading' => $research_lab_upgrading,
             'open_tech_id' => $open_tech_id,
+            'is_in_vacation_mode' => $player->isInVacationMode(),
         ]);
     }
 
@@ -168,21 +176,34 @@ class ResearchController extends OGameController
         }
 
         // Explicitly verify CSRF token because this request supports both POST and GET.
-        if (!hash_equals($request->session()->token(), $request->input('_token'))) {
+        $token = (string) $request->input('_token', '');
+        if (!hash_equals($request->session()->token(), $token)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Invalid token.',
-            ]);
+            ], 400);
         }
 
-        $building_id = $request->input('technologyId');
+        $building_id = (int) $request->input('technologyId');
+        $amount = max(1, min(5, (int) $request->input('amount', 1)));
+        $queuedCount = 0;
+        $lastException = null;
 
-        try {
-            $this->queue->add($player, $player->planets->current(), $building_id);
-        } catch (Exception $e) {
+        for ($i = 0; $i < $amount; $i++) {
+            try {
+                $this->queue->add($player, $player->planets->current(), $building_id);
+                $queuedCount++;
+            } catch (Exception $e) {
+                $lastException = $e;
+                break;
+            }
+        }
+
+        if ($queuedCount === 0 && $lastException !== null) {
             return response()->json([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $lastException->getMessage(),
+                'errors' => [['message' => $lastException->getMessage()]],
             ]);
         }
 
@@ -209,7 +230,7 @@ class ResearchController extends OGameController
 
         return response()->json([
             'status' => 'success',
-            'message' => 'Building construction canceled.',
+            'message' => __('t_ingame.research.cancel_success'),
         ]);
     }
 

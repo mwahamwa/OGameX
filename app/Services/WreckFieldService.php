@@ -92,16 +92,23 @@ class WreckFieldService
      *
      * @param Coordinate $coordinate
      * The coordinate of the wreck field.
+     * @param int|null $ownerPlayerId
+     * Optional owner player ID to scope the lookup to the requesting player.
      *
      * @return bool True if the wreck field exists and was loaded successfully, false otherwise.
      */
-    public function loadForCoordinates(Coordinate $coordinate): bool
+    public function loadForCoordinates(Coordinate $coordinate, int|null $ownerPlayerId = null): bool
     {
         // Fetch wreck field model
-        $wreckField = WreckField::where('galaxy', $coordinate->galaxy)
+        $query = WreckField::where('galaxy', $coordinate->galaxy)
             ->where('system', $coordinate->system)
-            ->where('planet', $coordinate->position)
-            ->first();
+            ->where('planet', $coordinate->position);
+
+        if ($ownerPlayerId !== null) {
+            $query->where('owner_player_id', $ownerPlayerId);
+        }
+
+        $wreckField = $query->first();
 
         if ($wreckField !== null) {
             $this->wreckField = $wreckField;
@@ -514,7 +521,7 @@ class WreckFieldService
      *
      * Formula is based on ship count only; Space Dock level affects recovery %, not time.
      */
-    private function calculateRepairDuration(int $shipCount): int
+    public function calculateRepairDuration(int $shipCount): int
     {
         $minimumDuration = max(0, $this->settingsService->wreckFieldRepairMinMinutes()) * 60;
         $configuredMaxHours = $this->settingsService->wreckFieldRepairMaxHours();
@@ -1020,15 +1027,21 @@ class WreckFieldService
                 continue;
             }
 
-            // Get ship information without unit objects for now
+            // Get ship information including resolved unit object
             $shipData = [];
 
             foreach ($wreckField->getShipData() as $ship) {
+                try {
+                    $unitObject = ObjectService::getUnitObjectByMachineName($ship['machine_name']);
+                } catch (Exception) {
+                    $unitObject = null;
+                }
+
                 $shipData[] = [
                     'machine_name' => $ship['machine_name'],
                     'quantity' => $ship['quantity'],
                     'repair_progress' => $ship['repair_progress'] ?? 0,
-                    'unit_object' => null, // TODO: Implement proper unit object creation
+                    'unit_object' => $unitObject,
                 ];
             }
 
@@ -1046,6 +1059,8 @@ class WreckFieldService
             $maxRecoverablePercentage = $this->getMaxRecoverablePercentage();
             $this->wreckField = $previousWreckField;
 
+            $estimatedRepairTime = $this->calculateRepairDuration($wreckField->getTotalShips());
+
             $result[] = [
                 'wreck_field' => $wreckField,
                 'ship_data' => $shipData,
@@ -1060,6 +1075,7 @@ class WreckFieldService
                 'repair_completion_time' => $wreckField->getRepairCompletionTime(),
                 'repair_started_at' => $wreckField->repair_started_at,
                 'total_repair_time' => $totalRepairTime,
+                'estimated_repair_time' => $estimatedRepairTime,
                 'remaining_repair_time' => $wreckField->getRepairCompletionTime() ?
                     max(0, (int) $wreckField->getRepairCompletionTime()->timestamp - (int) now()->timestamp) : 0,
             ];

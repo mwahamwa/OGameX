@@ -1,5 +1,7 @@
 @extends('ingame.layouts.main')
 
+@use('OGame\Enums\AllianceClass')
+
 @section('content')
 
     @if (session('status'))
@@ -17,6 +19,13 @@
             <div class="headerRS"><a href="{{ route('resources.index') }}" class="close_details close_ressources"></a>
             </div>
             <div class="mainRS">
+                <div class="bonusesButtonHolder">
+                    <div class="bonusesButton">
+                        <a href="{{ route('lifeforms.bonuses') }}">
+                            {{ __('t_ingame.resource_settings.lifeform_bonus') }}
+                        </a>
+                    </div>
+                </div>
                 <form method="POST" action="{{ route('resources.settingsUpdate') }}">
                     {{ csrf_field() }}
                     <input type="hidden" name="saveSettings" value="1">
@@ -132,8 +141,33 @@
                                 </td>
                             </tr>
                         @endforeach
+                        @php $lfBuildingsRendered = false; @endphp
                         @foreach ($building_energy_rows as $count => $row)
-                            <tr class="{{ $loop->iteration % 2 == 0 ? '' : 'alt' }}">
+                            @if ($row['id'] == 212 && !$lfBuildingsRendered && !empty($lifeform_building_rows))
+                                @foreach ($lifeform_building_rows as $lfRow)
+                                    <tr class="{{ $loop->iteration % 2 == 1 ? 'alt' : '' }} {{ $lfRow['id'] }}" data-techid="{{ $lfRow['id'] }}">
+                                        <td class="label">
+                                            {{ $lfRow['title'] }} ({{ __('t_ingame.resource_settings.level') }} {{ $lfRow['level'] }})
+                                        </td>
+                                        <td></td>
+                                        <td class="normalmark" data-resourceidx="metal">
+                                            <span class="tooltipCustom" data-tooltip-title="{{ $lfRow['metal'] }}">{{ $lfRow['metal'] }}</span>
+                                        </td>
+                                        <td class="normalmark" data-resourceidx="crystal">
+                                            <span class="tooltipCustom" data-tooltip-title="{{ $lfRow['crystal'] }}">{{ $lfRow['crystal'] }}</span>
+                                        </td>
+                                        <td class="normalmark" data-resourceidx="deuterium">
+                                            <span class="tooltipCustom" data-tooltip-title="{{ $lfRow['deuterium'] }}">{{ $lfRow['deuterium'] }}</span>
+                                        </td>
+                                        <td class="{{ $lfRow['energy'] < 0 ? 'overmark' : 'normalmark' }}" data-resourceidx="energy">
+                                            <span class="tooltipCustom" data-tooltip-title="{{ $lfRow['energy'] }}">{{ $lfRow['energy'] }}</span>
+                                        </td>
+                                        <td class="ipiHintable" data-ipi-hint="ipiResourcesetting{{ $lfRow['id'] }}"></td>
+                                    </tr>
+                                @endforeach
+                                @php $lfBuildingsRendered = true; @endphp
+                            @endif
+                            <tr class="{{ $loop->iteration % 2 == 0 ? '' : 'alt' }} {{ $row['id'] }}" data-techid="{{ $row['id'] }}">
                                 <td class="label">
                                     {{ $row['title'] }}
                                     ({{ ($row['type'] === \OGame\GameObjects\Models\Enums\GameObjectType::Ship || $row['type'] === \OGame\GameObjects\Models\Enums\GameObjectType::Defense) ? __('t_ingame.resource_settings.number') : __('t_ingame.resource_settings.level')}} {{ $row['level'] }})
@@ -199,6 +233,29 @@
                                 </td>
                             </tr>
                         @endforeach
+                        @if (!$lfBuildingsRendered && !empty($lifeform_building_rows))
+                            @foreach ($lifeform_building_rows as $lfRow)
+                                <tr class="{{ $loop->iteration % 2 == 1 ? 'alt' : '' }} {{ $lfRow['id'] }}" data-techid="{{ $lfRow['id'] }}">
+                                    <td class="label">
+                                        {{ $lfRow['title'] }} ({{ __('t_ingame.resource_settings.level') }} {{ $lfRow['level'] }})
+                                    </td>
+                                    <td></td>
+                                    <td class="normalmark" data-resourceidx="metal">
+                                        <span class="tooltipCustom" data-tooltip-title="{{ $lfRow['metal'] }}">{{ $lfRow['metal'] }}</span>
+                                    </td>
+                                    <td class="normalmark" data-resourceidx="crystal">
+                                        <span class="tooltipCustom" data-tooltip-title="{{ $lfRow['crystal'] }}">{{ $lfRow['crystal'] }}</span>
+                                    </td>
+                                    <td class="normalmark" data-resourceidx="deuterium">
+                                        <span class="tooltipCustom" data-tooltip-title="{{ $lfRow['deuterium'] }}">{{ $lfRow['deuterium'] }}</span>
+                                    </td>
+                                    <td class="{{ $lfRow['energy'] < 0 ? 'overmark' : 'normalmark' }}" data-resourceidx="energy">
+                                        <span class="tooltipCustom" data-tooltip-title="{{ $lfRow['energy'] }}">{{ $lfRow['energy'] }}</span>
+                                    </td>
+                                    <td class="ipiHintable" data-ipi-hint="ipiResourcesetting{{ $lfRow['id'] }}"></td>
+                                </tr>
+                            @endforeach
+                        @endif
                         <tr class="">
                             <td class="label">
                                 {{ __('t_resources.plasma_technology.title') }} ({{ __('t_ingame.resource_settings.level') }} {{ $plasma_technology_level }})
@@ -281,24 +338,24 @@
                             </td>
                             <td>
                             </td>
-                            <td class="normalmark">
-                                <span class="tooltipCustom " title="0">
-                                    0
+                            <td class="{{ $production_total->items->metal->get() > 0 ? 'undermark' : 'normalmark' }}">
+                                <span class="tooltipCustom {{ $production_total->items->metal->get() > 0 ? '' : 'disabled' }}" title="{{ $production_total->items->metal->getFormattedFull() }}">
+                                    {{ $production_total->items->metal->getFormattedLong() }}
                                 </span>
                             </td>
-                            <td class="normalmark">
-                                <span class="tooltipCustom " title="0">
-                                    0
+                            <td class="{{ $production_total->items->crystal->get() > 0 ? 'undermark' : 'normalmark' }}">
+                                <span class="tooltipCustom {{ $production_total->items->crystal->get() > 0 ? '' : 'disabled' }}" title="{{ $production_total->items->crystal->getFormattedFull() }}">
+                                    {{ $production_total->items->crystal->getFormattedLong() }}
                                 </span>
                             </td>
-                            <td class="normalmark">
-                                <span class="tooltipCustom " title="0">
-                                    0
+                            <td class="{{ $production_total->items->deuterium->get() > 0 ? 'undermark' : 'normalmark' }}">
+                                <span class="tooltipCustom {{ $production_total->items->deuterium->get() > 0 ? '' : 'disabled' }}" title="{{ $production_total->items->deuterium->getFormattedFull() }}">
+                                    {{ $production_total->items->deuterium->getFormattedLong() }}
                                 </span>
                             </td>
-                            <td class="normalmark">
-                                <span class="tooltipCustom " title="0">
-                                    0
+                            <td class="{{ $production_total->items->energy->get() > 0 ? 'undermark' : 'normalmark' }}">
+                                <span class="tooltipCustom {{ $production_total->items->energy->get() > 0 ? '' : 'disabled' }}" title="{{ $production_total->items->energy->getFormattedFull() }}">
+                                    {{ $production_total->items->energy->getFormattedLong() }}
                                 </span>
                             </td>
                             <td>
@@ -378,7 +435,7 @@
                                     $userClass = $currentPlayer->getUser()->getCharacterClassEnum();
                                     $hasClass = $userClass !== null;
                                     $classIcon = $hasClass ? $userClass->getMachineName() : 'noclass';
-                                    $classTooltip = $hasClass ? $userClass->getName() : 'No class selected';
+                                    $classTooltip = $hasClass ? $userClass->getName() : __('t_ingame.layout.class_none');
                                 @endphp
                                 <div class="tooltipCustom sprite characterclass small {{ $classIcon }} {{ $hasClass ? '' : 'grayscale' }}"
                                      title="{{ $classTooltip }}">
@@ -409,11 +466,50 @@
                         </tr>
                         <tr class="">
                             <td class="label">
+                                {{ __('t_ingame.galaxy.alliance_class') }}
+                            </td>
+                            <td>
+                                @php
+                                    $allianceClass = $currentPlayer->getAllianceClass();
+                                    $hasAllianceClass = $allianceClass === AllianceClass::TRADER;
+                                    $allianceTooltip = $hasAllianceClass
+                                        ? '+5% ' . __('t_ingame.resource_settings.mine_production') . '<br>+5% ' . __('t_ingame.resource_settings.energy_production')
+                                        : $allianceClass->getName();
+                                @endphp
+                                <div class="tooltipCustom sprite allianceclass small {{ $allianceClass->getCssClass() }} {{ $allianceClass === AllianceClass::NONE ? 'grayscale' : '' }}"
+                                     title="{{ $allianceTooltip }}">
+                                </div>
+                            </td>
+                            <td class="{{ $production_total->alliance_class->metal->get() > 0 ? 'undermark' : 'normalmark' }}">
+                                <span class="tooltipCustom {{ $hasAllianceClass ? '' : 'disabled' }}" title="{{ $production_total->alliance_class->metal->getFormattedFull() }}">
+                                    {{ $production_total->alliance_class->metal->getFormattedLong() }}
+                                </span>
+                            </td>
+                            <td class="{{ $production_total->alliance_class->crystal->get() > 0 ? 'undermark' : 'normalmark' }}">
+                                <span class="tooltipCustom {{ $hasAllianceClass ? '' : 'disabled' }}" title="{{ $production_total->alliance_class->crystal->getFormattedFull() }}">
+                                    {{ $production_total->alliance_class->crystal->getFormattedLong() }}
+                                </span>
+                            </td>
+                            <td class="{{ $production_total->alliance_class->deuterium->get() > 0 ? 'undermark' : 'normalmark' }}">
+                                <span class="tooltipCustom {{ $hasAllianceClass ? '' : 'disabled' }}" title="{{ $production_total->alliance_class->deuterium->getFormattedFull() }}">
+                                    {{ $production_total->alliance_class->deuterium->getFormattedLong() }}
+                                </span>
+                            </td>
+                            <td class="{{ $production_total->alliance_class->energy->get() > 0 ? 'undermark' : 'normalmark' }}">
+                                <span class="tooltipCustom {{ $hasAllianceClass ? '' : 'disabled' }}" title="{{ $production_total->alliance_class->energy->getFormattedFull() }}">
+                                    {{ $production_total->alliance_class->energy->getFormattedLong() }}
+                                </span>
+                            </td>
+                            <td>
+                            </td>
+                        </tr>
+                        <tr class="alt">
+                            <td class="label">
                                 {{ __('t_ingame.resource_settings.commanding_staff') }}
                             </td>
                             <td>
                                 <div class="tooltipCustom smallOfficer stab {{ $officers['commanding_staff'] ? '' : 'grayscale' }}"
-                                     title="+2% mine production<br>+2% energy production">
+                                     title="+2% {{ __('t_ingame.resource_settings.mine_production') }}<br>+2% {{ __('t_ingame.resource_settings.energy_production') }}">
                                     <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" width="25" height="25">
                                 </div>
                             </td>
@@ -438,6 +534,34 @@
                                 </span>
                             </td>
                             <td>
+                            </td>
+                        </tr>
+                        <tr class=" 1006" data-techid="1006">
+                            <td class="label">
+                                {{ __('t_ingame.resource_settings.lifeform_tech_bonus') }}
+                            </td>
+                            <td></td>
+                            <td class="{{ $production_total->lifeforms->metal->get() > 0 ? 'undermark' : 'normalmark' }}" data-resourceidx="metal">
+                                <span class="tooltipCustom" data-tooltip-title="{{ $production_total->lifeforms->metal->get() }}">
+                                    {{ $production_total->lifeforms->metal->getFormattedLong() }}
+                                </span>
+                            </td>
+                            <td class="{{ $production_total->lifeforms->crystal->get() > 0 ? 'undermark' : 'normalmark' }}" data-resourceidx="crystal">
+                                <span class="tooltipCustom" data-tooltip-title="{{ $production_total->lifeforms->crystal->get() }}">
+                                    {{ $production_total->lifeforms->crystal->getFormattedLong() }}
+                                </span>
+                            </td>
+                            <td class="{{ $production_total->lifeforms->deuterium->get() > 0 ? 'undermark' : 'normalmark' }}" data-resourceidx="deuterium">
+                                <span class="tooltipCustom" data-tooltip-title="{{ $production_total->lifeforms->deuterium->get() }}">
+                                    {{ $production_total->lifeforms->deuterium->getFormattedLong() }}
+                                </span>
+                            </td>
+                            <td class="{{ $production_total->lifeforms->energy->get() > 0 ? 'undermark' : 'normalmark' }}" data-resourceidx="energy">
+                                <span class="tooltipCustom" data-tooltip-title="{{ $production_total->lifeforms->energy->get() }}">
+                                    {{ $production_total->lifeforms->energy->getFormattedLong() }}
+                                </span>
+                            </td>
+                            <td class="ipiHintable" data-ipi-hint="ipiResourcesetting1006">
                             </td>
                         </tr>
                         <tr class="alt">
@@ -563,7 +687,7 @@
                 <a class="close_details eventToggle" href="javascript:void(0);">
                     <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="16" width="16">
                 </a>
-                <h2>Events</h2>
+                <h2>{{ __('t_ingame.fleetevents.events') }}</h2>
             </div>
             <table id="eventContent">
                 <tbody>

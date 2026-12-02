@@ -54,6 +54,14 @@ class Locale
             }
         }
 
+        // Priority 3 – browser's preferred language from Accept-Language header.
+        if ($locale === null) {
+            $preferred = $request->getPreferredLanguage(self::SUPPORTED_LOCALES);
+            if ($preferred !== null && in_array($preferred, self::SUPPORTED_LOCALES, true)) {
+                $locale = $preferred;
+            }
+        }
+
         // Apply locale. Falls back to config/app.php 'locale' when $locale is null.
         if ($locale !== null) {
             App::setLocale($locale);

@@ -61,7 +61,8 @@ class CreateLegorMoon implements ShouldQueue
 
         // Create moon
         $x = rand(10, 20);
-        $diameter = (int)floor(pow($x + (3 * $totalDebris / 100000), 0.5) * 1000);
+        $effectiveDebris = min(2000000, $totalDebris);
+        $diameter = (int)floor(pow($x + (3 * $effectiveDebris / 100000), 0.5) * 1000);
 
         $moon = new Planet();
         $moon->user_id = $planet->user_id;

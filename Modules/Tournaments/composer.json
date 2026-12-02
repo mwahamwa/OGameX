@@ -1,0 +1,10 @@
+{
+    "name": "ogamex/tournaments",
+    "description": "Seasonal tournaments, leaderboards, and seasonal titles module for OGameX.",
+    "type": "library",
+    "autoload": {
+        "psr-4": {
+            "Modules\\Tournaments\\": "app/"
+        }
+    }
+}

@@ -10,7 +10,7 @@ class AllianceRankAssigned extends GameMessage
     {
         $this->key = 'alliance_rank_assigned';
         $this->params = ['rank_name'];
-        $this->tab = 'alliance';
-        $this->subtab = 'management';
+        $this->tab = 'communication';
+        $this->subtab = 'information';
     }
 }

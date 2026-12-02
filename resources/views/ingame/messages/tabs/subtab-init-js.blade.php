@@ -25,7 +25,7 @@
     msgids = JSON.stringify(msgids);
 
     // Remove new message count indicator as soon as the tab is opened
-    var message_menu_count = $('.comm_menu.messages span.new_msg_count');
+    var message_menu_count = $('.comm_menu.messages span.new_msg_count, #newmessagesindicatorcomponent .messagesIndicator .new_msg_count');
     var message_tab_count = $('.ui-tabs-active .new_msg_count');
 
     if (message_menu_count.length > 0 && message_tab_count.length > 0) {

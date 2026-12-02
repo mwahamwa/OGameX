@@ -106,9 +106,9 @@
                 "colorPicker": {
                     "ok": "{{ __('Ok') }}",
                     "cancel": "{{ __('Cancel') }}",
-                    "rgbR": "{{ __('R') }}",
-                    "rgbG": "{{ __('G') }}",
-                    "rgbB": "{{ __('B') }}"
+                    "rgbR": "{{ __('t_ingame.alliance.rgb_r') }}",
+                    "rgbG": "{{ __('t_ingame.alliance.rgb_g') }}",
+                    "rgbB": "{{ __('t_ingame.alliance.rgb_b') }}"
                 },
                 "backgroundImagePicker": {
                     "ok": "{{ __('Ok') }}",

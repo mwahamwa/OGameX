@@ -129,7 +129,7 @@
                                             <li class="panel">
                                                 @foreach($chunk as $shipId => $shipData)
                                                     @php $tabindex++; @endphp
-                                                    <div class="item {{ $shipData['amount'] > 0 ? 'on' : 'off' }}" id="button{{ $shipId }}">
+                                                    <div class="item {{ $shipData['amount'] > 0 ? 'on' : 'off' }}" id="button{{ $shipId }}" data-amount="{{ $shipData['amount'] }}">
                                                         <div class="image">
                                                             <div class="sprite small ship ship{{ $shipId }}">
                                                                 <a href="javascript:void(0);" class="tooltip js_hideTipOnMobile js_maxShips" ref="#ship_{{ $shipId }}" data-tooltip-title="{{ $shipData['name'] }}">
@@ -142,6 +142,7 @@
                                                         <input class="ship_amount" tabindex="{{ $tabindex }}" name="am{{ $shipId }}" id="ship_{{ $shipId }}"
                                                                value="" type="text" pattern="[0-9,.]*" {!! $shipData['amount'] == 0 ? 'readonly="readonly"' : '' !!}
                                                                data-item-id="{{ $shipId }}"
+                                                               data-amount="{{ $shipData['amount'] }}"
                                                                data-metal="{{ $shipData['cost']['metal'] }}" data-crystal="{{ $shipData['cost']['crystal'] }}" data-deuterium="{{ $shipData['cost']['deuterium'] }}">
                                                         <a href="javascript:void(0);" class="max tooltip js_maxShips" ref="#ship_{{ $shipId }}" data-tooltip-title="{{ __('t_merchant.select_all') }}"></a>
                                                     </div>
@@ -161,7 +162,7 @@
                                                 <li class="panel">
                                                     @foreach($chunk as $defenseId => $defenseData)
                                                         @php $tabindex++; @endphp
-                                                        <div class="item {{ $defenseData['amount'] > 0 ? 'on' : 'off' }}" id="button{{ $defenseId }}">
+                                                        <div class="item {{ $defenseData['amount'] > 0 ? 'on' : 'off' }}" id="button{{ $defenseId }}" data-amount="{{ $defenseData['amount'] }}">
                                                             <div class="image">
                                                                 <div class="sprite small defense defense{{ $defenseId }}">
                                                                     <a href="javascript:void(0);" class="tooltip js_hideTipOnMobile js_maxShips" ref="#ship_{{ $defenseId }}" data-tooltip-title="{{ $defenseData['name'] }}">
@@ -174,6 +175,7 @@
                                                             <input class="ship_amount" tabindex="{{ $tabindex }}" name="am{{ $defenseId }}" id="ship_{{ $defenseId }}"
                                                                    value="" type="text" pattern="[0-9,.]*" {!! $defenseData['amount'] == 0 ? 'readonly="readonly"' : '' !!}
                                                                    data-item-id="{{ $defenseId }}"
+                                                                   data-amount="{{ $defenseData['amount'] }}"
                                                                    data-metal="{{ $defenseData['cost']['metal'] }}" data-crystal="{{ $defenseData['cost']['crystal'] }}" data-deuterium="{{ $defenseData['cost']['deuterium'] }}">
                                                             <a href="javascript:void(0);" class="max tooltip js_maxShips" ref="#ship_{{ $defenseId }}" data-tooltip-title="{{ __('t_merchant.select_all') }}"></a>
                                                         </div>
@@ -305,9 +307,15 @@
             e.preventDefault();
             var ref = $(this).attr('ref');
             var $input = $(ref);
-            var amount = parseInt($input.closest('.item').find('.amount').text().replace(/,/g, ''));
-            if (amount > 0) {
-                $input.val(amount.toLocaleString());
+            var rawAmount = $input.attr('data-amount') !== undefined
+                ? parseInt($input.attr('data-amount'), 10)
+                : parseInt($input.closest('.item').attr('data-amount'), 10);
+            if (isNaN(rawAmount)) {
+                var amountText = $input.closest('.item').find('.amount').text();
+                rawAmount = parseInt(amountText.replace(/[^0-9]/g, ''), 10) || 0;
+            }
+            if (rawAmount > 0) {
+                $input.val(rawAmount.toLocaleString());
                 updateScrapOffer();
                 // Validate after a short delay so user can see the max amount first
                 setTimeout(function() {
@@ -325,8 +333,14 @@
 
             // Only select from active (non-cloned) panels in the visible slider
             $visibleSlider.find('.panel:not(.cloned) .item.on input.ship_amount').each(function() {
-                var amount = parseInt($(this).closest('.item').find('.amount').text().replace(/,/g, ''));
-                $(this).val(amount.toLocaleString());
+                var rawAmount = $(this).attr('data-amount') !== undefined
+                    ? parseInt($(this).attr('data-amount'), 10)
+                    : parseInt($(this).closest('.item').attr('data-amount'), 10);
+                if (isNaN(rawAmount)) {
+                    var amountText = $(this).closest('.item').find('.amount').text();
+                    rawAmount = parseInt(amountText.replace(/[^0-9]/g, ''), 10) || 0;
+                }
+                $(this).val(rawAmount.toLocaleString());
                 $inputsToValidate.push($(this));
             });
             updateScrapOffer();
@@ -370,7 +384,7 @@
             });
 
             $validInputs.each(function() {
-                var val = parseInt($(this).val().replace(/[,.]/g, '')) || 0;
+                var val = parseInt($(this).val().replace(/[^0-9]/g, '')) || 0;
 
                 if (val > 0) {
                     hasSelection = true;
@@ -426,7 +440,7 @@
                 }
 
                 var $input = $(this);
-                var val = parseInt($input.val().replace(/[,.]/g, '')) || 0;
+                var val = parseInt($input.val().replace(/[^0-9]/g, '')) || 0;
 
                 if (val <= 0) {
                     return; // Skip empty inputs
@@ -449,7 +463,7 @@
 
             // Now validate ONLY the target input against remaining storage
             if (targetInput) {
-                var val = parseInt(targetInput.val().replace(/[,.]/g, '')) || 0;
+                var val = parseInt(targetInput.val().replace(/[^0-9]/g, '')) || 0;
 
                 if (val > 0) {
                     var itemId = targetInput.attr('data-item-id');
@@ -491,6 +505,7 @@
 
             if (offerPercentage >= maxPercentage) {
                 errorBoxNotify(LocalizationStrings.error, @json(__('t_merchant.offer_at_maximum')), 'OK');
+                errorBoxNotify(LocalizationStrings.error, @json(__('t_merchant.offer_at_maximum')), LocalizationStrings.ok);
                 return;
             }
 
@@ -548,7 +563,7 @@
 
             // Only collect from inputs with IDs (cloned inputs don't have IDs)
             $('.ship_amount[id]').each(function() {
-                var val = parseInt($(this).val().replace(/[,.]/g, '')) || 0;
+                var val = parseInt($(this).val().replace(/[^0-9]/g, '')) || 0;
                 if (val > 0) {
                     var id = $(this).attr('name').replace('am', '');
                     items[id] = val;

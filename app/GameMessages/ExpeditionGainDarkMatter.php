@@ -56,6 +56,10 @@ class ExpeditionGainDarkMatter extends ExpeditionGameMessage
             $translatedBody .= '<br /><br />' . __('t_messages.expedition_dark_matter_captured', ['dark_matter_amount' => $params['dark_matter_amount']]);
         }
 
+        if (!empty($params['depletion_logbook'])) {
+            $translatedBody .= '<br /><br />' . $params['depletion_logbook'];
+        }
+
         return $translatedBody;
     }
 }

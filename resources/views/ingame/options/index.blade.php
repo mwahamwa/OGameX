@@ -180,11 +180,70 @@
                                                     <input class="textInput w200" type="password" value="" size="30" name="db_email_password">
                                                 </div>
                                             </div>
+                                        </div>
+
+                                        <div class="category fieldwrapper alt bar">
+                                            <label class="styled textBeefy" data-element="usertwofactor">{{ __('t_ingame.options.section_two_factor') }}</label>
+                                        </div>
+                                        <div class="group bborder" style="display: none;" id="twoFactorSection">
                                             <div class="fieldwrapper">
-                                                <p>{!! __('t_ingame.options.email_warning') !!}</p>
+                                                <label class="styled textBeefy">{{ __('t_ingame.options.section_two_factor') }}</label>
+                                                <div class="thefield">
+                                                    @if ($two_factor_enabled)
+                                                        <span class="status-2fa-active" style="color: #2ecc71; font-weight: bold; display: inline-block; margin-bottom: 8px;">
+                                                            &#10003; {{ __('t_ingame.options.two_factor_status_enabled') }}
+                                                        </span>
+                                                        <div style="margin-top: 8px;">
+                                                            <a href="javascript:void(0);" id="btnShowRecoveryCodes" class="btn_blue" style="display: inline-block; padding: 4px 12px; margin-right: 8px; color: #fff; text-decoration: none; border-radius: 3px; font-size: 11px;">
+                                                                {{ __('t_ingame.options.two_factor_show_recovery_codes') }}
+                                                            </a>
+                                                            <a href="javascript:void(0);" id="btnDisable2FA" class="btn_blue" style="display: inline-block; padding: 4px 12px; color: #ff6b6b; text-decoration: none; border-radius: 3px; font-size: 11px;">
+                                                                {{ __('t_ingame.options.two_factor_disable_btn') }}
+                                                            </a>
+                                                        </div>
+                                                    @else
+                                                        <span class="status-2fa-inactive" style="color: #8c9ba9; display: inline-block; margin-bottom: 8px;">
+                                                            {{ __('t_ingame.options.two_factor_status_disabled') }}
+                                                        </span>
+                                                        <div style="margin-top: 8px;">
+                                                            <a href="javascript:void(0);" id="btnEnable2FA" class="btn_blue" style="display: inline-block; padding: 4px 12px; color: #fff; text-decoration: none; border-radius: 3px; font-size: 11px;">
+                                                                {{ __('t_ingame.options.two_factor_enable_btn') }}
+                                                            </a>
+                                                        </div>
+                                                    @endif
+                                                </div>
+                                            </div>
+
+                                            <!-- 2FA Setup Container -->
+                                            <div id="twoFactorSetupBox" style="display: none; padding: 15px; background: rgba(0,0,0,0.4); border: 1px solid #1e2630; border-radius: 4px; margin: 10px 15px 15px 15px;">
+                                                <h3 style="color: #6f9fc8; margin-bottom: 10px; font-size: 14px;">{{ __('t_ingame.options.two_factor_setup_title') }}</h3>
+                                                <p style="color: #8c9ba9; font-size: 12px; line-height: 1.4; margin-bottom: 10px;">{{ __('t_ingame.options.two_factor_setup_step1') }}</p>
+
+                                                <div id="twoFactorQrCode" style="text-align: center; margin: 15px 0; background: #fff; display: inline-block; padding: 10px; border-radius: 4px;"></div>
+
+                                                <p style="color: #8c9ba9; font-size: 12px; margin-top: 10px;">{{ __('t_ingame.options.two_factor_setup_step1_manual') }}</p>
+                                                <p style="background: #111; padding: 6px 10px; border: 1px dashed #444; color: #f1c40f; font-family: monospace; font-size: 13px; display: inline-block; user-select: all;" id="twoFactorSecretKey"></p>
+
+                                                <p style="color: #8c9ba9; font-size: 12px; line-height: 1.4; margin-top: 15px; margin-bottom: 8px;">{{ __('t_ingame.options.two_factor_setup_step2') }}</p>
+                                                <div style="display: flex; align-items: center; gap: 10px;">
+                                                    <input type="text" id="twoFactorConfirmCode" maxlength="7" placeholder="{{ __('t_ingame.options.two_factor_code_placeholder') }}" class="textInput w100 textCenter textBeefy" style="font-size: 14px; letter-spacing: 2px;">
+                                                    <button type="button" id="btnConfirm2FA" class="btn_blue" style="padding: 5px 15px; cursor: pointer; font-size: 12px;">{{ __('t_ingame.options.two_factor_confirm_btn') }}</button>
+                                                </div>
+                                                <div id="twoFactorSetupError" style="display: none; color: #e74c3c; margin-top: 8px; font-size: 12px;"></div>
+                                            </div>
+
+                                            <!-- 2FA Recovery Codes Box -->
+                                            <div id="twoFactorRecoveryBox" style="display: none; padding: 15px; background: rgba(0,0,0,0.4); border: 1px solid #1e2630; border-radius: 4px; margin: 10px 15px 15px 15px;">
+                                                <h3 style="color: #6f9fc8; margin-bottom: 8px; font-size: 14px;">{{ __('t_ingame.options.two_factor_recovery_codes_title') }}</h3>
+                                                <p style="color: #8c9ba9; font-size: 12px; line-height: 1.4; margin-bottom: 10px;">{{ __('t_ingame.options.two_factor_recovery_codes_desc') }}</p>
+                                                <div id="twoFactorRecoveryList" style="background: #111; padding: 10px; border: 1px solid #333; font-family: monospace; font-size: 12px; color: #2ecc71; display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; user-select: all;"></div>
+                                                <div style="margin-top: 12px;">
+                                                    <button type="button" id="btnRegenerateRecoveryCodes" class="btn_blue" style="padding: 4px 10px; font-size: 11px; cursor: pointer;">{{ __('t_ingame.options.two_factor_regenerate_recovery_codes') }}</button>
+                                                </div>
                                             </div>
                                         </div>
                                     </div>
+
 
                                     <div id="two" class="wrap ui-tabs-panel ui-widget-content ui-corner-bottom" aria-labelledby="tabGeneral" role="tabpanel" aria-hidden="true" style="display: none;">
                                         <div class="category fieldwrapper alt bar">
@@ -209,7 +268,7 @@
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.disable_chat_bar') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="disable_chat_bar" {{ old('disable_chat_bar') }}>
+                                                    <input type="checkbox" name="disable_chat_bar" {{ old('disable_chat_bar', $user_options['disable_chat_bar'] ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                         </div>
@@ -223,7 +282,14 @@
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.disable_outlaw_warning') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="disable_outlaw_warning" {{ old('disable_outlaw_warning') }}>
+                                                    <input type="checkbox" name="disable_outlaw_warning" {{ old('disable_outlaw_warning', $user_options['disable_outlaw_warning'] ?? false) ? 'checked' : '' }}>
+                                                </div>
+                                            </div>
+                                            <div class="fieldwrapper">
+                                                <label class="styled textBeefy">{{ __('t_ingame.options.disable_discovery_warning') }}</label>
+                                                <div class="thefield">
+                                                    <input type="hidden" name="submitted_general_settings" value="1">
+                                                    <input type="checkbox" name="disable_discovery_warning" {{ old('disable_discovery_warning', $disable_discovery_warning ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                         </div>
@@ -237,37 +303,40 @@
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.show_mobile_version') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="show_mobile_version" {{ old('show_mobile_version') }}>
+                                                    <input type="checkbox" name="show_mobile_version" {{ old('show_mobile_version', $user_options['show_mobile_version'] ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
 
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.show_alt_dropdowns') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="show_old_dropdowns" {{ old('show_old_dropdowns') }}>
+                                                    <input type="checkbox" name="show_old_dropdowns" {{ old('show_old_dropdowns', $user_options['show_old_dropdowns'] ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.activate_autofocus') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" checked="" name="activate_autofocus" {{ old('activate_autofocus') }}>
+                                                    <input type="hidden" name="submitted_display_settings" value="1">
+                                                    <input type="checkbox" name="activate_autofocus" {{ old('activate_autofocus', $activate_autofocus ?? true) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.always_show_events') }}</label>
                                                 <div class="thefield">
-                                                    <select name="eventsShow" class="w200 dropdownInitialized" style="display: none;">
-                                                        <option value="1" selected="">
+                                                    @php
+                                                        $eventsShowVal = (int) old('eventsShow', $user_options['events_show'] ?? 1);
+                                                    @endphp
+                                                    <select id="eventsShow" name="eventsShow" class="w200">
+                                                        <option value="1" {{ $eventsShowVal === 1 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.events_hide') }}
                                                         </option>
-                                                        <option value="2">
+                                                        <option value="2" {{ $eventsShowVal === 2 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.events_above') }}
                                                         </option>
-                                                        <option value="3">
+                                                        <option value="3" {{ $eventsShowVal === 3 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.events_below') }}
-                                                        </option></select><span class="dropdown currentlySelected w200" rel="dropdown57" style="width: 200px;"><a class="undefined" data-value="1" rel="dropdown57" href="javascript:void(0);">
-                                                {{ __('t_ingame.options.events_hide') }}
-                                            </a></span>
+                                                        </option>
+                                                    </select>
                                                 </div>
                                             </div>
                                         </div>
@@ -279,41 +348,37 @@
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.sort_planets_by') }}</label>
                                                 <div class="thefield">
-                                                    <select id="sortSetting" name="settings_sort" class="w200 dropdownInitialized" style="display: none;">
-                                                        <option value="0" selected="">
+                                                    <select id="sortSetting" name="settings_sort" class="w200">
+                                                        <option value="0" {{ ($planet_sort ?? 0) === 0 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.sort_emergence') }}
                                                         </option>
-                                                        <option value="1">
+                                                        <option value="1" {{ ($planet_sort ?? 0) === 1 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.sort_coordinates') }}
                                                         </option>
-                                                        <option value="2">
+                                                        <option value="2" {{ ($planet_sort ?? 0) === 2 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.sort_alphabet') }}
                                                         </option>
-                                                        <option value="3">
+                                                        <option value="3" {{ ($planet_sort ?? 0) === 3 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.sort_size') }}
                                                         </option>
-                                                        <option value="4">
+                                                        <option value="4" {{ ($planet_sort ?? 0) === 4 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.sort_used_fields') }}
                                                         </option>
-                                                    </select><span class="dropdown currentlySelected w200" rel="dropdown382" style="width: 200px;"><a class="undefined" data-value="0" rel="dropdown382" href="javascript:void(0);">
-                                                {{ __('t_ingame.options.sort_emergence') }}
-                                            </a></span>
+                                                    </select>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.sort_sequence') }}</label>
                                                 <div class="thefield">
-                                                    <input type="hidden" id="sortOrderHidden" name="" value="0">
-                                                    <select id="sortOrder" name="settings_order" class="w200 dropdownInitialized" style="display: none;">
-                                                        <option value="0" selected="">
+                                                    <input type="hidden" id="sortOrderHidden" name="" value="{{ $planet_sort_order ?? 0 }}">
+                                                    <select id="sortOrder" name="settings_order" class="w200">
+                                                        <option value="0" {{ ($planet_sort_order ?? 0) === 0 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.sort_order_up') }}
                                                         </option>
-                                                        <option value="1">
+                                                        <option value="1" {{ ($planet_sort_order ?? 0) === 1 ? 'selected' : '' }}>
                                                             {{ __('t_ingame.options.sort_order_down') }}
                                                         </option>
-                                                    </select><span class="dropdown currentlySelected w200" rel="dropdown438" style="width: 200px;"><a class="undefined" data-value="0" rel="dropdown438" href="javascript:void(0);">
-                                                {{ __('t_ingame.options.sort_order_up') }}
-                                            </a></span>
+                                                    </select>
                                                 </div>
                                             </div>
                                         </div>
@@ -324,19 +389,19 @@
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.highlight_planet_info') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" checked="" name="showDetailOverlay">
+                                                    <input type="checkbox" name="showDetailOverlay" {{ old('showDetailOverlay', $user_options['show_detail_overlay'] ?? true) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.animated_detail_display') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" checked="" name="animatedSliders">
+                                                    <input type="checkbox" name="animatedSliders" {{ old('animatedSliders', $user_options['animated_sliders'] ?? true) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.animated_overview') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" checked="" name="animatedOverview">
+                                                    <input type="checkbox" name="animatedOverview" {{ old('animatedOverview', $user_options['animated_overview'] ?? true) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                         </div>
@@ -350,13 +415,13 @@
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.popup_notes') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="popups[notices]">
+                                                    <input type="checkbox" name="popups[notices]" {{ old('popups.notices', $user_options['popups_notices'] ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.popup_combat_reports') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="popups[combatreport]">
+                                                    <input type="checkbox" name="popups[combatreport]" {{ old('popups.combatreport', $user_options['popups_combatreport'] ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                         </div>
@@ -368,33 +433,32 @@
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.hide_report_pictures') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="spioReportPictures">
+                                                    <input type="checkbox" name="spioReportPictures" {{ old('spioReportPictures', $user_options['spio_report_pictures'] ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.msgs_per_page') }}</label>
                                                 <div class="thefield">
-                                                    <select name="msgResultsPerPage" class="w200 dropdownInitialized" style="display: none;">
-                                                        <option value="10" selected="">10
-                                                        </option>
-                                                        <option value="25">25
-                                                        </option>
-                                                        <option value="50">50
-                                                        </option>
-                                                    </select><span class="dropdown currentlySelected w200" rel="dropdown178" style="width: 200px;"><a class="undefined" data-value="10" rel="dropdown178" href="javascript:void(0);">10
-                                            </a></span>
+                                                    @php
+                                                        $msgPerPageVal = (int) old('msgResultsPerPage', $user_options['msg_results_per_page'] ?? 10);
+                                                    @endphp
+                                                    <select id="msgResultsPerPage" name="msgResultsPerPage" class="w200">
+                                                        <option value="10" {{ $msgPerPageVal === 10 ? 'selected' : '' }}>10</option>
+                                                        <option value="25" {{ $msgPerPageVal === 25 ? 'selected' : '' }}>25</option>
+                                                        <option value="50" {{ $msgPerPageVal === 50 ? 'selected' : '' }}>50</option>
+                                                    </select>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.auctioneer_notifications') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" checked="" name="auctioneerNotifications">
+                                                    <input type="checkbox" name="auctioneerNotifications" {{ old('auctioneerNotifications', $user_options['auctioneer_notifications'] ?? true) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.economy_notifications') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="economyNotifications">
+                                                    <input type="checkbox" name="economyNotifications" {{ old('economyNotifications', $user_options['economy_notifications'] ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                         </div>
@@ -406,13 +470,13 @@
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.detailed_activity') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" checked="" name="showActivityMinutes" value="1">
+                                                    <input type="checkbox" name="showActivityMinutes" value="1" {{ old('showActivityMinutes', $user_options['show_activity_minutes'] ?? true) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                             <div class="fieldwrapper">
                                                 <label class="styled textBeefy">{{ __('t_ingame.options.preserve_galaxy_system') }}</label>
                                                 <div class="thefield">
-                                                    <input type="checkbox" name="preserveSystemOnPlanetChange" value="1">
+                                                    <input type="checkbox" name="preserveSystemOnPlanetChange" value="1" {{ old('preserveSystemOnPlanetChange', $user_options['preserve_system_on_planet_change'] ?? false) ? 'checked' : '' }}>
                                                 </div>
                                             </div>
                                         </div>
@@ -563,6 +627,9 @@
                 'vacationModeQuestion' => __('t_ingame.options.js_vacation_question'),
             ]) !!};
             initPreferences();
+            if (typeof $.fn.ogameDropDown === 'function') {
+                $('#sortSetting, #sortOrder, #eventsShow, #msgResultsPerPage').ogameDropDown();
+            }
 
             // Show fadeBox for vacation mode success messages
             @if (session('success') == __('t_ingame.options.msg_vacation_activated'))
@@ -586,6 +653,144 @@
                             }
                         }
                 );
+            });
+
+            // Two-Factor Authentication (2FA) handling
+            $('#btnEnable2FA').on('click', function(e) {
+                e.preventDefault();
+                $.ajax({
+                    url: '{{ route('options.two-factor.enable') }}',
+                    type: 'POST',
+                    data: {
+                        _token: '{{ csrf_token() }}'
+                    },
+                    success: function(response) {
+                        if (response.success) {
+                            $('#twoFactorQrCode').html(response.svg);
+                            $('#twoFactorSecretKey').text(response.secret);
+                            $('#twoFactorSetupBox').slideDown();
+                            $('#twoFactorRecoveryBox').slideUp();
+                            $('#twoFactorConfirmCode').val('').focus();
+                            $('#twoFactorSetupError').hide();
+                        }
+                    },
+                    error: function(xhr) {
+                        fadeBox(xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : @json(__('t_ingame.shared.error')), true);
+                    }
+                });
+            });
+
+            $('#btnConfirm2FA').on('click', function(e) {
+                e.preventDefault();
+                var code = $('#twoFactorConfirmCode').val().trim();
+                if (!code) {
+                    $('#twoFactorSetupError').text(@json(__('t_ingame.options.msg_two_factor_invalid_code'))).show();
+                    return;
+                }
+                $('#twoFactorSetupError').hide();
+
+                $.ajax({
+                    url: '{{ route('options.two-factor.confirm') }}',
+                    type: 'POST',
+                    data: {
+                        _token: '{{ csrf_token() }}',
+                        code: code
+                    },
+                    success: function(response) {
+                        if (response.success) {
+                            fadeBox(response.message, false);
+                            $('#twoFactorSetupBox').slideUp();
+                            if (response.recovery_codes && response.recovery_codes.length > 0) {
+                                var codesHtml = '';
+                                $.each(response.recovery_codes, function(idx, c) {
+                                    codesHtml += '<div>' + c + '</div>';
+                                });
+                                $('#twoFactorRecoveryList').html(codesHtml);
+                                $('#twoFactorRecoveryBox').slideDown();
+                            }
+                            setTimeout(function() {
+                                window.location.reload();
+                            }, 1500);
+                        }
+                    },
+                    error: function(xhr) {
+                        var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : @json(__('t_ingame.options.msg_two_factor_invalid_code'));
+                        $('#twoFactorSetupError').text(msg).show();
+                    }
+                });
+            });
+
+            $('#btnDisable2FA').on('click', function(e) {
+                e.preventDefault();
+                if (!confirm(@json(__('t_ingame.options.two_factor_disable_confirm')))) {
+                    return;
+                }
+
+                $.ajax({
+                    url: '{{ route('options.two-factor.disable') }}',
+                    type: 'POST',
+                    data: {
+                        _token: '{{ csrf_token() }}'
+                    },
+                    success: function(response) {
+                        if (response.success) {
+                            fadeBox(response.message, false);
+                            setTimeout(function() {
+                                window.location.reload();
+                            }, 1000);
+                        }
+                    },
+                    error: function(xhr) {
+                        fadeBox(xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : @json(__('t_ingame.shared.error')), true);
+                    }
+                });
+            });
+
+            $('#btnShowRecoveryCodes').on('click', function(e) {
+                e.preventDefault();
+                if ($('#twoFactorRecoveryBox').is(':visible')) {
+                    $('#twoFactorRecoveryBox').slideUp();
+                    return;
+                }
+
+                $.ajax({
+                    url: '{{ route('options.two-factor.recovery-codes') }}',
+                    type: 'GET',
+                    success: function(response) {
+                        if (response.recovery_codes && response.recovery_codes.length > 0) {
+                            var codesHtml = '';
+                            $.each(response.recovery_codes, function(idx, c) {
+                                codesHtml += '<div>' + c + '</div>';
+                            });
+                            $('#twoFactorRecoveryList').html(codesHtml);
+                            $('#twoFactorRecoveryBox').slideDown();
+                        }
+                    }
+                });
+            });
+
+            $('#btnRegenerateRecoveryCodes').on('click', function(e) {
+                e.preventDefault();
+                if (!confirm(@json(__('t_ingame.options.two_factor_regenerate_confirm')))) {
+                    return;
+                }
+
+                $.ajax({
+                    url: '{{ route('options.two-factor.regenerate-recovery-codes') }}',
+                    type: 'POST',
+                    data: {
+                        _token: '{{ csrf_token() }}'
+                    },
+                    success: function(response) {
+                        if (response.success && response.recovery_codes) {
+                            var codesHtml = '';
+                            $.each(response.recovery_codes, function(idx, c) {
+                                codesHtml += '<div>' + c + '</div>';
+                            });
+                            $('#twoFactorRecoveryList').html(codesHtml);
+                        }
+                    }
+                });
             });
         });
     </script>

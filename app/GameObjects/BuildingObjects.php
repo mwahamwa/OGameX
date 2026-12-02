@@ -83,7 +83,7 @@ class BuildingObjects
 
         $deuteriumSynthesizer->production = new GameObjectProduction();
         $deuteriumSynthesizer->production->deuterium_formula = fn (GameObjectProduction $gameObjectProduction, int $level) =>
-            10 * $level * 1.1 ** $level * (1.44 - 0.004 * $gameObjectProduction->planetService->getPlanetTempAvg());
+            10 * $level * 1.1 ** $level * max(0, 1.44 - 0.004 * $gameObjectProduction->planetService->getPlanetTempMax());
         $deuteriumSynthesizer->production->energy_formula = fn (GameObjectProduction $gameObjectProduction, int $level) =>
             -20 * $level * 1.1 ** $level;
 

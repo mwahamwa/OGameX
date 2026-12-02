@@ -2,6 +2,7 @@
 
 namespace OGame\GameObjects;
 
+use Modules\GalacticEvents\Services\GalaxyAnomalyService;
 use OGame\GameObjects\Models\Fields\GameObjectAssets;
 use OGame\GameObjects\Models\Fields\GameObjectPrice;
 use OGame\GameObjects\Models\Fields\GameObjectProduction;
@@ -166,9 +167,12 @@ class CivilShipObjects
         $solarSatellite->price = new GameObjectPrice(0, 2000, 500, 0);
 
         $solarSatellite->production = new GameObjectProduction();
-        // TODO: solar satellite production formula should be dependent on the planet position: proximity to sun.
-        $solarSatellite->production->energy_formula = fn (GameObjectProduction $gameObjectProduction, int $level) =>
-            floor(($gameObjectProduction->planetService->getPlanetTempMax() + 140) / 6) * $level;
+        $solarSatellite->production->energy_formula = function (GameObjectProduction $gameObjectProduction, int $level): int {
+            $base = max(0, (int)floor(($gameObjectProduction->planetService->getPlanetTempMax() + 140) / 6)) * $level;
+            $coords = $gameObjectProduction->planetService->getPlanetCoordinates();
+            $multiplier = app()->bound(GalaxyAnomalyService::class) ? app(GalaxyAnomalyService::class)->getSystemEnergyMultiplier($coords->galaxy, $coords->system) : 1.0;
+            return (int) round($base * $multiplier);
+        };
 
         $solarSatellite->properties = new GameObjectProperties($solarSatellite, 2000, 1, 0, 0, 0, 1);
 
@@ -186,7 +190,7 @@ class CivilShipObjects
         $crawler->description = __('t_resources.crawler.description');
         $crawler->description_long = __('t_resources.crawler.description_long');
         $crawler->requirements = [
-            new GameObjectRequirement('shipyard', 4),
+            new GameObjectRequirement('shipyard', 5),
             new GameObjectRequirement('combustion_drive', 4),
             new GameObjectRequirement('armor_technology', 4),
             new GameObjectRequirement('laser_technology', 4),
@@ -210,16 +214,19 @@ class CivilShipObjects
         $pathfinder->description_long = __('t_resources.pathfinder.description_long');
         $pathfinder->requirements = [
             new GameObjectRequirement('shipyard', 5),
-            new GameObjectRequirement('combustion_drive', 6),
-            new GameObjectRequirement('shielding_technology', 4),
-            new GameObjectRequirement('hyperspace_technology', 2),
+            new GameObjectRequirement('shielding_technology', 5),
+            new GameObjectRequirement('energy_technology', 5),
+            new GameObjectRequirement('hyperspace_technology', 3),
+            new GameObjectRequirement('hyperspace_drive', 2),
         ];
         $pathfinder->price = new GameObjectPrice(8000, 15000, 8000, 0);
         $pathfinder->rapidfire = [
             new GameObjectRapidfire('espionage_probe', 5),
             new GameObjectRapidfire('solar_satellite', 5),
-            new GameObjectRapidfire('small_cargo', 3),
             new GameObjectRapidfire('crawler', 5),
+            new GameObjectRapidfire('cruiser', 3),
+            new GameObjectRapidfire('light_fighter', 3),
+            new GameObjectRapidfire('heavy_fighter', 2),
         ];
         $pathfinder->properties = new GameObjectProperties($pathfinder, 23000, 100, 200, 12000, 10000, 300);
         // Switch to Impulse at 3, then Hyperspace at 3

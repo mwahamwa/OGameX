@@ -81,7 +81,7 @@
                         </style>
                         <div class="group bborder" style="display: block;">
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="attack_block_until_date" title="Hostile fleet missions are espionage, attack, ACS attack, and moon destruction.">Block hostile fleets until:</label>
+                                <label class="styled textBeefy" for="attack_block_until_date" title="{{ __('Hostile fleet missions are espionage, attack, ACS attack, and moon destruction.') }}">@lang('Block hostile fleets until:')</label>
                                 <div class="thefield">
                                     <input type="date"
                                            id="attack_block_until_date"
@@ -99,14 +99,14 @@
                             </div>
                             <p style="text-align: center; padding: 4px 10px 0; color: {{ $attackBlockActive ? '#f48406' : '#888' }};">
                                 @if ($attackBlockActive)
-                                    Active until {{ \Illuminate\Support\Carbon::createFromTimestamp($attackBlockUntil)->format('d.m.Y H:i:s') }}.
+                                    {{ __('Active until :date.', ['date' => \Illuminate\Support\Carbon::createFromTimestamp($attackBlockUntil)->format('d.m.Y H:i:s')]) }}
                                 @else
-                                    No attack block is active.
+                                    @lang('No attack block is active.')
                                 @endif
                             </p>
                             <div class="fieldwrapper" style="text-align: center; margin-top: 10px; margin-bottom: 10px;">
-                                <input type="submit" class="btn_blue" value="Save Attack Block">
-                                <button type="submit" class="btn_blue" name="clear_attack_block" value="1" style="margin-left: 8px;">Clear</button>
+                                <input type="submit" class="btn_blue" value="{{ __('Save Attack Block') }}">
+                                <button type="submit" class="btn_blue" name="clear_attack_block" value="1" style="margin-left: 8px;">@lang('Clear')</button>
                             </div>
                         </div>
                     </form>
@@ -122,9 +122,9 @@
                     @if ($nothingFlagged)
                         <div class="group bborder" style="display: block;">
                             <p style="text-align: center; padding: 10px;">
-                                No suspicious accounts detected.
+                                @lang('No suspicious accounts detected.')
                                 @if ($totalDismissed > 0)
-                                    <span style="color: #666; font-size: 11px;">({{ $totalDismissed }} dismissed)</span>
+                                    <span style="color: #666; font-size: 11px;">({{ $totalDismissed }} @lang('dismissed'))</span>
                                 @endif
                             </p>
                         </div>
@@ -134,9 +134,9 @@
                             {{-- ── Shared IP groups ── --}}
                             @if ($sharedIpGroups->isNotEmpty())
                                 <div style="padding: 6px 10px; background: #0d0d1a; color: #888; font-size: 11px; text-transform: uppercase; letter-spacing: 1px;">
-                                    Shared IP Groups
+                                    @lang('Shared IP Groups')
                                     @if ($dismissedIpCount > 0)
-                                        <span style="color: #555; font-size: 10px; text-transform: none; letter-spacing: 0; margin-left: 8px;">({{ $dismissedIpCount }} dismissed)</span>
+                                        <span style="color: #555; font-size: 10px; text-transform: none; letter-spacing: 0; margin-left: 8px;">({{ $dismissedIpCount }} @lang('dismissed'))</span>
                                     @endif
                                 </div>
                                 @foreach ($sharedIpGroups as $group)
@@ -146,14 +146,14 @@
                                                 <strong>{{ $group['type'] }}:</strong>
                                                 <code style="background: #1a1a2e; padding: 2px 6px; border-radius: 3px; margin-left: 6px;">{{ $group['ip'] }}</code>
                                                 @if ($group['cross_missions']->isNotEmpty())
-                                                    <span style="color: #e74c3c; font-size: 10px; margin-left: 10px;">&#9888; Cross-account missions detected</span>
+                                                    <span style="color: #e74c3c; font-size: 10px; margin-left: 10px;">&#9888; @lang('Cross-account missions detected')</span>
                                                 @endif
                                             </span>
                                             <form action="{{ route('admin.server-administration.dismiss') }}" method="post" style="display:inline;">
                                                 {{ csrf_field() }}
                                                 <input type="hidden" name="type" value="shared_ip">
                                                 <input type="hidden" name="value" value="{{ $group['ip'] }}">
-                                                <input type="submit" class="btn_blue" value="Dismiss" style="font-size: 10px; padding: 2px 8px;" title="Hide this IP group from the panel">
+                                                <input type="submit" class="btn_blue" value="{{ __('Dismiss') }}" style="font-size: 10px; padding: 2px 8px;" title="{{ __('Hide this IP group from the panel') }}">
                                             </form>
                                         </div>
 
@@ -161,12 +161,12 @@
                                             <thead>
                                                 <tr style="background: #0d0d1a; color: #aaa; font-size: 11px;">
                                                     <th style="padding: 4px 6px; text-align: left;">ID</th>
-                                                    <th style="padding: 4px 6px; text-align: left;">Username</th>
-                                                    <th style="padding: 4px 6px; text-align: left;">Email</th>
-                                                    <th style="padding: 4px 6px; text-align: left;">Registered</th>
-                                                    <th style="padding: 4px 6px; text-align: left;">Last Active</th>
-                                                    <th style="padding: 4px 6px; text-align: left;">Status</th>
-                                                    <th style="padding: 4px 6px; text-align: left;">Action</th>
+                                                    <th style="padding: 4px 6px; text-align: left;">@lang('Username')</th>
+                                                    <th style="padding: 4px 6px; text-align: left;">@lang('Email')</th>
+                                                    <th style="padding: 4px 6px; text-align: left;">@lang('Registered')</th>
+                                                    <th style="padding: 4px 6px; text-align: left;">@lang('Last Active')</th>
+                                                    <th style="padding: 4px 6px; text-align: left;">@lang('Status')</th>
+                                                    <th style="padding: 4px 6px; text-align: left;">@lang('Action')</th>
                                                 </tr>
                                             </thead>
                                             <tbody>
@@ -184,9 +184,9 @@
                                                         <td style="padding: 4px 6px;">{{ $user->time ? \Illuminate\Support\Carbon::createFromTimestamp((int)$user->time)->format('Y-m-d H:i') : '-' }}</td>
                                                         <td style="padding: 4px 6px;">
                                                             @if ($user->isBanned())
-                                                                <span style="color: #e74c3c;">Banned</span>
+                                                                <span style="color: #e74c3c;">@lang('Banned')</span>
                                                             @else
-                                                                <span style="color: #2ecc71;">Active</span>
+                                                                <span style="color: #2ecc71;">@lang('Active')</span>
                                                             @endif
                                                         </td>
                                                         <td style="padding: 4px 6px;">
@@ -194,15 +194,15 @@
                                                                 <form action="{{ route('admin.server-administration.ban') }}" method="post" style="display:inline;">
                                                                     {{ csrf_field() }}
                                                                     <input type="hidden" name="username" value="{{ $user->username }}">
-                                                                    <input type="hidden" name="reason" value="Multi-account violation">
+                                                                    <input type="hidden" name="reason" value="{{ __('Multi-account violation') }}">
                                                                     <input type="hidden" name="duration" value="permanent">
-                                                                    <input type="submit" class="btn_blue" value="Quick Ban" style="font-size: 10px; padding: 2px 6px;">
+                                                                    <input type="submit" class="btn_blue" value="{{ __('Quick Ban') }}" style="font-size: 10px; padding: 2px 6px;">
                                                                 </form>
                                                             @elseif (!$user->hasRole('admin') && $user->isBanned())
                                                                 <form action="{{ route('admin.server-administration.unban') }}" method="post" style="display:inline;">
                                                                     {{ csrf_field() }}
                                                                     <input type="hidden" name="user_id" value="{{ $user->id }}">
-                                                                    <input type="submit" class="btn_blue" value="Unban" style="font-size: 10px; padding: 2px 6px;">
+                                                                    <input type="submit" class="btn_blue" value="{{ __('Unban') }}" style="font-size: 10px; padding: 2px 6px;">
                                                                 </form>
                                                             @else
                                                                 <span style="color: #666; font-size: 10px;">—</span>
@@ -232,30 +232,30 @@
 
                                             @if (!empty($transferByDir))
                                                 <div style="margin-top: 6px; margin-bottom: 4px; font-size: 11px; color: #aaa;">
-                                                    Resource transfer totals by direction:
+                                                    @lang('Resource transfer totals by direction:')
                                                     @foreach ($transferByDir as $dir => $t)
                                                         <span style="display: inline-block; margin: 2px 6px 2px 0; background: #1a0a0a; padding: 2px 6px; border-radius: 3px;">
                                                             <strong style="color: #ddd;">{{ $t['from'] }} → {{ $t['to'] }}</strong>:
-                                                            {{ number_format($t['metal'] + $t['crystal'] + $t['deuterium']) }} total res
+                                                            {{ number_format($t['metal'] + $t['crystal'] + $t['deuterium']) }} @lang('total res')
                                                             ({{ $t['count'] }}×)
                                                         </span>
                                                     @endforeach
                                                     @if (count($transferByDir) === 1)
-                                                        <span style="color: #e74c3c; font-size: 10px; margin-left: 4px;">&#9888; One-directional</span>
+                                                        <span style="color: #e74c3c; font-size: 10px; margin-left: 4px;">&#9888; @lang('One-directional')</span>
                                                     @endif
                                                 </div>
                                             @endif
 
                                             <div style="margin-top: 4px;">
-                                                <div style="font-size: 11px; color: #aaa; margin-bottom: 4px;">Fleet missions between these accounts (most recent 20):</div>
+                                                <div style="font-size: 11px; color: #aaa; margin-bottom: 4px;">@lang('Fleet missions between these accounts (most recent 20):')</div>
                                                 <table style="width: 100%; border-collapse: collapse; font-size: 11px;">
                                                     <thead>
                                                         <tr style="background: #1a0a0a; color: #aaa;">
-                                                            <th style="padding: 3px 6px; text-align: left;">Type</th>
-                                                            <th style="padding: 3px 6px; text-align: left;">From</th>
-                                                            <th style="padding: 3px 6px; text-align: left;">To</th>
-                                                            <th style="padding: 3px 6px; text-align: left;">Resources</th>
-                                                            <th style="padding: 3px 6px; text-align: left;">Date</th>
+                                                            <th style="padding: 3px 6px; text-align: left;">@lang('Type')</th>
+                                                            <th style="padding: 3px 6px; text-align: left;">@lang('From')</th>
+                                                            <th style="padding: 3px 6px; text-align: left;">@lang('To')</th>
+                                                            <th style="padding: 3px 6px; text-align: left;">@lang('Resources')</th>
+                                                            <th style="padding: 3px 6px; text-align: left;">@lang('Date')</th>
                                                         </tr>
                                                     </thead>
                                                     <tbody>
@@ -292,20 +292,20 @@
                             {{-- ── Unusual activity (bot-like behaviour) ── --}}
                             @if ($botSuspects->isNotEmpty())
                                 <div style="padding: 6px 10px; background: #0d0d1a; color: #888; font-size: 11px; text-transform: uppercase; letter-spacing: 1px;">
-                                    Unusual Activity
+                                    @lang('Unusual Activity')
                                     @if ($dismissedSuspectCount > 0)
-                                        <span style="color: #555; font-size: 10px; text-transform: none; letter-spacing: 0; margin-left: 8px;">({{ $dismissedSuspectCount }} dismissed)</span>
+                                        <span style="color: #555; font-size: 10px; text-transform: none; letter-spacing: 0; margin-left: 8px;">({{ $dismissedSuspectCount }} @lang('dismissed'))</span>
                                     @endif
                                 </div>
                                 <table style="width: 100%; border-collapse: collapse;">
                                     <thead>
                                         <tr style="background: #0d0d1a; color: #aaa; font-size: 11px;">
-                                            <th style="padding: 4px 6px; text-align: left;">Username</th>
-                                            <th style="padding: 4px 6px; text-align: left;" title="18+ distinct active hours AND missions/slot/day above threshold">Round-the-clock</th>
-                                            <th style="padding: 4px 6px; text-align: left;" title="Expedition re-dispatched within {{ $detectionSettings['expedition_gap_seconds'] }}s of return">Instant re-dispatch</th>
-                                            <th style="padding: 4px 6px; text-align: left;" title="Fleet sent within {{ $detectionSettings['attack_reaction_seconds'] }}s of incoming attack">Instant fleet-save</th>
-                                            <th style="padding: 4px 6px; text-align: left;">Status</th>
-                                            <th style="padding: 4px 6px; text-align: left;">Action</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('Username')</th>
+                                            <th style="padding: 4px 6px; text-align: left;" title="{{ __('18+ distinct active hours AND missions/slot/day above threshold') }}">@lang('Round-the-clock')</th>
+                                            <th style="padding: 4px 6px; text-align: left;" title="{{ __('Expedition re-dispatched within :seconds s of return', ['seconds' => $detectionSettings['expedition_gap_seconds']]) }}">@lang('Instant re-dispatch')</th>
+                                            <th style="padding: 4px 6px; text-align: left;" title="{{ __('Fleet sent within :seconds s of incoming attack', ['seconds' => $detectionSettings['attack_reaction_seconds']]) }}">@lang('Instant fleet-save')</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('Status')</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('Action')</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -325,7 +325,7 @@
                                                         <span style="font-size: 10px; color: #aaa;">
                                                             {{ $rtc['active_hours'] }}/24h &middot;
                                                             {{ $rtc['missions_per_slot_per_day'] }}/slot/day &middot;
-                                                            {{ number_format($rtc['mission_count']) }} total
+                                                            {{ number_format($rtc['mission_count']) }} @lang('total')
                                                         </span>
                                                     @else
                                                         <span style="color: #444; font-size: 10px;">—</span>
@@ -349,9 +349,9 @@
                                                 </td>
                                                 <td style="padding: 4px 6px;">
                                                     @if ($user->isBanned())
-                                                        <span style="color: #e74c3c;">Banned</span>
+                                                        <span style="color: #e74c3c;">@lang('Banned')</span>
                                                     @else
-                                                        <span style="color: #2ecc71;">Active</span>
+                                                        <span style="color: #2ecc71;">@lang('Active')</span>
                                                     @endif
                                                 </td>
                                                 <td style="padding: 4px 6px; white-space: nowrap;">
@@ -359,15 +359,15 @@
                                                         <form action="{{ route('admin.server-administration.ban') }}" method="post" style="display:inline;">
                                                             {{ csrf_field() }}
                                                             <input type="hidden" name="username" value="{{ $user->username }}">
-                                                            <input type="hidden" name="reason" value="Suspected botting">
+                                                            <input type="hidden" name="reason" value="{{ __('Suspected botting') }}">
                                                             <input type="hidden" name="duration" value="permanent">
-                                                            <input type="submit" class="btn_blue" value="Quick Ban" style="font-size: 10px; padding: 2px 6px;">
+                                                            <input type="submit" class="btn_blue" value="{{ __('Quick Ban') }}" style="font-size: 10px; padding: 2px 6px;">
                                                         </form>
                                                     @elseif (!$user->hasRole('admin') && $user->isBanned())
                                                         <form action="{{ route('admin.server-administration.unban') }}" method="post" style="display:inline;">
                                                             {{ csrf_field() }}
                                                             <input type="hidden" name="user_id" value="{{ $user->id }}">
-                                                            <input type="submit" class="btn_blue" value="Unban" style="font-size: 10px; padding: 2px 6px;">
+                                                            <input type="submit" class="btn_blue" value="{{ __('Unban') }}" style="font-size: 10px; padding: 2px 6px;">
                                                         </form>
                                                     @else
                                                         <span style="color: #666; font-size: 10px;">—</span>
@@ -376,7 +376,7 @@
                                                         {{ csrf_field() }}
                                                         <input type="hidden" name="type" value="bot_suspect">
                                                         <input type="hidden" name="value" value="{{ $user->id }}">
-                                                        <input type="submit" class="btn_blue" value="Dismiss" style="font-size: 10px; padding: 2px 6px;" title="Hide this player from the panel">
+                                                        <input type="submit" class="btn_blue" value="{{ __('Dismiss') }}" style="font-size: 10px; padding: 2px 6px;" title="{{ __('Hide this player from the panel') }}">
                                                     </form>
                                                 </td>
                                             </tr>
@@ -401,24 +401,24 @@
                         {{ csrf_field() }}
                         <div class="group bborder" style="display: block;">
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="stuck_min_overdue_hours" title="Only show missions that have been overdue for at least this many hours. Filters out healthy missions that are simply waiting for the player to log in.">Min. overdue (hours):</label>
+                                <label class="styled textBeefy" for="stuck_min_overdue_hours" title="{{ __('Only show missions that have been overdue for at least this many hours. Filters out healthy missions that are simply waiting for the player to log in.') }}">@lang('Min. overdue (hours):')</label>
                                 <div class="thefield">
                                     <input type="text" id="stuck_min_overdue_hours" name="stuck_missions_min_overdue_hours" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $stuckMissionsSettings['min_overdue_hours'] }}">
                                 </div>
                             </div>
                             <div class="fieldwrapper" style="text-align: center; margin-top: 10px; margin-bottom: 10px;">
-                                <input type="submit" class="btn_blue" value="Save Settings">
+                                <input type="submit" class="btn_blue" value="{{ __('Save Settings') }}">
                             </div>
                         </div>
                     </form>
                     @if ($stuckMissions->isEmpty())
                         <div class="group bborder" style="display: block;">
-                            <p style="text-align: center; padding: 10px;">No missions overdue by more than {{ $stuckMissionsSettings['min_overdue_hours'] }}h found.</p>
+                            <p style="text-align: center; padding: 10px;">{{ __('No missions overdue by more than :hours h found.', ['hours' => $stuckMissionsSettings['min_overdue_hours']]) }}</p>
                         </div>
                     @else
                         <div class="group bborder" style="display: block;">
                             <div style="padding: 8px 10px; color: #aaa; font-size: 11px;">
-                                {{ $stuckMissions->count() }} mission(s) overdue by more than {{ $stuckMissionsSettings['min_overdue_hours'] }}h. Use normal processing for healthy rows, or recover broken fleets directly to the player's homeworld.
+                                {{ __(':count mission(s) overdue by more than :hours h. Use normal processing for healthy rows, or recover broken fleets directly to the player\'s homeworld.', ['count' => $stuckMissions->count(), 'hours' => $stuckMissionsSettings['min_overdue_hours']]) }}
                             </div>
                             <div class="stuck-missions-scroll" style="max-height: 320px; overflow-y: auto;">
                                 <table style="width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed;">
@@ -433,13 +433,13 @@
                                     </colgroup>
                                     <thead>
                                         <tr style="background: #0d0d1a; color: #aaa; font-size: 11px;">
-                                            <th style="padding: 4px 6px; text-align: left;">Mission</th>
-                                            <th style="padding: 4px 6px; text-align: left;">Player</th>
-                                            <th style="padding: 4px 6px; text-align: left;">From</th>
-                                            <th style="padding: 4px 6px; text-align: left;">To</th>
-                                            <th style="padding: 4px 6px; text-align: left;">Arrival (overdue)</th>
-                                            <th style="padding: 4px 6px; text-align: left;">Status</th>
-                                            <th style="padding: 4px 6px; text-align: left;">Actions</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('Mission')</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('Player')</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('From')</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('To')</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('Arrival (overdue)')</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('Status')</th>
+                                            <th style="padding: 4px 6px; text-align: left;">@lang('Actions')</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -453,7 +453,7 @@
                                                     @endif
                                                 </td>
                                                 <td style="padding: 4px 6px; vertical-align: middle; overflow: hidden;">
-                                                    {{ $mission['user']?->username ?? 'Unknown' }}
+                                                    {{ $mission['user']?->username ?? __('Unknown') }}
                                                 </td>
                                                 <td style="padding: 4px 6px; vertical-align: middle; font-family: monospace; overflow: hidden;">
                                                     {{ $mission['coordinates_from'] }}
@@ -473,14 +473,14 @@
                                                             <form action="{{ route('admin.server-administration.stuck-missions.process') }}" method="post" style="display: inline-block; margin: 0;">
                                                                 {{ csrf_field() }}
                                                                 <input type="hidden" name="mission_id" value="{{ $mission['id'] }}">
-                                                                <input type="submit" class="btn_blue" value="Process" style="font-size: 10px; padding: 2px 8px;">
+                                                                <input type="submit" class="btn_blue" value="{{ __('Process') }}" style="font-size: 10px; padding: 2px 8px;">
                                                             </form>
                                                         @else
-                                                            <span style="color: #555; font-size: 10px;">Processing blocked</span>
+                                                            <span style="color: #555; font-size: 10px;">@lang('Processing blocked')</span>
                                                             <form action="{{ route('admin.server-administration.stuck-missions.recover-homeworld') }}" method="post" style="display: inline-block; margin: 0;">
                                                                 {{ csrf_field() }}
                                                                 <input type="hidden" name="mission_id" value="{{ $mission['id'] }}">
-                                                                <input type="submit" class="btn_blue" value="Recover to Homeworld" style="font-size: 10px; padding: 2px 6px;">
+                                                                <input type="submit" class="btn_blue" value="{{ __('Recover to Homeworld') }}" style="font-size: 10px; padding: 2px 6px;">
                                                             </form>
                                                         @endif
                                                     </div>
@@ -501,25 +501,25 @@
 
                             <p class="box_highlight textCenter no_buddies">@lang('Signal 1 — Round-the-clock activity')</p>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="bd_lookback_days" title="How many days back to scan for all signals">Lookback period (days):</label>
+                                <label class="styled textBeefy" for="bd_lookback_days" title="{{ __('How many days back to scan for all signals') }}">@lang('Lookback period (days):')</label>
                                 <div class="thefield">
                                     <input type="text" id="bd_lookback_days" name="bot_detection_lookback_days" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $detectionSettings['lookback_days'] }}">
                                 </div>
                             </div>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="bd_active_hours" title="Minimum distinct hours of the day (0–23) that must have mission activity">Min. active hours/day:</label>
+                                <label class="styled textBeefy" for="bd_active_hours" title="{{ __('Minimum distinct hours of the day (0–23) that must have mission activity') }}">@lang('Min. active hours/day:')</label>
                                 <div class="thefield">
                                     <input type="text" id="bd_active_hours" name="bot_detection_active_hours" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $detectionSettings['active_hours'] }}">
                                 </div>
                             </div>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="bd_rate" title="Missions per fleet slot per day. Fleet slots = computer technology level + 1. Scales automatically with player progression.">Min. missions/slot/day:</label>
+                                <label class="styled textBeefy" for="bd_rate" title="{{ __('Missions per fleet slot per day. Fleet slots = computer technology level + 1. Scales automatically with player progression.') }}">@lang('Min. missions/slot/day:')</label>
                                 <div class="thefield">
                                     <input type="text" id="bd_rate" name="bot_detection_missions_per_slot_per_day" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $detectionSettings['missions_per_slot_per_day'] }}">
                                 </div>
                             </div>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="bd_floor" title="Minimum total missions required before a player can be flagged by signal 1. Protects new players whose rate looks suspicious due to tiny sample size.">Min. total missions (floor):</label>
+                                <label class="styled textBeefy" for="bd_floor" title="{{ __('Minimum total missions required before a player can be flagged by signal 1. Protects new players whose rate looks suspicious due to tiny sample size.') }}">@lang('Min. total missions (floor):')</label>
                                 <div class="thefield">
                                     <input type="text" id="bd_floor" name="bot_detection_min_missions_floor" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $detectionSettings['min_missions_floor'] }}">
                                 </div>
@@ -527,13 +527,13 @@
 
                             <p class="box_highlight textCenter no_buddies">@lang('Signal 2 — Instant expedition re-dispatch')</p>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="bd_exp_gap" title="Maximum seconds between an expedition returning and the next one departing from the same planet to count as an instant re-dispatch">Max. re-dispatch gap (seconds):</label>
+                                <label class="styled textBeefy" for="bd_exp_gap" title="{{ __('Maximum seconds between an expedition returning and the next one departing from the same planet to count as an instant re-dispatch') }}">@lang('Max. re-dispatch gap (seconds):')</label>
                                 <div class="thefield">
                                     <input type="text" id="bd_exp_gap" name="bot_detection_expedition_gap_seconds" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $detectionSettings['expedition_gap_seconds'] }}">
                                 </div>
                             </div>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="bd_exp_min" title="How many instant re-dispatches must be observed before flagging">Min. occurrences to flag:</label>
+                                <label class="styled textBeefy" for="bd_exp_min" title="{{ __('How many instant re-dispatches must be observed before flagging') }}">@lang('Min. occurrences to flag:')</label>
                                 <div class="thefield">
                                     <input type="text" id="bd_exp_min" name="bot_detection_expedition_min_occurrences" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $detectionSettings['expedition_min_occurrences'] }}">
                                 </div>
@@ -541,19 +541,19 @@
 
                             <p class="box_highlight textCenter no_buddies">@lang('Signal 3 — Instant fleet-save after attack')</p>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="bd_atk_gap" title="Maximum seconds between an attack being dispatched and the defender sending a fleet">Max. reaction gap (seconds):</label>
+                                <label class="styled textBeefy" for="bd_atk_gap" title="{{ __('Maximum seconds between an attack being dispatched and the defender sending a fleet') }}">@lang('Max. reaction gap (seconds):')</label>
                                 <div class="thefield">
                                     <input type="text" id="bd_atk_gap" name="bot_detection_attack_reaction_seconds" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $detectionSettings['attack_reaction_seconds'] }}">
                                 </div>
                             </div>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="bd_atk_min" title="How many instant reactions must be observed before flagging">Min. occurrences to flag:</label>
+                                <label class="styled textBeefy" for="bd_atk_min" title="{{ __('How many instant reactions must be observed before flagging') }}">@lang('Min. occurrences to flag:')</label>
                                 <div class="thefield">
                                     <input type="text" id="bd_atk_min" name="bot_detection_attack_reaction_min_occurrences" class="textInput w80 textCenter textBeefy" pattern="^[0-9]+$" value="{{ $detectionSettings['attack_reaction_min_occurrences'] }}">
                                 </div>
                             </div>
                             <div class="fieldwrapper" style="text-align: center; margin-top: 10px; margin-bottom: 10px;">
-                                <input type="submit" class="btn_blue" value="Save Settings">
+                                <input type="submit" class="btn_blue" value="{{ __('Save Settings') }}">
                             </div>
                         </div>
                     </form>
@@ -561,7 +561,7 @@
                     <form action="{{ route('admin.server-administration.clear-cache') }}" method="post">
                         {{ csrf_field() }}
                         <div class="fieldwrapper" style="text-align: center; margin-bottom: 10px;">
-                            <input type="submit" class="btn_blue" value="Refresh Detection Results" title="Clears the 30-minute cache and recomputes all detection results immediately">
+                            <input type="submit" class="btn_blue" value="{{ __('Refresh Detection Results') }}" title="{{ __('Clears the 30-minute cache and recomputes all detection results immediately') }}">
                         </div>
                     </form>
 
@@ -571,41 +571,41 @@
                         {{ csrf_field() }}
                         <div class="group bborder" style="display: block;">
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="ban_username">Username:</label>
+                                <label class="styled textBeefy" for="ban_username">@lang('Username:')</label>
                                 <div class="thefield">
                                     <input type="text"
                                            id="ban_username"
                                            name="username"
                                            class="textInput w150 textCenter textBeefy"
-                                           placeholder="Enter username"
+                                           placeholder="{{ __('Enter username') }}"
                                            required>
                                 </div>
                             </div>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="ban_reason">Reason:</label>
+                                <label class="styled textBeefy" for="ban_reason">@lang('Reason:')</label>
                                 <div class="thefield">
                                     <input type="text"
                                            id="ban_reason"
                                            name="reason"
                                            class="textInput w150 textBeefy"
-                                           placeholder="Reason for ban"
+                                           placeholder="{{ __('Reason for ban') }}"
                                            required>
                                 </div>
                             </div>
                             <div class="fieldwrapper">
-                                <label class="styled textBeefy" for="ban_duration">Duration:</label>
+                                <label class="styled textBeefy" for="ban_duration">@lang('Duration:')</label>
                                 <div class="thefield">
                                     <select id="ban_duration" name="duration" class="w130">
-                                        <option value="86400">1 Day</option>
-                                        <option value="259200">3 Days</option>
-                                        <option value="604800">7 Days</option>
-                                        <option value="2592000">30 Days</option>
-                                        <option value="permanent">Permanent</option>
+                                        <option value="86400">@lang('1 Day')</option>
+                                        <option value="259200">@lang('3 Days')</option>
+                                        <option value="604800">@lang('7 Days')</option>
+                                        <option value="2592000">@lang('30 Days')</option>
+                                        <option value="permanent">@lang('Permanent')</option>
                                     </select>
                                 </div>
                             </div>
                             <div class="fieldwrapper" style="text-align: center; margin-top: 10px;">
-                                <input type="submit" class="btn_blue" value="Ban Player">
+                                <input type="submit" class="btn_blue" value="{{ __('Ban Player') }}">
                             </div>
                         </div>
                     </form>
@@ -615,17 +615,17 @@
 
                     @if ($activeBans->isEmpty())
                         <div class="group bborder" style="display: block;">
-                            <p style="text-align: center; padding: 10px;">No players are currently banned.</p>
+                            <p style="text-align: center; padding: 10px;">@lang('No players are currently banned.')</p>
                         </div>
                     @else
                         <div class="group bborder" style="display: block;">
                             <table style="width: 100%; border-collapse: collapse;">
                                 <thead>
                                     <tr style="background: #0d0d1a; color: #aaa; font-size: 11px;">
-                                        <th style="padding: 5px 8px; text-align: left;">Username</th>
-                                        <th style="padding: 5px 8px; text-align: left;">Reason</th>
-                                        <th style="padding: 5px 8px; text-align: left;">Banned Until</th>
-                                        <th style="padding: 5px 8px; text-align: left;">Action</th>
+                                        <th style="padding: 5px 8px; text-align: left;">@lang('Username')</th>
+                                        <th style="padding: 5px 8px; text-align: left;">@lang('Reason')</th>
+                                        <th style="padding: 5px 8px; text-align: left;">@lang('Banned Until')</th>
+                                        <th style="padding: 5px 8px; text-align: left;">@lang('Action')</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -634,13 +634,13 @@
                                             <td style="padding: 5px 8px;">{{ $ban->user->username }}</td>
                                             <td style="padding: 5px 8px;">{{ $ban->reason }}</td>
                                             <td style="padding: 5px 8px;">
-                                                {{ $ban->banned_until ? $ban->banned_until->format('Y-m-d H:i') . ' UTC' : 'Permanent' }}
+                                                {{ $ban->banned_until ? $ban->banned_until->format('Y-m-d H:i') . ' UTC' : __('Permanent') }}
                                             </td>
                                             <td style="padding: 5px 8px;">
                                                 <form action="{{ route('admin.server-administration.unban') }}" method="post" style="display:inline;">
                                                     {{ csrf_field() }}
                                                     <input type="hidden" name="user_id" value="{{ $ban->user_id }}">
-                                                    <input type="submit" class="btn_blue" value="Unban" style="font-size: 10px; padding: 2px 8px;">
+                                                    <input type="submit" class="btn_blue" value="{{ __('Unban') }}" style="font-size: 10px; padding: 2px 8px;">
                                                 </form>
                                             </td>
                                         </tr>
@@ -657,11 +657,11 @@
                             <table style="width: 100%; border-collapse: collapse;">
                                 <thead>
                                     <tr style="background: #0d0d1a; color: #aaa; font-size: 11px;">
-                                        <th style="padding: 4px 8px; text-align: left;">Username</th>
-                                        <th style="padding: 4px 8px; text-align: left;">Reason</th>
-                                        <th style="padding: 4px 8px; text-align: left;">Banned Until</th>
-                                        <th style="padding: 4px 8px; text-align: left;">Banned At</th>
-                                        <th style="padding: 4px 8px; text-align: left;">Status</th>
+                                        <th style="padding: 4px 8px; text-align: left;">@lang('Username')</th>
+                                        <th style="padding: 4px 8px; text-align: left;">@lang('Reason')</th>
+                                        <th style="padding: 4px 8px; text-align: left;">@lang('Banned Until')</th>
+                                        <th style="padding: 4px 8px; text-align: left;">@lang('Banned At')</th>
+                                        <th style="padding: 4px 8px; text-align: left;">@lang('Status')</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -674,18 +674,18 @@
                                             <td style="padding: 4px 8px; font-size: 11px;">{{ $ban->user->username }}</td>
                                             <td style="padding: 4px 8px; font-size: 11px;">{{ $ban->reason }}</td>
                                             <td style="padding: 4px 8px; font-size: 11px; color: #aaa;">
-                                                {{ $ban->banned_until ? $ban->banned_until->format('Y-m-d H:i') . ' UTC' : 'Permanent' }}
+                                                {{ $ban->banned_until ? $ban->banned_until->format('Y-m-d H:i') . ' UTC' : __('Permanent') }}
                                             </td>
                                             <td style="padding: 4px 8px; font-size: 11px; color: #aaa;">
                                                 {{ $ban->created_at?->format('Y-m-d H:i') }}
                                             </td>
                                             <td style="padding: 4px 8px; font-size: 11px;">
                                                 @if ($isActive)
-                                                    <span style="color: #e74c3c;">Active</span>
+                                                    <span style="color: #e74c3c;">@lang('Active')</span>
                                                 @elseif ($ban->canceled)
-                                                    <span style="color: #aaa;">Canceled {{ $ban->canceled_at?->format('Y-m-d H:i') }}</span>
+                                                    <span style="color: #aaa;">{{ __('Canceled :date', ['date' => $ban->canceled_at?->format('Y-m-d H:i')]) }}</span>
                                                 @else
-                                                    <span style="color: #666;">Expired</span>
+                                                    <span style="color: #666;">@lang('Expired')</span>
                                                 @endif
                                             </td>
                                         </tr>
@@ -695,9 +695,112 @@
                         </div>
                     @endif
 
+                    {{-- ===== REPORTED CHAT MESSAGES ===== --}}
+                    <p class="box_highlight textCenter no_buddies" style="margin-top: 20px;">
+                        {{ __('t_admin.server_admin.reported_chat_messages') }} ({{ $reportedChatMessages->count() }})
+                    </p>
+                    <div class="group bborder" style="display: block; margin-bottom: 20px;">
+                        @if ($reportedChatMessages->isEmpty())
+                            <p style="padding: 8px; color: #888; font-size: 11px;">{{ __('t_admin.server_admin.no_reported_chat_messages') }}</p>
+                        @else
+                            <div style="margin-bottom: 8px; text-align: right;">
+                                <form action="{{ route('admin.server-administration.chat-report.dismiss') }}" method="post" style="display: inline;">
+                                    {{ csrf_field() }}
+                                    <input type="hidden" name="dismiss_all" value="1">
+                                    <input type="submit" class="btn_blue" value="{{ __('t_admin.server_admin.dismiss_all_reports') }}" style="font-size: 10px; padding: 2px 8px;">
+                                </form>
+                            </div>
+                            <table style="width: 100%; border-collapse: collapse;">
+                                <thead>
+                                    <tr style="background: #0d0d1a; color: #aaa; font-size: 11px;">
+                                        <th style="padding: 4px 8px; text-align: left;">{{ __('t_admin.server_admin.sender') }}</th>
+                                        <th style="padding: 4px 8px; text-align: left;">{{ __('t_admin.server_admin.reporter') }}</th>
+                                        <th style="padding: 4px 8px; text-align: left;">{{ __('t_admin.server_admin.message') }}</th>
+                                        <th style="padding: 4px 8px; text-align: left;">{{ __('t_admin.server_admin.reported_at') }}</th>
+                                        <th style="padding: 4px 8px; text-align: left;">@lang('Actions')</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach ($reportedChatMessages as $report)
+                                        <tr style="border-top: 1px solid #222;">
+                                            <td style="padding: 5px 8px; font-size: 11px;">{{ $report['sender_username'] }}</td>
+                                            <td style="padding: 5px 8px; font-size: 11px; color: #aaa;">{{ $report['reporter_username'] }}</td>
+                                            <td style="padding: 5px 8px; font-size: 11px; max-width: 280px; word-break: break-word;">{{ $report['message'] }}</td>
+                                            <td style="padding: 5px 8px; font-size: 11px; color: #aaa;">{{ $report['reported_at'] }}</td>
+                                            <td style="padding: 5px 8px; white-space: nowrap;">
+                                                <a href="{{ route('chat.index', ['playerId' => $report['sender_id']]) }}" class="btn_blue" style="font-size: 10px; padding: 2px 8px; text-decoration: none;">@lang('Contact')</a>
+                                                <button type="button"
+                                                        class="btn_blue js-prefill-chat-ban"
+                                                        data-username="{{ $report['sender_username'] }}"
+                                                        data-message-id="{{ $report['message_id'] }}"
+                                                        style="font-size: 10px; padding: 2px 8px;">{{ __('t_admin.server_admin.ban') }}</button>
+                                                <form action="{{ route('admin.server-administration.chat-report.dismiss') }}" method="post" style="display: inline;">
+                                                    {{ csrf_field() }}
+                                                    <input type="hidden" name="message_id" value="{{ $report['message_id'] }}">
+                                                    <input type="submit" class="btn_blue" value="{{ __('Dismiss') }}" style="font-size: 10px; padding: 2px 8px;">
+                                                </form>
+                                            </td>
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table>
+                        @endif
+                    </div>
+
+                    {{-- ===== BROADCAST MESSAGE TO PLAYERS ===== --}}
+                    <p class="box_highlight textCenter no_buddies" style="margin-top: 20px;">{{ __('t_admin.server_admin.broadcast_to_players') }}</p>
+                    <form action="{{ route('admin.server-administration.broadcast') }}" method="post" style="margin-bottom: 20px;">
+                        {{ csrf_field() }}
+                        <div class="group bborder" style="display: block;">
+                            <div class="fieldwrapper">
+                                <label class="styled textBeefy" for="broadcast_subject">{{ __('t_admin.server_admin.subject_label') }}</label>
+                                <div class="thefield">
+                                    <input type="text"
+                                           id="broadcast_subject"
+                                           name="broadcast_subject"
+                                           maxlength="120"
+                                           class="textInput w250 textBeefy"
+                                           placeholder="{{ __('t_admin.server_admin.universe_broadcast') }}">
+                                </div>
+                            </div>
+                            <div class="fieldwrapper">
+                                <label class="styled textBeefy" for="broadcast_message">{{ __('t_admin.server_admin.message_label') }}</label>
+                                <div class="thefield">
+                                    <textarea id="broadcast_message"
+                                              name="broadcast_message"
+                                              rows="5"
+                                              maxlength="5000"
+                                              class="textInput w250 textBeefy"
+                                              style="width: 100%; max-width: 480px; min-height: 90px;"
+                                              required></textarea>
+                                </div>
+                            </div>
+                            <div class="fieldwrapper">
+                                <label class="styled textBeefy"></label>
+                                <div class="thefield">
+                                    <input type="submit" class="btn_blue" value="{{ __('t_admin.server_admin.send_broadcast') }}">
+                                </div>
+                            </div>
+                        </div>
+                    </form>
+
                 </div>
             </div>
         </div>
     </div>
+
+    <script type="text/javascript">
+        $(document).off('click.prefillChatBan').on('click.prefillChatBan', '.js-prefill-chat-ban', function () {
+            var username = $(this).data('username') || '';
+            var messageId = $(this).data('message-id') || '';
+            $('#ban_username').val(username);
+            $('#ban_reason').val('Reported chat message #' + messageId);
+            var $banTarget = $('#ban_username');
+            if ($banTarget.length && $banTarget.offset()) {
+                $('html, body').animate({ scrollTop: Math.max(0, $banTarget.offset().top - 80) }, 300);
+            }
+            $banTarget.focus();
+        });
+    </script>
 
 @endsection

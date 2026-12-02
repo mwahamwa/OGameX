@@ -5,6 +5,8 @@ namespace OGame\Http\Controllers\Abstracts;
 use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use OGame\Facades\AppUtil;
+use OGame\GameConstants\UniverseConstants;
 use OGame\GameObjects\Models\Enums\GameObjectType;
 use OGame\Http\Controllers\OGameController;
 use OGame\Http\Controllers\ShipyardController;
@@ -94,7 +96,8 @@ abstract class AbstractBuildingsController extends OGameController
 
                 // Check if the current planet has enough resources to build this building.
                 $useProductionEnergy = in_array($object_machine_name, ['terraformer', 'space_dock']);
-                $enough_resources = $this->planet->hasResources(ObjectService::getObjectPrice($object_machine_name, $this->planet), $useProductionEnergy);
+                $objectPrice = ObjectService::getObjectPrice($object_machine_name, $this->planet);
+                $enough_resources = $this->planet->hasResources($objectPrice, $useProductionEnergy);
 
                 $view_model = new BuildingViewModel();
                 $view_model->count = $count;
@@ -104,6 +107,11 @@ abstract class AbstractBuildingsController extends OGameController
                 $view_model->character_class_met = $character_class_met;
                 $view_model->valid_planet_type = $valid_planet_type;
                 $view_model->enough_resources = $enough_resources;
+                if (!$enough_resources) {
+                    $timeUntil = $this->planet->getTimeUntilResourcesAvailable($objectPrice, $useProductionEnergy);
+                    $view_model->time_until_resources_available = $timeUntil;
+                    $view_model->time_until_resources_formatted = $timeUntil !== null ? AppUtil::formatTimeDuration($timeUntil) : null;
+                }
                 $view_model->currently_building = ($build_active !== null && $build_active->object->machine_name === $object->machine_name);
                 if ($view_model->currently_building && $build_active !== null) {
                     $view_model->target_level = $build_active->level_target;
@@ -180,11 +188,7 @@ abstract class AbstractBuildingsController extends OGameController
         }
 
         // Max amount of buildings that can be in the queue in a given time.
-        $max_build_queue_count = 4; //@TODO: refactor into global / constant?
-        $build_queue_max = false;
-        if (count($build_queue) >= $max_build_queue_count) {
-            $build_queue_max = true;
-        }
+        $build_queue_max = count($build_queue) >= UniverseConstants::MAX_BUILD_QUEUE_COUNT;
 
         // If openTech is in querystring, add client JS to open the technology tab.
         $open_tech_id = 0;
@@ -253,21 +257,34 @@ abstract class AbstractBuildingsController extends OGameController
         }
 
         // Explicitly verify CSRF token because this request supports both POST and GET.
-        if (!hash_equals($request->session()->token(), $request->input('_token'))) {
+        $token = (string) $request->input('_token', '');
+        if (!hash_equals($request->session()->token(), $token)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Invalid token.',
-            ]);
+            ], 400);
         }
 
-        $building_id = $request->input('technologyId');
+        $building_id = (int)$request->input('technologyId');
+        $amount = max(1, min(5, (int)$request->input('amount', 1)));
+        $queuedCount = 0;
+        $lastException = null;
 
-        try {
-            $this->queue->add($player->planets->current(), $building_id);
-        } catch (Exception $e) {
+        for ($i = 0; $i < $amount; $i++) {
+            try {
+                $this->queue->add($player->planets->current(), $building_id);
+                $queuedCount++;
+            } catch (Exception $e) {
+                $lastException = $e;
+                break;
+            }
+        }
+
+        if ($queuedCount === 0 && $lastException !== null) {
             return response()->json([
                 'success' => false,
-                'message' => $e->getMessage(),
+                'message' => $lastException->getMessage(),
+                'errors' => [['message' => $lastException->getMessage()]],
             ]);
         }
 
@@ -296,25 +313,27 @@ abstract class AbstractBuildingsController extends OGameController
         }
 
         // Explicitly verify CSRF token because this request supports both POST and GET.
-        if (!hash_equals($request->session()->token(), $request->input('_token'))) {
+        $token = (string) $request->input('_token', '');
+        if (!hash_equals($request->session()->token(), $token)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Invalid token.',
-            ]);
+            ], 400);
         }
 
-        $building_id = $request->input('technologyId');
+        $building_id = (int)$request->input('technologyId');
 
         try {
             $this->queue->addDowngrade($player->planets->current(), $building_id);
 
             return response()->json([
                 'status' => 'success',
-                'message' => 'Building downgrade started.',
+                'message' => __('t_ingame.buildings.downgrade_started'),
             ]);
         } catch (Exception $e) {
             return response()->json([
                 'success' => false,
+                'message' => $e->getMessage(),
                 'errors' => [['message' => $e->getMessage()]],
             ]);
         }
@@ -337,7 +356,7 @@ abstract class AbstractBuildingsController extends OGameController
 
         return response()->json([
             'status' => 'success',
-            'message' => 'Building construction canceled.',
+            'message' => __('t_ingame.buildings.cancel_success'),
         ]);
     }
 }

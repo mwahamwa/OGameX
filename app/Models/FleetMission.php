@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use OGame\Services\PlayerService;
 
 /**
  *
@@ -44,6 +45,7 @@ use Illuminate\Support\Carbon;
  * @property int $processed_hold
  * @property int $canceled
  * @property bool $retreat_after_defender_retreat
+ * @property array<int, int>|null $custom_ships
  * @property array|null $wreck_field_data
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -105,6 +107,17 @@ use Illuminate\Support\Carbon;
  */
 class FleetMission extends Model
 {
+    protected static function booted(): void
+    {
+        static::saved(static function (FleetMission $mission): void {
+            PlayerService::clearFleetSlotCache($mission->user_id);
+        });
+
+        static::deleted(static function (FleetMission $mission): void {
+            PlayerService::clearFleetSlotCache($mission->user_id);
+        });
+    }
+
     /**
      * Get the planet that this fleet mission is going from.
      */
@@ -146,7 +159,11 @@ class FleetMission extends Model
     {
         return [
             'wreck_field_data' => 'array',
+            'custom_ships' => 'array',
             'retreat_after_defender_retreat' => 'boolean',
+            'time_arrival_ms' => 'integer',
+            'arrival_job_id' => 'integer',
+            'hold_job_id' => 'integer',
         ];
     }
 }

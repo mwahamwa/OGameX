@@ -187,11 +187,13 @@ class ObjectPropertiesTest extends UnitTestCase
             'armor_technology' => 1,
             'weapons_technology' => 2,
             'shielding_technology' => 3,
+            'hyperspace_technology' => 2,
         ]);
 
-        // TODO: Implement capacity property calculation per object id if it exists?
         $lightFighter = ObjectService::getShipObjectByMachineName('light_fighter');
-        $this->assertEquals(50, $lightFighter->properties->capacity->calculate($this->playerService)->totalValue);
+        $smallCargo = ObjectService::getShipObjectByMachineName('small_cargo');
+        $this->assertEquals(55, $lightFighter->properties->capacity->calculate($this->playerService)->totalValue);
+        $this->assertEquals(5500, $smallCargo->properties->capacity->calculate($this->playerService)->totalValue);
     }
 
     /**
@@ -207,9 +209,10 @@ class ObjectPropertiesTest extends UnitTestCase
             'shielding_technology' => 3,
         ]);
 
-        // TODO: Implement fuel property calculation per object id if it exists?
         $lightFighter = ObjectService::getShipObjectByMachineName('light_fighter');
+        $battleship = ObjectService::getShipObjectByMachineName('battle_ship');
         $this->assertEquals(20, $lightFighter->properties->fuel->calculate($this->playerService)->totalValue);
+        $this->assertEquals(500, $battleship->properties->fuel->calculate($this->playerService)->totalValue);
     }
 
     /**

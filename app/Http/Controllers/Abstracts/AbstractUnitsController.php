@@ -6,6 +6,7 @@ use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
+use OGame\Facades\AppUtil;
 use OGame\Http\Controllers\OGameController;
 use OGame\Http\Traits\ObjectAjaxTrait;
 use OGame\Services\ObjectService;
@@ -83,7 +84,8 @@ abstract class AbstractUnitsController extends OGameController
                 $character_class_met = ObjectService::objectCharacterClassMet($object->machine_name, $planet);
 
                 // Check if the current planet has enough resources to build this building.
-                $enough_resources = $planet->hasResources(ObjectService::getObjectPrice($object->machine_name, $planet));
+                $unitPrice = ObjectService::getObjectPrice($object->machine_name, $planet);
+                $enough_resources = $planet->hasResources($unitPrice);
 
                 // Get maximum build amount of this building
                 $max_build_amount = ObjectService::getObjectMaxBuildAmount($object->machine_name, $planet, $requirements_met && $character_class_met);
@@ -95,6 +97,11 @@ abstract class AbstractUnitsController extends OGameController
                 $view_model->requirements_met = $requirements_met;
                 $view_model->character_class_met = $character_class_met;
                 $view_model->enough_resources = $enough_resources;
+                if (!$enough_resources) {
+                    $timeUntil = $planet->getTimeUntilResourcesAvailable($unitPrice);
+                    $view_model->time_until_resources_available = $timeUntil;
+                    $view_model->time_until_resources_formatted = $timeUntil !== null ? AppUtil::formatTimeDuration($timeUntil) : null;
+                }
                 $view_model->max_build_amount = $max_build_amount;
                 $view_model->currently_building = (!empty($build_active) && $build_active->object->machine_name == $object->machine_name);
                 $view_model->currently_building_amount = (!empty($build_active) && $build_active->object->machine_name == $object->machine_name) ? $build_active->object_amount_remaining : 0;
@@ -143,15 +150,23 @@ abstract class AbstractUnitsController extends OGameController
         }
 
         // Explicitly verify CSRF token because this request supports both POST and GET.
-        if (!hash_equals($request->session()->token(), $request->input('_token'))) {
+        $token = (string) $request->input('_token', '');
+        if (!hash_equals($request->session()->token(), $token)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Invalid token.',
-            ]);
+            ], 400);
         }
 
-        $building_id = $request->input('technologyId');
-        $amount = $request->input('amount');
+        $building_id = (int)$request->input('technologyId');
+        $amount = (int)$request->input('amount');
+
+        if ($building_id <= 0 || $amount <= 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid unit or amount.',
+            ]);
+        }
 
         try {
             $this->queue->add($player->planets->current(), $building_id, $amount);

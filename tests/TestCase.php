@@ -12,6 +12,11 @@ use OGame\Services\SettingsService;
 abstract class TestCase extends BaseTestCase
 {
     /**
+     * @var array<string, string>
+     */
+    protected array $originalServerSettings = [];
+
+    /**
      * Creates the application.
      *
      * @return Application
@@ -23,6 +28,35 @@ abstract class TestCase extends BaseTestCase
         $app->make(Kernel::class)->bootstrap();
 
         return $app;
+    }
+
+    /**
+     * Set up test environment and snapshot server settings before each test.
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->originalServerSettings = DB::table('settings')->pluck('value', 'key')->toArray();
+    }
+
+    /**
+     * Tear down test environment and restore server settings.
+     */
+    protected function tearDown(): void
+    {
+        if (!empty($this->originalServerSettings)) {
+            $currentKeys = DB::table('settings')->pluck('key')->toArray();
+            $keysToDelete = array_diff($currentKeys, array_keys($this->originalServerSettings));
+            if (!empty($keysToDelete)) {
+                DB::table('settings')->whereIn('key', $keysToDelete)->delete();
+            }
+            foreach ($this->originalServerSettings as $key => $value) {
+                retry(3, fn () => DB::table('settings')->updateOrInsert(['key' => $key], ['value' => $value]), 50);
+            }
+        }
+
+        parent::tearDown();
     }
 
     /**

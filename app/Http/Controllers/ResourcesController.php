@@ -8,6 +8,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
 use Illuminate\View\View;
+use OGame\Enums\LifeformType;
 use OGame\Http\Controllers\Abstracts\AbstractBuildingsController;
 use OGame\Models\{
     ProductionIndex,
@@ -15,6 +16,7 @@ use OGame\Models\{
 };
 use OGame\Services\BuildingQueueService;
 use OGame\Services\CharacterClassService;
+use OGame\Services\LifeformService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlayerService;
 use OGame\Services\SettingsService;
@@ -44,9 +46,6 @@ class ResourcesController extends AbstractBuildingsController
         $this->setBodyId('resources');
         $this->planet = $player->planets->current();
 
-        // Prepare custom properties.
-        // Header filename objects are the building IDs that make up the header filename
-        // to be used in the background image of the page header.
         if ($this->planet->isPlanet()) {
             $this->header_filename_objects = [1, 2, 3, 4, 12, 212];
         } elseif ($this->planet->isMoon()) {
@@ -59,21 +58,17 @@ class ResourcesController extends AbstractBuildingsController
         }
         $this->objects = [0 => $resourceObjects];
 
-        // Parse shipyard queue because the resources page shows both the
-        // building queue (handled by parent) but also the shipyard queue.
         $unitQueue = resolve(UnitQueueService::class);
         $unit_full_queue = $unitQueue->retrieveQueue($this->planet);
         $unit_build_active = $unit_full_queue->getCurrentlyBuildingFromQueue();
         $unit_build_queue = $unit_full_queue->getQueuedFromQueue();
 
-        // Get total time of all items in unit queue.
         $unit_queue_time_end = $unitQueue->retrieveQueueTimeEnd($this->planet);
         $unit_queue_time_countdown = 0;
         if ($unit_queue_time_end > 0) {
             $unit_queue_time_countdown = $unit_queue_time_end - (int)Date::now()->timestamp;
         }
 
-        // Append unit queue data to the default view output handled by parent.
         return view('ingame.resources.index')->with(
             parent::indexPageParams($request, $player) + [
                 'unit_build_active' => $unit_build_active,
@@ -109,6 +104,7 @@ class ResourcesController extends AbstractBuildingsController
         $this->setBodyId('resourceSettings');
         $this->planet = $player->planets->current();
         $this->planet->updateResourceProductionStats(true);
+        $user = $player->getUser();
 
         $building_resource_rows = [];
         $building_energy_rows = [];
@@ -116,17 +112,29 @@ class ResourcesController extends AbstractBuildingsController
         $productionindex_total = new ProductionIndex();
         $productionindex_total->total->add($this->planet->getPlanetBasicIncome());
 
-        // Buildings that provide resource income
-        // Get all buildings that have production values.
+        $baseMetalMine = 0;
+        $baseCrystalMine = 0;
+        $baseDeuteriumMine = 0;
+        $baseEnergy = 0;
+
         foreach (ObjectService::getGameObjectsWithProduction() as $building) {
             $level = $this->planet->getObjectLevel($building->machine_name);
             $productionindex = $this->planet->getObjectProductionIndex($building, $level);
 
-            // Add the production index, but crawler energy needs special handling
-            // because it should only be counted once (not per mine)
             $productionindex_total->add($productionindex);
 
-            // Calculate production without character class bonus for individual building display
+            if ($building->machine_name === 'metal_mine') {
+                $baseMetalMine = $productionindex->mine->metal->get();
+            } elseif ($building->machine_name === 'crystal_mine') {
+                $baseCrystalMine = $productionindex->mine->crystal->get();
+            } elseif ($building->machine_name === 'deuterium_synthesizer') {
+                $baseDeuteriumMine = $productionindex->mine->deuterium->get();
+            }
+
+            if ($productionindex->mine->energy->get() > 0) {
+                $baseEnergy += $productionindex->mine->energy->get();
+            }
+
             $production_without_class = new Resources();
             $production_without_class->add($productionindex->mine);
             $production_without_class->add($productionindex->plasma_technology);
@@ -135,8 +143,8 @@ class ResourcesController extends AbstractBuildingsController
             $production_without_class->add($productionindex->geologist);
             $production_without_class->add($productionindex->commanding_staff);
             $production_without_class->add($productionindex->items);
+            $production_without_class->add($productionindex->lifeforms);
 
-            // Round the values
             $production_without_class->metal->set(ceil($production_without_class->metal->get()));
             $production_without_class->crystal->set(ceil($production_without_class->crystal->get()));
             $production_without_class->deuterium->set(ceil($production_without_class->deuterium->get()));
@@ -145,7 +153,6 @@ class ResourcesController extends AbstractBuildingsController
             $percentage = $this->planet->getBuildingPercent($building->machine_name);
 
             if ($production_without_class->energy->get() < 0) {
-                // Building consumes energy (resource building)
                 $building_resource_rows[] = [
                     'id' => $building->id,
                     'title' => $building->title,
@@ -155,7 +162,6 @@ class ResourcesController extends AbstractBuildingsController
                     'percentage' => $percentage,
                 ];
             } else {
-                // Building produces energy (energy building)
                 $building_energy_rows[] = [
                     'id' => $building->id,
                     'type' => $building->type,
@@ -167,8 +173,23 @@ class ResourcesController extends AbstractBuildingsController
             }
         }
 
-        // Add crawler energy consumption separately (only once, not per mine)
-        // Get metal mine object to access the crawler energy calculation
+        if ($user->hasOfficer('geologist')) {
+            $productionindex_total->geologist->metal->set(floor($baseMetalMine * 0.10));
+            $productionindex_total->geologist->crystal->set(floor($baseCrystalMine * 0.10));
+            $productionindex_total->geologist->deuterium->set(floor($baseDeuteriumMine * 0.10));
+        }
+
+        if ($user->hasOfficer('engineer')) {
+            $productionindex_total->engineer->energy->set(floor($baseEnergy * 0.10));
+        }
+
+        if ($user->hasCommandStaff()) {
+            $productionindex_total->commanding_staff->metal->set(floor($baseMetalMine * 0.02));
+            $productionindex_total->commanding_staff->crystal->set(floor($baseCrystalMine * 0.02));
+            $productionindex_total->commanding_staff->deuterium->set(floor($baseDeuteriumMine * 0.02));
+            $productionindex_total->commanding_staff->energy->set(floor($baseEnergy * 0.02));
+        }
+
         $metalMine = ObjectService::getGameObjectsWithProductionByMachineName('metal_mine');
         $settingsService = app(SettingsService::class);
         $metalMine->production->planetService = $this->planet;
@@ -180,12 +201,12 @@ class ResourcesController extends AbstractBuildingsController
 
         $production_factor = $this->planet->getResourceProductionFactor();
 
+        // Use the same stored planet values as the header so both always match.
         $productionindex_total->total->metal->set($this->planet->getMetalProductionPerHour());
         $productionindex_total->total->crystal->set($this->planet->getCrystalProductionPerHour());
         $productionindex_total->total->deuterium->set($this->planet->getDeuteriumProductionPerHour());
         $productionindex_total->total->energy->set($this->planet->energy()->get());
 
-        // Get crawler information
         $crawler_count = $this->planet->getObjectAmount('crawler');
         $metalMineLevel = $this->planet->getObjectLevel('metal_mine');
         $crystalMineLevel = $this->planet->getObjectLevel('crystal_mine');
@@ -193,9 +214,52 @@ class ResourcesController extends AbstractBuildingsController
         $max_crawlers = ($metalMineLevel + $crystalMineLevel + $deuteriumMineLevel) * 8;
         $crawler_percentage = $this->planet->getBuildingPercent('crawler');
 
-        // Get max crawler overload percentage (Collector: 150%, Others: 100%)
         $characterClassService = app(CharacterClassService::class);
-        $max_crawler_overload = $characterClassService->getMaxCrawlerOverload($player->getUser());
+        $max_crawler_overload = $characterClassService->getMaxCrawlerOverload($user);
+
+        $lifeformService = app(LifeformService::class);
+        $lifeform = $lifeformService->getLifeform($this->planet->getPlanet());
+
+        $lifeform_building_rows = [];
+        if ($lifeform->lifeform_type !== LifeformType::NONE) {
+            $lfBuildings = ObjectService::getLifeformBuildingObjectsByType($lifeform->lifeform_type);
+            foreach ($lfBuildings as $b) {
+                if ($b->slot_index >= 3 && $b->slot_index <= 12) {
+                    $bLevel = $lifeformService->getBuildingLevel($this->planet->getPlanet(), $b->id);
+                    $energyCost = $lifeformService->getBuildingCurrentEnergyCost($this->planet->getPlanet(), $b->id);
+                    $lifeform_building_rows[] = [
+                        'id' => $b->id,
+                        'title' => $b->title,
+                        'level' => $bLevel,
+                        'metal' => 0,
+                        'crystal' => 0,
+                        'deuterium' => 0,
+                        'energy' => $energyCost > 0 ? -$energyCost : 0,
+                    ];
+                }
+            }
+        }
+
+        $planetBonuses = $lifeformService->getPlanetBonuses($this->planet->getPlanet());
+        $empireBonuses = $lifeformService->getEmpireBonuses($user);
+
+        $metalBonusPct = ($planetBonuses['metal_production'] ?? 0.0) + ($planetBonuses['all_mine_production'] ?? 0.0) + ($planetBonuses['all_production'] ?? 0.0)
+            + ($empireBonuses['metal_production'] ?? 0.0) + ($empireBonuses['all_mine_production'] ?? 0.0) + ($empireBonuses['all_production'] ?? 0.0);
+        $crystalBonusPct = ($planetBonuses['crystal_production'] ?? 0.0) + ($planetBonuses['all_mine_production'] ?? 0.0) + ($planetBonuses['all_production'] ?? 0.0)
+            + ($empireBonuses['crystal_production'] ?? 0.0) + ($empireBonuses['all_mine_production'] ?? 0.0) + ($empireBonuses['all_production'] ?? 0.0);
+        $deutBonusPct = ($planetBonuses['deuterium_production'] ?? 0.0) + ($planetBonuses['all_mine_production'] ?? 0.0) + ($planetBonuses['all_production'] ?? 0.0)
+            + ($empireBonuses['deuterium_production'] ?? 0.0) + ($empireBonuses['all_mine_production'] ?? 0.0) + ($empireBonuses['all_production'] ?? 0.0);
+        $energyBonusPct = ($planetBonuses['energy_production'] ?? 0.0) + ($empireBonuses['energy_production'] ?? 0.0);
+
+        $lfMetal = (int) floor($baseMetalMine * $metalBonusPct);
+        $lfCrystal = (int) floor($baseCrystalMine * $crystalBonusPct);
+        $lfDeut = (int) floor($baseDeuteriumMine * $deutBonusPct);
+        $lfEnergy = (int) floor($baseEnergy * $energyBonusPct);
+
+        $productionindex_total->lifeforms->metal->set($lfMetal);
+        $productionindex_total->lifeforms->crystal->set($lfCrystal);
+        $productionindex_total->lifeforms->deuterium->set($lfDeut);
+        $productionindex_total->lifeforms->energy->set($lfEnergy);
 
         return view('ingame.resources.settings')->with([
             'currentPlayer' => $player,
@@ -203,6 +267,7 @@ class ResourcesController extends AbstractBuildingsController
             'planet_name' => $this->planet->getPlanetName(),
             'building_resource_rows' => $building_resource_rows,
             'building_energy_rows' => $building_energy_rows,
+            'lifeform_building_rows' => $lifeform_building_rows,
             'production_total' => $productionindex_total,
             'production_factor' => $production_factor,
             'metal' => $this->planet->metal()->get(),
@@ -220,9 +285,9 @@ class ResourcesController extends AbstractBuildingsController
             'crawler_percentage' => $crawler_percentage,
             'max_crawler_overload' => $max_crawler_overload,
             'officers' => [
-                'commanding_staff' => $player->hasCommandingStaff(),
-                'engineer'  => $player->hasEngineer(),
-                'geologist' => $player->hasGeologist(),
+                'commanding_staff' => $user->hasCommandStaff(),
+                'engineer'  => $user->hasOfficer('engineer'),
+                'geologist' => $user->hasOfficer('geologist'),
             ]
         ]);
     }
@@ -244,7 +309,6 @@ class ResourcesController extends AbstractBuildingsController
         foreach ($request->input() as $key => $value) {
             if (stristr($key, 'last')) {
                 $object_id = (int)str_replace('last', '', $key);
-                // Update percentage (in increments of 10) without persisting on each row
                 $this->planet->setBuildingPercent($object_id, (int)$value, false);
                 $updated = true;
             }
@@ -254,6 +318,6 @@ class ResourcesController extends AbstractBuildingsController
             $this->planet->updateResourceProductionStats(true);
         }
 
-        return redirect()->route('resources.settings');
+        return redirect()->route('resources.settings', ['cp' => $this->planet->getPlanetId()]);
     }
 }
