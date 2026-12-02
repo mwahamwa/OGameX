@@ -1,7 +1,6 @@
 <?php
 
 return [
-    // Messaggi di errore
     'error' => [
         'cannot_send_to_self' => 'Non puoi inviare una richiesta di amicizia a te stesso.',
         'user_not_found' => 'Utente non trovato.',
@@ -24,8 +23,6 @@ return [
         'search_too_short' => 'Troppo pochi caratteri! Inserisci almeno 2 caratteri.',
         'invalid_action' => 'Azione non valida',
     ],
-
-    // Messaggi di successo
     'success' => [
         'request_sent' => 'Richiesta di amicizia inviata con successo!',
         'request_cancelled' => 'Richiesta di amicizia annullata con successo.',
@@ -37,8 +34,6 @@ return [
         'player_ignored' => 'Giocatore ignorato con successo!',
         'player_unignored' => 'Giocatore rimosso dalla lista ignorati.',
     ],
-
-    // Etichette e titoli dell'interfaccia
     'ui' => [
         'page_title' => 'Amici',
         'my_buddies' => 'I miei amici',
@@ -69,8 +64,6 @@ return [
         'buddy_request_to_player' => 'Richiesta di amicizia al giocatore',
         'ignore_player_title' => 'Ignora giocatore',
     ],
-
-    // Azioni
     'action' => [
         'accept_request' => 'Accetta richiesta di amicizia',
         'reject_request' => 'Rifiuta richiesta di amicizia',
@@ -82,8 +75,6 @@ return [
         'remove_from_ignore' => 'Rimuovi dalla lista ignorati',
         'report_message' => 'Segnalare questo messaggio a un operatore di gioco?',
     ],
-
-    // Intestazioni tabella
     'table' => [
         'id' => 'ID',
         'name' => 'Nome',
@@ -93,8 +84,6 @@ return [
         'coords' => 'Coordinate',
         'actions' => 'Azioni',
     ],
-
-    // Comuni
     'common' => [
         'yes' => 'sì',
         'no' => 'No',

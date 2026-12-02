@@ -9,14 +9,16 @@
       .on("click.msgPagination", "li.p_li a", function (e) {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
 
-        if ($(this).hasClass("disabled")) {
+        var $link = $(this);
+        if ($link.hasClass("disabled") || $link.hasClass("active")) {
           return false;
         }
 
-        var messageId = $(this).data("messageid");
-        var tab = $(this).data("tab");
-        var subtab = $(this).data("subtab");
+        var messageId = $link.data("messageid");
+        var tab = $link.data("tab");
+        var subtab = $link.data("subtab");
 
         if (!messageId) {
           return false;
@@ -30,7 +32,7 @@
           }
         }
 
-        var $overlayDiv = $(this).closest(".overlayDiv");
+        var $overlayDiv = $link.closest(".overlayDiv");
         if ($overlayDiv.length === 0) {
           $overlayDiv = $(".overlayDiv");
         }
@@ -41,6 +43,10 @@
         var dialogPosition = $uiDialog.length ? $uiDialog.position() : null;
 
         $.get(url, function (response) {
+          if (typeof response !== "string" || $.trim(response) === "") {
+            return;
+          }
+
           try {
             removeTooltip($overlayDiv.find(getTooltipSelector()));
           } catch (err) {}
@@ -61,7 +67,12 @@
             $uiDialog.hide().show();
           }
 
-          ogame.messages.initDetailMessages(true);
+          if ($overlayDiv.find(".detail_msg_ctn").length > 0 && $overlayDiv.find(".mCustomScrollbar").length === 0) {
+            ogame.messages.initDetailMessages(true);
+          } else {
+            $(".overlayDiv ul.pagination").off("click.msgPagination");
+            ogame.messages.initDetailMessages(false);
+          }
 
           try {
             initTooltips();

@@ -94,4 +94,6 @@ return [
     'all_ships_deployed' => 'All ships have been put back into service',
     'no_ships_ready' => 'No ships ready for collection',
     'repairs_not_started' => 'Repairs have not been started yet',
+    'no_ship_data' => 'No ship data available',
+    'no_wreckage_at_position' => 'There is no wreckage at this position.',
 ];

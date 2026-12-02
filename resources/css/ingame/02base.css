@@ -9,25 +9,15 @@ body {
     font-family: Verdana, Arial, SunSans-Regular, Sans-Serif;
     font-size: 12px ;
 }
+
 body.no-commander {
     background-position: 50% 35px;
 }
+
 body.bbcodepreview {
     background: transparent;
 }
 
-/* *****************************************************************************
-   ALLGEMEINE STYLES
-***************************************************************************** */
-
-/* *************************** Links *******************************************/
-
-/*
-a:link,
-a:visited,
-.no-touch a:hover,
- a:active { color:#848484;}
-*/
 a.txt_link,
 .no-touch a.txt_link:hover,
 a.btn:link,
@@ -38,13 +28,11 @@ a.btn:active {
     /*color:#fff;*/
     text-decoration: none;
 }
+
 .no-touch a.txt_link:hover { text-decoration: underline; }
 
 .no-touch .tooltip:hover { cursor: pointer; }
-/*.no-touch .tooltip[onclick]:hover { cursor: pointer; }*/
-/*.no-touch .tooltip:not(onclick):hover { cursor: help; }*/
 
-/* ********************* ACTION BUTTONS ************************************* */
 a.deactivate-it, a.deactivate-it_disabled {
     background: transparent url(/img/layout/detail-spriteset.png) 0 -316px no-repeat;
     color: #fff;
@@ -69,13 +57,13 @@ a.deactivate-it_disabled:hover {
     text-align: center;
     float: right;
 }
+
 a.deactivate-it, a.deactivate-it_disabled > span {
     display: inline-block;
     width: 143px;
     height: 54px;
     line-height: 54px;
 }
-/* ********************* Text  ********************************************** */
 
 .box_highlight .header,
 .contentbox .header,
@@ -92,8 +80,6 @@ a.deactivate-it, a.deactivate-it_disabled > span {
     text-align: center;
 }
 
-
-/* @TODO: find and unify occurrences of same content text style */
 #chat .content,
 #buddiescomponent .content {
     color: #848484;
@@ -101,11 +87,11 @@ a.deactivate-it, a.deactivate-it_disabled > span {
 }
 
 .float_right, .fright { float: right; }
+
 .float_left, .fleft { float: left; }
 
 .margin_10_0 { margin: 10px 0; }
 
-/* ********************* Global  ********************************************** */
 #pageReloader {
     position: absolute;
     top: 30px;
@@ -179,9 +165,6 @@ a.deactivate-it, a.deactivate-it_disabled > span {
     z-index: 1;
 }
 
-/********************************************************
-************* =COMMON #buttonz BOX STYLES *******************
-********************************************************/
 #buttonz .item_box {
     position: relative;
     height: 100%;
@@ -210,6 +193,7 @@ div.buildingimg {
     background-image: url("/img/layout/eventList-header.gif");
     background-repeat: no-repeat;
 }
+
 #eventHeader,
 #buttonz .header,
 #sendfleet .header {
@@ -221,6 +205,7 @@ div.buildingimg {
     position: relative;
     z-index: 2;
 }
+
 #buttonz div.move-box {
     background-color: #cccccc;
     -webkit-mask: url("/img/icons/cursor-hand.svg") no-repeat center;
@@ -232,6 +217,7 @@ div.buildingimg {
     right: 30px;
     cursor: grabbing;
 }
+
 #buttonz div.move-box:hover {
     background-color: #ff9600;
 }
@@ -255,10 +241,10 @@ div.buildingimg {
     z-index: 0;
 }
 
-.detailsClosed .toggleDetails { background: url("/img/layout/fleetOpenDetails.gif") no-repeat; }
-.detailsOpened .toggleDetails { background: url("/img/layout/fleetCloseDetails.gif") no-repeat; }
+.detailsClosed .toggleDetails { background: url("/img/icons/de1e5f629d9e47d283488eee0c0ede.gif") no-repeat; }
 
-/* CSS triangle fallback when background images are missing */
+.detailsOpened .toggleDetails { background: url("/img/icons/577565fadab7780b0997a76d0dca9b.gif") no-repeat; }
+
 .detailsClosed .toggleDetails::after {
     content: "";
     display: inline-block;
@@ -269,6 +255,7 @@ div.buildingimg {
     border-top: 6px solid #6f9fc8;
     vertical-align: middle;
 }
+
 .detailsOpened .toggleDetails::after {
     content: "";
     display: inline-block;
@@ -297,6 +284,7 @@ div.buildingimg {
     position:relative;
     z-index: 2;
 }
+
 #premium #buttonz ul#building { height: 130px; }
 
 #buttonz ul#building li {
@@ -349,20 +337,12 @@ div.buildingimg {
     list-style-type: none;
 }
 
-/********************************************************
- ********************************************************
- ******************* SPRITE IMAGES **********************
- ********************************************************
- ********************************************************/
 .sprite_before::before,
 .sprite_after::after,
 .sprite {
-    background-image: url('/img/content/sprite.jpg');
+    background-image: url('/img/official/e38c3b3157594e2be6f1fd7145391a.webp');
 }
 
-/********************************************************
- ************** *  SIZES AND MODES  * *******************
- ********************************************************/
 .sprite_before.sprite_large::before,
 .sprite_after.sprite_large::after,
 .sprite.sprite_large {
@@ -395,7 +375,6 @@ div.buildingimg {
     background-size: 550px 840px;
 }
 
-/* ~~~~~ BUILDINGS ~~~~~ */
 .sprite_before.metalMine::before,
 .sprite_after.metalMine::after,
 .sprite.metalMine {
@@ -510,9 +489,12 @@ div.buildingimg {
     background-position: 52.62% 17.24%;
 }
 
+.sprite_before.interstellarAnomalyScanner::before,
+.sprite_after.interstellarAnomalyScanner::after,
+.sprite.interstellarAnomalyScanner {
+    background-position: 57.8947% 17.2414%;
+}
 
-/* ~~~~~ RESEARCHES ~~~~~ */
-/* ~~ BASICS ~~ */
 .sprite_before.energyTechnology::before,
 .sprite_after.energyTechnology::after,
 .sprite.energyTechnology {
@@ -543,8 +525,6 @@ div.buildingimg {
     background-position: 21.05% 68.96%;
 }
 
-
-/* ~~ DRIVES ~~ */
 .sprite_before.combustionDriveTechnology::before,
 .sprite_after.combustionDriveTechnology::after,
 .sprite.combustionDriveTechnology {
@@ -563,8 +543,6 @@ div.buildingimg {
     background-position: 36.84% 68.96%;
 }
 
-
-/* ~~ ADVANCED~~ */
 .sprite_before.espionageTechnology::before,
 .sprite_after.espionageTechnology::after,
 .sprite.espionageTechnology {
@@ -595,7 +573,6 @@ div.buildingimg {
     background-position: 63.15% 68.96%;
 }
 
-/* ~~ COMBAT ~~ */
 .sprite_before.weaponsTechnology::before,
 .sprite_after.weaponsTechnology::after,
 .sprite.weaponsTechnology {
@@ -614,8 +591,6 @@ div.buildingimg {
     background-position: 68.42% 68.96%;
 }
 
-/* ~~~~~ SHIPS ~~~~~ */
-/* ~~ CIVIL ~~ */
 .sprite_before.transporterSmall::before,
 .sprite_after.transporterSmall::after,
 .sprite.transporterSmall {
@@ -670,7 +645,6 @@ div.buildingimg {
     background-position: 73.68% 51.72%;
 }
 
-/* ~~ MILITARY ~~ */
 .sprite_before.fighterLight::before,
 .sprite_after.fighterLight::after,
 .sprite.fighterLight {
@@ -719,7 +693,6 @@ div.buildingimg {
     background-position: 36.84% 51.72%;
 }
 
-/* ~~~~~ DEFENSES ~~~~~ */
 .sprite_before.rocketLauncher::before,
 .sprite_after.rocketLauncher::after,
 .sprite.rocketLauncher {
@@ -768,7 +741,6 @@ div.buildingimg {
     background-position: 36.84% 34.48%;
 }
 
-/* ~~~~~ MISSILES ~~~~~ */
 .sprite_before.missileInterceptor::before,
 .sprite_after.missileInterceptor::after,
 .sprite.missileInterceptor {
@@ -780,11 +752,6 @@ div.buildingimg {
 .sprite.missileInterplanetary {
     background-position: 47.36% 34.48%;
 }
-/********************************************************
- ********************************************************
- **************** END SPRITE IMAGES *********************
- ********************************************************
- ********************************************************/
 
 span.time {
     display:block;
@@ -812,7 +779,6 @@ span.time {
     width: 77px;
 }
 
-/* **** Common Message Styles (used in newsfeed, buddies and chat pages) ***** */
 .msg {
     background: #111A21;
     -webkit-box-shadow: inset 0 1px 1px rgba(33, 49, 64, 0.75);
@@ -821,6 +787,7 @@ span.time {
     margin: 0 0 7px 0;
     position: relative;
 }
+
 .msg_new {
     background: #22313b;
     color: #dddddd;
@@ -828,6 +795,7 @@ span.time {
     box-shadow: inset 0 1px 1px rgba(74, 129, 120, 0.75);
 
 }
+
 .msg_status {
     background-color: #16222c;
     /*background-position: -16px -634px;*/
@@ -848,19 +816,11 @@ span.time {
     width: 7px;
 }
 
-.msg_new .msg_status {
-    background-color: #23d2b7;
-    /*background-position: -24px -634px;*/
-}
-
-.msg_new .msg_status:before {
-    background-position: -24px -634px;
-}
-
 .msg_head {
     padding: 5px 5px 0 12px;
     margin-bottom: 0;
 }
+
 .msg_head .icon_nf_link {
     height: 16px;
     margin: 0 0 0 4px;
@@ -872,9 +832,9 @@ span.time {
     width: 400px;
     /* @TODO-merge old twig    width: 330px;*/
 }
+
 .msg_new .msg_title { font-weight: bold; }
 
-.msg_sender {}
 .msg_date {
     display: inline-block;
     font-size: 9px;
@@ -888,15 +848,17 @@ span.time {
     width: 100%;
     box-sizing: border-box;
 }
+
 .msg_actions
 {
     padding: 5px 5px 5px 12px;
     clear: both;
 }
+
 .msg_actions .comments { margin: 0 0 -2px 0; }
+
 .comments_link { margin: 0 10px 0 0;}
 
-/* message icons */
 .icon_nf {
     background-image: url("/img/icons/sprite_icons26px.png");
     background-repeat: no-repeat;
@@ -904,20 +866,31 @@ span.time {
     height: 26px;
     width: 26px;
 }
+
 .icon_nf.icon_accept { background-position: 0 -104px; }
+
 .icon_nf.icon_attack { background-position: 0 -470px; }
+
 .icon_nf.icon_copy_paste { background-position: 0 -364px; }
+
 .icon_nf.icon_espionage { background-position: 0 -156px; }
+
 .icon_nf.icon_favorited { background-position: 0 -260px; }
+
 .icon_nf.icon_not_favorited { background-position: 0 -312px; }
+
 .icon_nf.icon_refuse { background-position: 0 -52px; }
+
 .icon_nf.icon_share { background-position: 0 -208px; }
+
 .icon_nf.icon_apikey { background-position: 0 -522px; }
+
 .icon_nf.icon_harvest { background-position: 0 -575px; }
+
 .icon_nf.icon_report { background-position: 0 -628px; }
 
 .icon_nf.icon_fav_info { background-position: 0 -416px; }
-/* @TODO: this can be renamed to icon_warning when the other has been renamed to icon_report */
+
 .icon_nf.icon_attension { background-position: 0 -442px; }
 
 .msg_action_link { padding: 16px 0 0 0; }
@@ -957,30 +930,25 @@ ul.chat_bar_list .newMsgMarker {
 #content .searchresults th {
     text-align: left;
 }
+
 #content .searchresults th.highscore,
 #content .searchresults td.highscore {
     text-align: right;
     padding-right: 16px;
 }
+
 #content .searchresults th.action {
     text-align: center;
 }
+
 #content .searchresults td.action {
     width: 20px;
 }
 
-/********************************************************
- ********************************************************
- ******************* RESOURCE SETTINGS*******************
- ********************************************************
- ********************************************************/
-/* move this into a seperate page */
 #resourceSettings #inhalt .sprite.characterclass { display:inline-block; width:26px; height:26px; float:left; }
+
 #resourceSettings #inhalt .sprite.allianceclass { display:inline-block; width:26px; height:26px; float:left; }
 
-
-
-/* *************************** Tutorial icon *******************************************/
 #tutorialiconcomponent {
     position: relative;
 }
@@ -1001,6 +969,7 @@ ul.chat_bar_list .newMsgMarker {
     margin-left: 22px;
     position: relative;
 }
+
 .alliance_class.small:before {
     content: '';
     position: absolute;
@@ -1009,17 +978,21 @@ ul.chat_bar_list .newMsgMarker {
     width: 20px;
     height: 20px;
 }
+
 .alliance_class.small.none:before {
-    background: url("/img/icons/alliance/class_none.png") no-repeat;
+    background: url("/img/icons/91f4cdf171328d7cef3443860cd063.png") no-repeat;
 }
+
 .alliance_class.small.explorer:before {
-    background: url("/img/icons/alliance/class_explorer.png") no-repeat;
+    background: url("/img/icons/bb0ff2146d93887ff9bf2a14a25a45.png") no-repeat;
 }
+
 .alliance_class.small.trader:before {
-    background: url("/img/icons/alliance/class_trader.png") no-repeat;
+    background: url("/img/icons/02614bfe12340c2d8f89ce58ad83c7.png") no-repeat;
 }
+
 .alliance_class.small.warrior:before {
-    background: url("/img/icons/alliance/class_warrior.png") no-repeat;
+    background: url("/img/icons/f2435fcc1304b0d181323254d3d3ec.png") no-repeat;
 }
 
 #alliance .alliance_class.small:before {
@@ -1031,6 +1004,7 @@ ul.chat_bar_list .newMsgMarker {
     padding-left: 13px;
 
 }
+
 .detail_txt .lifeform-item-icon,
 .msg_content .lifeform-item-icon {
     width: 77px;
@@ -1041,6 +1015,7 @@ ul.chat_bar_list .newMsgMarker {
     float: left;
     margin-right: 3px;
 }
+
 .detail_txt .lifeform-item-icon.lifeform1,
 .detail_txt .lifeform-item-icon.lifeform2,
 .detail_txt .lifeform-item-icon.lifeform3,
@@ -1051,24 +1026,27 @@ ul.chat_bar_list .newMsgMarker {
 .msg_content .lifeform-item-icon.lifeform4 {
     background-position-y: -200px;
 }
+
 .detail_txt .lifeform-item-icon.lifeform1,
 .msg_content .lifeform-item-icon.lifeform1 {
     background-position-x: 0;
 }
+
 .detail_txt .lifeform-item-icon.lifeform2,
 .msg_content .lifeform-item-icon.lifeform2 {
     background-position-x: -78px;
 }
+
 .detail_txt .lifeform-item-icon.lifeform3,
 .msg_content .lifeform-item-icon.lifeform3 {
     background-position-x: -156px;
 }
+
 .detail_txt .lifeform-item-icon.lifeform4,
 .msg_content .lifeform-item-icon.lifeform4 {
     background-position-x: -234px;
 }
 
-/* Production box */
 #productionboxBottom {
     width: 670px;
     min-height: 140px;
@@ -1080,17 +1058,18 @@ ul.chat_bar_list .newMsgMarker {
     display: flex;
     flex-direction: column;
 }
+
 #productionboxBottom .boxColumn.ship {
     flex: 1;
 }
 
-/* twig loadingspinner */
 .loadingspinner-twig {
     display: inline-block;
     position: relative;
     width: 80px;
     height: 80px;
 }
+
 .loadingspinner-twig div {
     position: absolute;
     width: 6px;
@@ -1099,66 +1078,79 @@ ul.chat_bar_list .newMsgMarker {
     border-radius: 50%;
     animation: loadingspinner-twig 1.2s linear infinite;
 }
+
 .loadingspinner-twig div:nth-child(1) {
     animation-delay: 0s;
     top: 37px;
     left: 66px;
 }
+
 .loadingspinner-twig div:nth-child(2) {
     animation-delay: -0.1s;
     top: 22px;
     left: 62px;
 }
+
 .loadingspinner-twig div:nth-child(3) {
     animation-delay: -0.2s;
     top: 11px;
     left: 52px;
 }
+
 .loadingspinner-twig div:nth-child(4) {
     animation-delay: -0.3s;
     top: 7px;
     left: 37px;
 }
+
 .loadingspinner-twig div:nth-child(5) {
     animation-delay: -0.4s;
     top: 11px;
     left: 22px;
 }
+
 .loadingspinner-twig div:nth-child(6) {
     animation-delay: -0.5s;
     top: 22px;
     left: 11px;
 }
+
 .loadingspinner-twig div:nth-child(7) {
     animation-delay: -0.6s;
     top: 37px;
     left: 7px;
 }
+
 .loadingspinner-twig div:nth-child(8) {
     animation-delay: -0.7s;
     top: 52px;
     left: 11px;
 }
+
 .loadingspinner-twig div:nth-child(9) {
     animation-delay: -0.8s;
     top: 62px;
     left: 22px;
 }
+
 .loadingspinner-twig div:nth-child(10) {
     animation-delay: -0.9s;
     top: 66px;
     left: 37px;
 }
+
 .loadingspinner-twig div:nth-child(11) {
     animation-delay: -1s;
     top: 62px;
     left: 52px;
 }
+
 .loadingspinner-twig div:nth-child(12) {
     animation-delay: -1.1s;
     top: 52px;
     left: 62px;
 }
+
 @keyframes loadingspinner-twig {
     0%, 20%, 80%, 100% {
         transform: scale(1);
@@ -1178,6 +1170,7 @@ ul.chat_bar_list .newMsgMarker {
     z-index:10;
     display:none;
 }
+
 .og-loading > .og-loading-overlay {
     position:relative;
     width:100%;
@@ -1185,6 +1178,7 @@ ul.chat_bar_list .newMsgMarker {
     background-color:rgba(0,0,0,0.7);
     box-shadow: 0 0 20px #000;
 }
+
 .og-loading > .og-loading-overlay > .og-loading-indicator {
     position:absolute;
     left:50%;

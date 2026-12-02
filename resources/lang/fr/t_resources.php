@@ -2,400 +2,487 @@
 
 return [
     'metal_mine' => [
-        'title' => 'Mine de métal',
-        'description' => 'Utilisées pour l’extraction de minerais métalliques, les mines de métaux sont d’une importance primordiale pour tous les empires émergents et établis.',
-        'description_long' => 'Le métal est la principale ressource utilisée dans la fondation de votre empire. À de plus grandes profondeurs, les mines peuvent produire davantage de métal viable destiné à la construction de bâtiments, de navires, de systèmes de défense et de recherche. À mesure que les mines creusent plus profondément, plus d’énergie est nécessaire pour une production maximale. Le métal étant la plus abondante de toutes les ressources disponibles, sa valeur est considérée comme la plus faible de toutes les ressources commerciales.',
+        'title'            => 'Mine de métal',
+        'description'      => 'Principale ressource dans la construction de bâtiments et de vaisseaux.',
+        'description_long' => 'Principale ressource pour la construction de bâtiments et de vaisseaux. Le métal est la matière première la moins chère, mais c\'est la plus importante. La production du métal consomme moins d\'énergie que la production des autres ressources. Plus les mines sont développées, plus elles sont profondes. Les réserves minérales sont situées en profondeur sur la majorité des planètes. Les mines les plus profondes permettent d\'extraire plus de métal, ce qui augment leur rendement. Cependant, les mines les plus développées consomment aussi plus d\'énergie.',
     ],
+
     'crystal_mine' => [
-        'title' => 'Mine de cristal',
-        'description' => 'Les cristaux sont la principale ressource utilisée pour construire des circuits électroniques et former certains composés d’alliage.',
-        'description_long' => 'Les mines de cristaux fournissent la principale ressource utilisée pour produire des circuits électroniques et de certains composés d\'alliages. L’extraction du cristal consomme environ une fois et demie plus d’énergie qu’un métal extrait, ce qui rend le cristal plus précieux. Presque tous les navires et tous les bâtiments nécessitent du cristal. Cependant, la plupart des cristaux nécessaires à la construction des vaisseaux spatiaux sont très rares et, comme le métal, ne peuvent être trouvés qu’à une certaine profondeur. Par conséquent, la construction de mines dans des couches plus profondes augmentera la quantité de cristaux produits.',
+        'title'            => 'Mine de cristal',
+        'description'      => 'Principale ressource pour les installations électroniques et pour les alliages.',
+        'description_long' => 'Le cristal est la principale ressource pour l\'électronique et pour les alliages et son exploitation consomme environ une fois et demi plus d\'énergie que celle du métal, le cristal est donc plus précieux. Tous les vaisseaux et bâtiments ont besoin de cristal. Malheureusement, la plupart des cristaux nécessaires pour la construction de vaisseaux sont très rares et se trouvent en grande profondeur, comme le métal. La production augmente avec le développement des mines car on atteint des gisement plus grands et plus purs.',
     ],
+
     'deuterium_synthesizer' => [
-        'title' => 'Synthétiseur de deutérium',
-        'description' => 'Les synthétiseurs de deutérium extraient les traces de deutérium contenues dans l\'eau d\'une planète.',
-        'description_long' => 'Le deutérium est également appelé hydrogène lourd. C\'est un isotope stable de l\'hydrogène avec une abondance naturelle dans les océans des colonies d\'environ un atome sur 6 500 d\'hydrogène (~ 154 PPM). Le deutérium représente donc environ 0,015 % (en poids, 0,030 %) du total. Le deutérium est traité par des synthétiseurs spéciaux qui peuvent séparer l\'eau du deutérium à l\'aide de centrifugeuses spécialement conçues. La mise à niveau du synthétiseur permet d\'augmenter la quantité de dépôts de deutérium traités. Le deutérium est utilisé pour effectuer des analyses de phalanges de capteurs, pour observer des galaxies, comme carburant pour les navires et pour effectuer des mises à niveau de recherche spécialisées.',
+        'title'            => 'Synthétiseur de deutérium',
+        'description'      => 'Extrait la petite quantité de deutérium de l\'eau d\'une planète.',
+        'description_long' => 'Le deutérium est produit à partir d\'hydrogène lourd qu\'on trouve principalement sur les fonds marins. Le développement du bâtiment permet d\'accéder à des réserves de deutérium à de plus grandes profondeurs et de concentrer ce deutérium. Le deutérium sert de carburant pour les vaisseaux et il est nécessaire pour presque toutes les recherches. Il est également utilisé pour l\'observation de galaxies ou les scanners à l\'aide d\'une phalange de capteur.',
     ],
+
     'solar_plant' => [
-        'title' => 'Centrale solaire',
-        'description' => 'Les centrales solaires absorbent l’énergie du rayonnement solaire. Toutes les mines ont besoin d’énergie pour fonctionner.',
-        'description_long' => 'De gigantesques panneaux solaires sont utilisés pour produire de l’électricité pour les mines et le synthétiseur de deutérium. À mesure que la centrale solaire est améliorée, la surface des cellules photovoltaïques couvrant la planète augmente, ce qui entraîne une production d\'énergie plus élevée sur les réseaux électriques de votre planète.',
+        'title'            => 'Centrale électrique solaire',
+        'description'      => 'Les centrales électriques solaires transforment les rayons de soleil en énergie. Presque tous les bâtiments ont besoin d\'énergie pour fonctionner.',
+        'description_long' => 'Pour assurer l\'alimentation des mines et des synthétiseurs en énergie, des centrales électriques solaires géantes sont nécessaires. Plus ces installations sont développées, plus la surface de la planète est recouverte de cellules photovoltaïques qui transforment les rayons de soleil en énergie électrique. Les centrales électriques solaires sont la base de l\'alimentation énergétique d\'une planète.',
     ],
+
     'fusion_plant' => [
-        'title' => 'Réacteur à fusion',
-        'description' => 'Le réacteur à fusion utilise du deutérium pour produire de l\'énergie.',
-        'description_long' => 'Dans les centrales à fusion, les noyaux d’hydrogène sont fusionnés en noyaux d’hélium sous d’énormes températures et pressions, libérant d’énormes quantités d’énergie. Pour chaque gramme de deutérium consommé, jusqu\'à 41,32*10^-13 Joule d\'énergie peuvent être produits ; avec 1 g, vous pouvez produire 172 MWh d’énergie.
-
-Les grands complexes de réacteurs utilisent plus de deutérium et peuvent produire plus d’énergie par heure. L\'effet énergétique pourrait être accru par la recherche sur les technologies énergétiques.
-
-La production d\'énergie de l\'usine de fusion est calculée ainsi :
-30 * [Plante de fusion de niveau] * (1,05 + [Technologie énergétique de niveau] * 0,01) ^ [Plante de fusion de niveau]',
+        'title'            => 'Centrale électrique de fusion',
+        'description'      => 'La centrale électrique de fusion produit de l\'énergie en fusionnant 2 atomes d\'hydrogène en un atome d\'hélium',
+        'description_long' => "Une centrale électrique de fusion (CEF) fonctionne suivant le principe de la fusion sous forte pression et à très haute température de 2 atomes d'hydrogène en un atome d'hélium. Ce procédé produit une quantité incroyable d'énergie en forme de rayonnement, avec 1 gramme d'hydrogène on peut produire 172 MWh d'énergie.\n\nPlus le réacteur est grand, plus les procédés chimiques liés à cette fusion peuvent être optimisés, et plus il produit d'énergie. Le rendement en énergie peut aussi être optimisé par une augmentation du niveau de la technologie énergétique.\n\nLa production en énergie d'une centrale peut être calculée en utilisant la formule suivante :\n\n30*[niveau CEF] * (1,05 + [niveau technologie énergétique] *0,01) ^ [Niveau CEF]",
     ],
+
     'metal_store' => [
-        'title' => 'Stockage en métal',
-        'description' => 'Fournit un espace de stockage pour l\'excédent de métal.',
-        'description_long' => 'Cette installation de stockage géante est utilisée pour stocker du minerai métallique. Chaque niveau de mise à niveau augmente la quantité de minerai métallique pouvant être stockée. Si les magasins sont pleins, aucun autre métal ne sera extrait.
-
-Le stockage de métaux protège un certain pourcentage de la production quotidienne de la mine (max. 10 pour cent).',
+        'title'            => 'Hangar de métal',
+        'description'      => 'Hangar pour minerai avant le traitement.',
+        'description_long' => "Un hangar géant permet le stockage du minerai extrait. Un hangar plus grand permet de stocker plus de minerai. Quand le hangar est plein, l'extraction de minerai s'arrête.\n\nLe hangar de minerai protège un pourcentage de la production du jour de la mine (max. 10 %).",
     ],
+
     'crystal_store' => [
-        'title' => 'Stockage de cristaux',
-        'description' => 'Fournit un stockage pour l’excès de cristal.',
-        'description_long' => 'Entre-temps, le cristal non traité sera stocké dans ces halls de stockage géants. À chaque niveau de mise à niveau, la quantité de cristaux pouvant être stockée augmente. Si les réserves de cristaux sont pleines, aucun autre cristal ne sera extrait.
-
-Le Crystal Storage protège un certain pourcentage de la production quotidienne de la mine (max. 10 pour cent).',
+        'title'            => 'Hangar de cristal',
+        'description'      => 'Hangar pour cristal avant le traitement.',
+        'description_long' => "Le cristal qui n'est pas encore traité est stocké dans ces hangars géants. Un hangar plus grand permet de stocker plus de cristaux. Lorsque les hangars sont pleins, l'extraction de cristal est stoppée.\n\nLe hangar de cristal protège un pourcentage de la production du jour de la mine (max. 10 %).",
     ],
+
     'deuterium_store' => [
-        'title' => 'Réservoir de deutérium',
-        'description' => 'Des réservoirs géants pour stocker le deutérium nouvellement extrait.',
-        'description_long' => 'Le réservoir de deutérium est destiné au stockage du deutérium nouvellement synthétisé. Une fois traité par le synthétiseur, il est acheminé vers ce réservoir pour une utilisation ultérieure. À chaque mise à niveau du réservoir, la capacité totale de stockage augmente. Une fois la capacité atteinte, plus aucun deutérium ne sera synthétisé.
-
-Le réservoir de deutérium protège un certain pourcentage de la production quotidienne du synthétiseur (max. 10 pour cent).',
+        'title'            => 'Réservoir de deutérium',
+        'description'      => 'Réservoirs géants pour le stockage de deutérium.',
+        'description_long' => "Des réservoirs géants permettent le stockage de deutérium. Ces réservoirs sont généralement situés près d'un port spatial. Un réservoir plus grand permet de stocker plus de deutérium. Lorsque les réservoirs sont pleins, la production de deutérium est stoppée.\n\nLe réservoir de deutérium protège un pourcentage de la production du jour de la mine (max. 10 %).",
     ],
+
+    // -------------------------------------------------------------------------
+    // Station / Facilities objects
+    // -------------------------------------------------------------------------
+
     'robot_factory' => [
-        'title' => 'Usine de robotique',
-        'description' => 'Les usines robotiques fournissent des robots de construction pour aider à la construction de bâtiments. Chaque niveau augmente la vitesse de mise à niveau des bâtiments.',
-        'description_long' => 'L\'objectif principal de Robotics Factory est la production de robots de construction de pointe. Chaque mise à niveau de l\'usine robotique entraîne la production de robots plus rapides, utilisés pour réduire le temps nécessaire à la construction des bâtiments.',
+        'title'            => 'Usine de robots',
+        'description'      => 'Les usines de robots produisent des robots ouvriers qui servent à la construction de l\'infrastructure planétaire. Chaque niveau augmente la vitesse de construction des différents bâtiments.',
+        'description_long' => 'Les usines de robots produisent des robots ouvriers qui servent à la construction de l\'infrastructure planétaire. Chaque niveau augmente la vitesse de construction des différents bâtiments.',
     ],
+
     'shipyard' => [
-        'title' => 'Chantier spatial',
-        'description' => 'Tous les types de navires et d\'installations défensives sont construits dans le chantier naval planétaire.',
-        'description_long' => 'Le chantier naval planétaire est responsable de la construction d\'engins spatiaux et de mécanismes défensifs. Au fur et à mesure que le chantier naval se modernise, il peut produire une plus grande variété de véhicules à une vitesse beaucoup plus élevée. Si une usine de nanites est présente sur la planète, la vitesse à laquelle les navires sont construits est considérablement augmentée.',
+        'title'            => 'Chantier spatial',
+        'description'      => 'Le chantier spatial permet de construire les vaisseaux et les installations de défense.',
+        'description_long' => 'Le chantier spatial permet de construire les vaisseaux et les installations de défense. Plus le chantier est grand, plus la construction de vaisseaux et des installations de défense est rapide. La construction d\'une usine de nanites permet la production de robots minuscules qui aident les robots ouvriers à travailler plus rapidement.',
     ],
+
     'research_lab' => [
-        'title' => 'Laboratoire de recherche',
-        'description' => 'Un laboratoire de recherche est nécessaire pour mener des recherches sur les nouvelles technologies.',
-        'description_long' => 'Élément essentiel de tout empire, les laboratoires de recherche sont l\'endroit où les nouvelles technologies sont découvertes et les anciennes technologies sont améliorées. À mesure que chaque niveau du laboratoire de recherche est construit, la vitesse à laquelle les nouvelles technologies sont recherchées augmente, tout en ouvrant également la voie à de nouvelles technologies pour la recherche. Afin de mener les recherches le plus rapidement possible, des chercheurs sont immédiatement dépêchés sur la colonie pour commencer les travaux et le développement. De cette manière, les connaissances sur les nouvelles technologies peuvent facilement être diffusées dans tout l’empire.',
+        'title'            => 'Laboratoire de recherche',
+        'description'      => 'Le laboratoire de recherche est nécessaire pour développer de nouvelles technologies.',
+        'description_long' => 'Le laboratoire de recherche est nécessaire pour développer de nouvelles technologies. Le niveau du laboratoire détermine la vitesse de la recherche. Pour accélérer la recherche, tous les chercheurs de votre empire sont rassemblés dans le laboratoire de la planète sur laquelle se fait la recherche. Ces chercheurs ne peuvent donc plus faire de recherches sur une autre planète. Dès qu\'une nouvelle technologie est développée, les chercheurs retournent à leurs planètes d\'origine et emmènent le savoir. Par conséquent, toutes les technologies recherchées peuvent être utilisées sur toutes les planètes.',
     ],
+
     'alliance_depot' => [
-        'title' => 'Dépôt de l\'Alliance',
-        'description' => 'Le dépôt de l\'alliance fournit du carburant aux flottes amies en orbite pour contribuer à leur défense.',
-        'description_long' => 'Le dépôt de l\'alliance fournit du carburant aux flottes amies en orbite pour contribuer à leur défense. Pour chaque niveau de mise à niveau du dépôt de l\'alliance, une demande spéciale de deutérium par heure peut être envoyée à une flotte en orbite.',
+        'title'            => 'Dépôt de ravitaillement',
+        'description'      => 'Le dépôt de ravitaillement permet le stationnement prolongé de flottes d\'autres membres de l\'alliance ou de flottes de membres de votre liste d\'amis pour augmenter la défense d\'une planète. Les flottes restent en orbite et reçoivent le carburant nécessaire depuis ce dépôt.
+
+Le dépôt de ravitaillement augmente également le nombre maximal de membres du groupe pour... ... pour quoi exactement ?',
+        'description_long' => 'Le dépôt de ravitaillement approvisionne en carburant les flottes d\'alliés en orbite qui participent à vos efforts de défense. Chaque niveau de développement du dépôt de ravitaillement permet de livrer une quantité horaire spécifique de deutérium aux vaisseaux en orbite.',
     ],
+
     'missile_silo' => [
-        'title' => 'Silo à missiles',
-        'description' => 'Les silos à missiles sont utilisés pour stocker les missiles.',
-        'description_long' => 'Les silos de missiles sont utilisés pour construire, stocker et lancer des missiles interplanétaires et antibalistiques. A chaque niveau du silo, cinq missiles interplanétaires ou dix missiles anti-balistiques peuvent être stockés. Un missile interplanétaire utilise le même espace que deux missiles antibalistiques. Le stockage des missiles interplanétaires et des missiles antibalistiques dans le même silo est autorisé.',
+        'title'            => 'Silo de missiles',
+        'description'      => 'Les silos de missiles servent à stocker les missiles.',
+        'description_long' => 'Les silos de missiles servent à stocker les missiles. Chaque niveau de développement permet le stockage de cinq missiles interplanétaires ou de dix missiles d\'interception. Un missile interplanétaire occupe la place de deux missiles d\'interception. Les types de missiles se combinent à souhait.',
     ],
+
     'nano_factory' => [
-        'title' => 'Usine de nanites',
-        'description' => 'C\'est le nec plus ultra de la technologie robotique. Chaque niveau réduit le temps de construction des bâtiments, des navires et des défenses.',
-        'description_long' => 'Une nanomachine, également appelée nanite, est un dispositif mécanique ou électromécanique dont les dimensions sont mesurées en nanomètres (millionièmes de millimètre, ou unités de 10^-9 mètres). La taille microscopique des nanomachines se traduit par une vitesse opérationnelle plus élevée. Cette usine produit des nanomachines qui constituent l’évolution ultime de la technologie robotique. Une fois construite, chaque mise à niveau réduit considérablement le temps de production des bâtiments, des navires et des structures défensives.',
+        'title'            => 'Usine de nanites',
+        'description'      => 'C\'est le perfectionnement de la technologie de robots. Chaque niveau augmente la vitesse de construction des vaisseaux et des bâtiments.',
+        'description_long' => "L'usine de nanites est la quintessence de la technologie robotique. Les nanites sont des unités mécaniques dont les dimensions ne dépassent pas le nanomètre, mais qui sont capables de se mettre en réseaux pour assembler des outils précis en quelques fractions de seconde.\nL'usine de nanites réduit de moitié les temps de construction des bâtiments, des vaisseaux et des installations de défense, à chaque niveau.",
     ],
+
     'terraformer' => [
-        'title' => 'Terraformeur',
-        'description' => 'Le terraformeur augmente la surface utilisable des planètes.',
-        'description_long' => 'Avec la construction croissante sur les planètes, même l’espace vital de la colonie devient de plus en plus limité. Les méthodes traditionnelles telles que la construction en hauteur et souterraine deviennent de plus en plus insuffisantes. Un petit groupe de physiciens des hautes énergies et d’ingénieurs en nano est finalement parvenu à la solution : la terraformation.
-Utilisant d’énormes quantités d’énergie, le terraformer peut rendre arables des étendues entières de terre, voire des continents. Ce bâtiment abrite la production de nanites créées spécifiquement à cet effet, qui garantissent une qualité de sol constante partout.
-
-Chaque niveau de terraformer permet de cultiver 5 champs. A chaque niveau, le terraformateur occupe lui-même un champ. Tous les 2 niveaux de terraformer, vous recevrez 1 champ bonus.
-
-Une fois construit, le terraformateur ne peut être démonté.',
+        'title'            => 'Terraformeur',
+        'description'      => 'Le terraformeur permet d\'agrandir la surface utile des planètes',
+        'description_long' => 'Le développement constant des planètes a soulevé rapidement la question des limites de l\'espace vital. Les méthodes de constructions souterraines et en surface se sont avérées insuffisantes. Un petit groupe composé de physiciens et d\'ingénieurs a finalement trouvé la solution : la terraformation.Le terraformeur peut rendre habitable des contrées entières ou même des continents en utilisant de gigantesques quantités d\'énergie. Des nanites spécialement développées, assurant une qualité constante du sol, sont produites continuellement dans ce bâtiment.
+Pour chaque niveau de terraformeur, 5 champs peuvent être exploités. Le terraformeur lui-même occupe une case par niveau. Vous obtenez 1 champ bonus pour 2 niveaux de terraformeur.Une fois construit, le terraformeur ne peut plus être détruit.',
     ],
+
     'space_dock' => [
-        'title' => 'Quai spatial',
-        'description' => 'Les épaves peuvent être réparées dans le Space Dock.',
-        'description_long' => 'Le Space Dock offre la possibilité de réparer les navires détruits au combat et qui ont laissé des épaves. Le temps de réparation dure au maximum 12 heures, mais il faut au moins 30 minutes jusqu\'à ce que les navires puissent être remis en service.
-
-Les réparations doivent commencer dans les 3 jours suivant la création de l\'épave. Les navires réparés doivent être remis en service manuellement une fois les réparations terminées. Si cela n’est pas fait, les navires individuels de tout type seront remis en service après 3 jours.
-
-L\'épave n\'apparaît que si plus de 150 000 unités ont été détruites, y compris ses propres navires ayant pris part au combat pour une valeur d\'au moins 5 % des points du navire.
-
-Puisque le Space Dock flotte en orbite, il ne nécessite pas de champ planétaire.',
+        'title'            => 'Dock spatial',
+        'description'      => 'Réparez les épaves dans le dock spatial.',
+        'description_long' => "Le dock spatial permet de réparer les vaisseaux détruits qui ont laissé une épave après un combat. Le temps de réparation est de 12 heures maximum, mais il faut au moins 30 minutes avant que les vaisseaux puissent être remis en service.\n\nVous avez 3 jours après l'apparition d'une épave pour commencer les réparations. Une fois réparés, les vaisseaux doivent être remis en service. Tout type de vaisseau se remettra en service séparément après 3 jours.\nUne épave apparait uniquement suite à la destruction de plus de 150 000 unités.\n\nLe dock spatial étant en orbite, il ne nécessite aucune extension planétaire.",
     ],
+
+    'ship_architect' => [
+        'title'            => 'Architecte spatial',
+        'description'      => 'L\'atelier de l\'architecte spatial permet de concevoir, personnaliser et fabriquer des prototypes de vaisseaux spatiaux sur mesure.',
+        'description_long' => 'L\'Architecte spatial est une installation de pointe dédiée à l\'ingénierie et à l\'optimisation navale. Chaque niveau construit augmente le nombre de plans de conception stockables, alloue un budget technologique supérieur et permet d\'assembler des flottes personnalisées.',
+    ],
+
+    'interstellar_anomaly_scanner' => [
+        'title'            => 'Scanner d\'anomalies interstellaire',
+        'description'      => 'À chaque avancée, le scanner d\'anomalie augmente la production de lithium et le niveau maximum potentiel des anomalies.',
+        'description_long' => 'Détecter des anomalies n\'a rien de simple, étant donné que la technologie du scanner a du mal à percevoir les anomalies à distance, mais que les recherches à (relativement) courte portée sont peu efficaces et dangereuses. Avec le scanner d\'anomalies, l\'élite de vos têtes pensantes travaille non seulement à améliorer l\'extraction de lithium, mais aussi à détecter des anomalies toujours plus puissantes.',
+    ],
+
     'lunar_base' => [
-        'title' => 'Base lunaire',
-        'description' => 'Puisque la Lune n’a pas d’atmosphère, une base lunaire est nécessaire pour générer un espace habitable.',
-        'description_long' => 'Une lune n\'a pas d\'atmosphère, donc une base lunaire doit d\'abord être construite avant qu\'une colonie puisse être établie. Cela fournit alors de l’oxygène, du chauffage et de la gravité. À chaque niveau construit, une plus grande zone de vie et de développement est créée au sein de la biosphère. Chaque niveau construit permet trois champs pour d\'autres bâtiments. A chaque niveau, la base lunaire occupe elle-même un champ.
-Une fois construite, la base lunaire ne peut être démolie.',
+        'title'            => 'Base lunaire',
+        'description'      => 'La lune n\'ayant pas d\'atmosphère, une base lunaire est requise pour créer un espace habitable.',
+        'description_long' => 'Une lune n\'ayant pas d\'atmosphère, une base lunaire est nécessaire pour pouvoir commencer la colonisation. Celle-ci crée une atmosphère, une gravité artificielle et maintient l\'air à une température supportable. Une base plus grande augmente la surface couverte par la biosphère. Pour chaque niveau de base lunaire, trois champs peuvent être exploités. La base elle-même occupe une case par niveau.Une fois construite, la base lunaire ne peut plus être détruite.',
     ],
+
     'sensor_phalanx' => [
-        'title' => 'Phalange du capteur',
-        'description' => 'Grâce à la phalange des capteurs, les flottes d\'autres empires peuvent être découvertes et observées. Plus le réseau de phalanges du capteur est grand, plus la portée qu\'il peut balayer est grande.',
-        'description_long' => 'Utilisant des capteurs haute résolution, le Sensor Phalanx analyse d’abord le spectre de la lumière, la composition des gaz et les émissions de rayonnement d’un monde lointain et transmet les données à un superordinateur pour traitement. Une fois les informations obtenues, le supercalculateur compare les changements dans le spectre, la composition des gaz et les émissions de rayonnements à un graphique de base des changements connus du spectre créés par divers mouvements du navire. Les données résultantes affichent ensuite l\'activité de toute flotte à portée de la phalange. Pour éviter que le supercalculateur ne surchauffe pendant le processus, il est refroidi en utilisant 5k de deutérium traité.
-Pour utiliser le Phalanx, cliquez sur n’importe quelle planète dans la vue Galaxy à portée de vos capteurs.',
+        'title'            => 'Phalange de capteur',
+        'description'      => 'Permet de scanner et d\'observer les mouvements de flottes d\'autres empires.',
+        'description_long' => 'Des capteurs haute définition scannent le spectre complet des fréquences de tous les rayonnements qui atteignent la phalange. Des ordinateurs de haute performance combinent les données de ces minuscules oscillations énergétiques et de cette façon compilent des informations sur les mouvement de vaisseaux sur des planètes éloignées. Un tel scanner a besoin d\'énergie sous forme de deutérium (5.000 par scan). Pour faire un tel scan il faut se rendre dans le menu galaxie et cliquer sur sa lune puis cliquer sur une planète ennemie à portée = (niv. phalange)^2 - 1',
     ],
+
     'jump_gate' => [
-        'title' => 'Porte de saut',
-        'description' => 'Les portes de saut sont d\'énormes émetteurs-récepteurs capables d\'envoyer même la plus grande flotte en un rien de temps vers une porte de saut distante.',
-        'description_long' => 'Un Jump Gate est un système d\'émetteurs-récepteurs géants capables d\'envoyer même les plus grandes flottes vers une porte de réception n\'importe où dans l\'univers sans perte de temps. Utilisant une technologie similaire à celle d’un Worm Hole pour réaliser le saut, le deutérium n’est pas nécessaire. Une période de recharge de quelques minutes doit s\'écouler entre les sauts pour permettre la régénération. Le transport de ressources à travers la Porte n’est pas non plus possible. À chaque niveau de mise à niveau, le temps de recharge de la porte de saut peut être réduit.',
+        'title'            => 'Porte de saut spatial',
+        'description'      => 'Émetteurs géants capables de téléporter instantanément des flottes vers une autre porte de saut.',
+        'description_long' => 'Les portes de saut spatial sont d\'immenses émetteurs permettant de transporter même les plus grosses flottes à travers la galaxie sans perte de temps, et sans consommer de Deutérium. Cependant, l\'opération dégage énormément de chaleur. Les portes doivent donc refroidir pendant quelques minutes avant de pouvoir être réutilisées. De plus, il est impossible de les utiliser pour envoyer des ressources. Le temps de refroidissement de la porte de saut diminue à chaque niveau de construction, jusqu\'au niveau 9.',
     ],
+
+    // -------------------------------------------------------------------------
+    // Research objects
+    // -------------------------------------------------------------------------
+
     'energy_technology' => [
-        'title' => 'Technologie énergétique',
-        'description' => 'La maîtrise de différents types d’énergie est nécessaire à de nombreuses nouvelles technologies.',
-        'description_long' => 'Au fur et à mesure que divers domaines de recherche avançaient, on a découvert que la technologie actuelle de distribution d’énergie n’était pas suffisante pour entreprendre certaines recherches spécialisées. Avec chaque mise à niveau de votre technologie énergétique, de nouvelles recherches peuvent être menées qui débloquent le développement de navires et de défenses plus sophistiqués.',
+        'title'            => 'Technologie énergétique',
+        'description'      => 'Maîtriser les différents types d\'énergie est nécessaire pour de nombreuses technologies.',
+        'description_long' => 'La technologie énergétique se concentre surtout sur le développement des réseaux et du stockage d\'énergie. Une telle technologie bien développée permet de stocker plus d\'énergie et de la transporter plus efficacement.',
     ],
+
     'laser_technology' => [
-        'title' => 'Technologie laser',
-        'description' => 'La focalisation de la lumière produit un faisceau qui provoque des dégâts lorsqu\'il frappe un objet.',
-        'description_long' => 'Les lasers (amplification de la lumière par émission stimulée de rayonnement) produisent une émission intense et riche en énergie de lumière cohérente. Ces appareils peuvent être utilisés dans toutes sortes de domaines, des ordinateurs optiques aux armes laser lourdes, qui coupent sans effort la technologie des blindages. La technologie laser constitue une base importante pour la recherche d’autres technologies d’armes.',
+        'title'            => 'Technologie Laser',
+        'description'      => 'La concentration de lumière crée un rayon qui inflige des dégâts importants lorsqu\'il touche un objet.',
+        'description_long' => 'Le laser (amplification de la lumière par émission stimulée de radiations) crée un rayon intense et extrêmement énergétique de lumière cohérente. Ces installations servent dans beaucoup de domaines, par exemple pour les ordinateurs optiques ou les armes laser lourdes qui peuvent facilement détruire la protection d\'un vaisseau. La technologie laser est une base importante pour le développement d\'autres technologies d\'armes.',
     ],
+
     'ion_technology' => [
-        'title' => 'Technologie ionique',
-        'description' => 'La concentration d\'ions permet la construction de canons, qui peuvent infliger d\'énormes dégâts et réduire les coûts de déconstruction par niveau de 4 %.',
-        'description_long' => 'Les ions peuvent être concentrés et accélérés pour former un faisceau mortel. Ces faisceaux peuvent alors infliger d\'énormes dégâts. Nos scientifiques ont également développé une technique qui réduira nettement les coûts de déconstruction des bâtiments et des systèmes. Pour chaque niveau de recherche, les coûts de déconstruction diminueront de 4 %.',
+        'title'            => 'Technologie à ions',
+        'description'      => 'En concentrant des ions, certaines pièces d\'artillerie peuvent provoquer des dégâts impressionnants. Celles-ci sont utilisées dans les travaux de démolition de bâtiments, permettant de diminuer leur coût de 4% par niveau.',
+        'description_long' => 'Les ions peuvent être canalisés et accélérés, formant ainsi un rayon mortel capable d\'infliger des dégâts impressionnants. Nos scientifiques ont développé une technique permettant de l\'utiliser afin de réduire les coûts de destruction des bâtiments et installations. Pour chaque niveau de recherche, les coûts de démolition baissent de 4%.',
     ],
+
     'hyperspace_technology' => [
-        'title' => 'Technologie hyperspatiale',
-        'description' => 'En intégrant les 4ème et 5ème dimensions, il est désormais possible de rechercher un nouveau type de motorisation, plus économique et plus efficace.',
-        'description_long' => 'En théorie, l’idée du voyage dans l’hyperespace repose sur l’existence d’une dimension distincte et adjacente. Lorsqu\'il est activé, un moteur hyperspatial propulse le vaisseau spatial dans cette autre dimension, où il peut parcourir de vastes distances en un temps considérablement réduit par rapport au temps qu\'il prendrait dans l\'espace « normal ». Une fois qu’il atteint le point de l’hyperespace qui correspond à sa destination dans l’espace réel, il réapparaît.
-Une fois qu’un niveau suffisant de technologie hyperspatiale est recherché, l’Hyperspace Drive n’est plus seulement une théorie. Chaque amélioration de ce moteur augmente la capacité de chargement de vos navires de 5 % de la valeur de base.',
+        'title'            => 'Technologie hyperespace',
+        'description'      => 'L\'intégration de la 4eme et de la 5eme dimension permet le développement d\'un nouveau genre de propulsion plus puissant et efficace. L\'intégration de la 4e et 5e dimension permet de compacter l\'espace fret de vos vaisseaux pour économiser de la place.',
+        'description_long' => 'L\'intégration de la 4eme et 5eme dimension permet le développement d\'un nouveau genre de propulsion plus puissant et efficace. L\'intégration de la 4e et 5e dimension permet de compacter l\'espace fret de vos vaisseaux pour économiser de la place.',
     ],
+
     'plasma_technology' => [
-        'title' => 'Technologie plasma',
-        'description' => 'Un développement ultérieur de la technologie ionique qui accélère le plasma à haute énergie, qui inflige ensuite des dégâts dévastateurs et optimise en outre la production de métal, de cristal et de deutérium (1 %/0,66 %/0,33 % par niveau).',
-        'description_long' => 'Un développement ultérieur de la technologie ionique qui n\'accélère pas les ions mais plutôt un plasma à haute énergie, qui peut ensuite infliger des dégâts dévastateurs lors de l\'impact avec un objet. Nos scientifiques ont également trouvé un moyen d’améliorer sensiblement l’extraction des métaux et des cristaux grâce à cette technologie.
-
-La production de métaux augmente de 1 %, la production de cristaux de 0,66 % et la production de deutérium de 0,33 % par niveau de construction de la technologie plasma.',
+        'title'            => 'Technologie Plasma',
+        'description'      => 'Le développement de la technologie à ions qui accélère du plasma hautement chargé en énergie pouvant faire de terribles dégâts, optimise également la production de métal, de cristal et de deutérium (1%/0,66%/0,33% par niveau).',
+        'description_long' => "C'est une avancée dans la technologie à ions qui n'accélère pas d'ions mais du plasma hautement chargé en énergie pouvant être extrêmement dévastateur lorsqu'il touche un objet. Nos scientifiques ont également trouvé le moyen d'utiliser cette technique pour optimiser de façon cruciale la production de métal, de cristal et de deutérium.\n\nLa production de métal augmente de 1 %, la production de cristal de 0,66 % et la production de deutérium de 0,33 % par niveau de développement de la technologie plasma.",
     ],
+
     'combustion_drive' => [
-        'title' => 'Entraînement de combustion',
-        'description' => 'Le développement de ce moteur rend certains vaisseaux plus rapides, même si chaque niveau n\'augmente la vitesse que de 10 % par rapport à la valeur de base.',
-        'description_long' => 'Le Combustion Drive est la plus ancienne des technologies, mais il est toujours utilisé. Avec le Combustion Drive, les gaz d\'échappement sont formés à partir des propulseurs transportés à l\'intérieur du navire avant utilisation. Dans une enceinte fermée, les pressions sont égales dans chaque direction et aucune accélération ne se produit. Si une ouverture est prévue au fond de la chambre alors la pression ne s\'oppose plus de ce côté. La pression restante donne une poussée résultante dans le côté opposé à l\'ouverture, qui propulse le navire vers l\'avant en expulsant les gaz d\'échappement vers l\'arrière à une vitesse extrêmement élevée.
-
-À chaque niveau de Combustion Drive développé, la vitesse des petits et grands cargos, des chasseurs légers, des recycleurs et des sondes d\'espionnage est augmentée de 10 %.',
+        'title'            => 'Réacteur à combustion',
+        'description'      => 'Le développement de ces réacteurs rend les vaisseaux utilisant cette technologie de propulsion plus rapides mais chaque niveau n\'augmente leur vitesse que de 10 % de la valeur de base.',
+        'description_long' => 'Les réacteurs à combustion sont basés sur l\'antique technologie des moteurs à réaction. De la matière à température très élevée est expulsée et propulse le vaisseau dans la direction opposée. La portée de ces réacteurs est assez limitée, mais ils sont bon marché, fiables et n\'ont guère besoin de maintenance. En outre ils ont besoin de moins de place et se trouvent donc souvent sur des vaisseaux de petite taille. Le développement de ces réacteurs rend les vaisseaux utilisant cette technologie de propulsion plus rapides mais chaque niveau n\'augmente leur vitesse que de 10 % de la valeur de base. Les réacteurs à combustion étant la base de l\'astronautique, il est important de les développer le plus tôt possible.',
     ],
+
     'impulse_drive' => [
-        'title' => 'Entraînement par impulsion',
-        'description' => 'L\'impulsion est basée sur le principe de réaction. Le développement ultérieur de ce moteur rend certains vaisseaux plus rapides, bien que chaque niveau n\'augmente la vitesse que de 20 % par rapport à la valeur de base.',
-        'description_long' => 'L\'entraînement à impulsion est basé sur le principe du recul, par lequel l\'émission stimulée de rayonnement est principalement produite comme déchet de la fusion du noyau pour gagner de l\'énergie. De plus, d’autres masses peuvent être injectées. À chaque niveau d\'Impulse Drive développé, la vitesse des bombardiers, des croiseurs, des chasseurs lourds et des navires de colonie est augmentée de 20 % par rapport à la valeur de base. De plus, les petits transporteurs sont équipés de moteurs à impulsion dès que leur niveau de recherche atteint 5. Dès que la recherche sur les moteurs à impulsion a atteint le niveau 17, les recycleurs sont rééquipés de moteurs à impulsion.
-
-Les missiles interplanétaires voyagent également plus loin à chaque niveau.',
+        'title'            => 'Réacteur à impulsion',
+        'description'      => 'Le réacteur à impulsion est basé sur le principe de réaction. Chaque niveau augmente la vitesse des vaisseaux utilisant cette technologie de 20 % de la valeur de base.',
+        'description_long' => "Le réacteur à impulsion se base sur le principe de réaction grâce auquel la masse rejetée n'est qu'un déchet de la fusion d'atomes qui sert à produire l'énergie utilisée par le vaisseau. De la masse supplémentaire peut toutefois être injectée. Le développement de ces réacteurs permet d'augmenter, de 20 % de la valeur de base par niveau, la vitesse des vaisseaux suivants : bombardiers, croiseurs, chasseurs lourds et vaisseaux de colonisation. De plus, le petit transporteur également est équipé de réacteurs à impulsion dès que la recherche atteint le niveau 5. Le recycleur sera équipé d'un réacteur à impulsion dès que le réacteur à impulsion aura atteint le niveau 17.\n\nChaque niveau augmente aussi la portée des missiles interplanétaires.",
     ],
+
     'hyperspace_drive' => [
-        'title' => 'Lecteur hyperespace',
-        'description' => 'Le lecteur hyperspatial déforme l\'espace autour d\'un vaisseau. Le développement de ce moteur rend certains vaisseaux plus rapides, même si chaque niveau n\'augmente la vitesse que de 30 % par rapport à la valeur de base.',
-        'description_long' => 'A proximité immédiate du navire, l\'espace est déformé de sorte que de longues distances peuvent être parcourues très rapidement. Plus l\'Hyperspace Drive est développé, plus la nature déformée de l\'espace est forte, ce qui fait que la vitesse des vaisseaux qui en sont équipés (Battlecruisers, Battleships, Destroyers, Deathstars, Pathfinders et Reapers) augmente de 30 % par niveau. De plus, le bombardier est construit avec un Hyperspace Drive dès que la recherche atteint le niveau 8. Dès que la recherche Hyperspace Drive atteint le niveau 15, le Recycler est rééquipé d\'un Hyperspace Drive.',
+        'title'            => 'Propulsion hyperespace',
+        'description'      => 'La technologie hyperespace consiste à déformer l\'espace en y intégrant la quatrième et la cinquième dimension. Chaque niveau de cette technologie fera augmenter de 30% la vitesse de base de vos vaisseaux.',
+        'description_long' => 'Une déformation de l\'espace autour du vaisseau lui permet de parcourir très rapidement de longues distances. Plus la propulsion hyperespace est développée, plus l\'espace est déformé, ce qui permet d\'augmenter de 30 % par niveau la vitesse des vaisseaux qui en sont équipés (traqueurs, vaisseaux de bataille, destructeurs, étoiles de la mort, éclaireur et faucheur). Dès que la recherche atteint le niveau 8, le bombardier aussi est équipé de la propulsion hyperespace. De plus, dès que la recherche atteint le niveau 15, le recycleur est également équipé de la propulsion hyperespace.',
     ],
+
     'espionage_technology' => [
-        'title' => 'Technologie d\'espionnage',
-        'description' => 'Des informations sur d’autres planètes et lunes peuvent être obtenues grâce à cette technologie.',
-        'description_long' => 'La technologie d’espionnage est avant tout une avancée dans la technologie des capteurs. Plus cette technologie est avancée, plus l\'utilisateur reçoit d\'informations sur les activités de son environnement.
-Les différences entre votre propre niveau d\'espionnage et les niveaux d\'espionnage de vos adversaires sont cruciales pour les sondes. Plus votre propre technologie d’espionnage est avancée, plus le rapport peut recueillir d’informations et moins il y a de chances que vos activités d’espionnage soient découvertes. Plus vous envoyez de sondes dans une mission, plus elles peuvent recueillir de détails sur la planète cible. Mais en même temps, cela augmente également les chances de découverte.
-La technologie d’espionnage améliore également les chances de localiser les flottes étrangères. Le niveau d’espionnage est essentiel pour déterminer cela. À partir du niveau 2, le nombre total exact de navires attaquants est affiché ainsi que la notification d\'attaque normale. Et à partir du niveau 4, le type de navires attaquants ainsi que leur nombre total sont affichés et à partir du niveau 8, le nombre exact de types de navires différents est affiché.
-Cette technologie est indispensable pour une attaque à venir, car elle vous informe si la flotte victime dispose ou non d\'une défense. C’est pourquoi cette technologie doit être étudiée très tôt.',
+        'title'            => 'Technologie Espionnage',
+        'description'      => 'Cette technologie permet d\'obtenir des informations sur les autres planètes de l\'univers.',
+        'description_long' => "La technique d'espionnage est principalement un développement poussé de la technologie des capteurs. Plus cette technique est développée, plus le joueur peut posséder d'informations sur ce qui ce passe dans son environnement.\nLa différence entre le propre niveau d'espionnage et celui de l'ennemi est l'aspect déterminant du succès d'une sonde. Chaque niveau supplémentaire de technique d'espionnage augmente les détails que vous verrez sur vos rapports et réduit les chances que l'ennemi remarquera votre espionnage. En envoyant une grande quantité de sondes par mission, on augmente non seulement les chances d'un rapport détaillé mais aussi les chances de découverte.\nLa technique d'espionnage améliore aussi la localisation des flottes ennemies. En ce qui concerne la localisation, seul votre niveau est déterminant. Dès le niveau 2, l'affichage d'une attaque comportera le nombre de vaisseaux attaquants. Au niveau 4 vous pourrez identifier les types des vaisseaux attaquants et le nombre total des vaisseaux, au niveau 8 le nombre de vaisseaux de chaque type.\nCette technologie est indispensable lorsque vous planifiez une attaque, car elle permet de voir si la cible a des flottes et/ou des défenses en place.\nCette technique devrait donc être développée très rapidement.",
     ],
+
     'computer_technology' => [
-        'title' => 'Technologie informatique',
-        'description' => 'Davantage de flottes peuvent être commandées en augmentant les capacités informatiques. Chaque niveau de technologie informatique augmente le nombre maximum de flottes d\'un.',
-        'description_long' => 'Une fois lancées dans une mission, les flottes sont principalement contrôlées par une série d\'ordinateurs situés sur la planète d\'origine. Ces ordinateurs massifs calculent l’heure exacte d’arrivée, contrôlent les corrections de trajectoire si nécessaire, calculent les trajectoires et régulent les vitesses de vol.
-À chaque niveau recherché, l\'ordinateur de vol est mis à niveau pour permettre le lancement d\'un emplacement supplémentaire. La technologie informatique doit être continuellement développée tout au long de la construction de votre empire.',
+        'title'            => 'Technologie Ordinateur',
+        'description'      => 'Avec l\'augmentation des capacités des ordinateurs, plus de flottes peuvent être commandées. Chaque niveau de technologie ordinateur augmente d\'un le nombre total de flottes commandables.',
+        'description_long' => 'La technologie ordinateur permet de développer votre infrastructure informatique, les systèmes devenant plus efficaces et plus performants. La vitesse et la performance de calcul augmentent, permettant de commander plus de flottes à la fois. Chaque niveau de technologie ordinateur augmente d\'un le nombre total de flottes commandables. Un plus grand nombre de flottes vous permet de raider plus et donc de gagner plus de ressources. Naturellement cette technologie sert aussi aux marchands, ceux-ci pouvant gérer plus de flottes marchandes. C\'est pourquoi il est recommandé de continuer de développer cette technologie pendant tout le cours du jeu.',
     ],
+
     'astrophysics' => [
-        'title' => 'Astrophysique',
-        'description' => 'Dotés d\'un module de recherche en astrophysique, les navires peuvent entreprendre de longues expéditions. Un niveau sur deux de cette technologie vous permettra de coloniser une planète supplémentaire.',
-        'description_long' => 'D\'autres découvertes dans le domaine de l\'astrophysique permettent de construire des laboratoires qui peuvent être installés sur de plus en plus de navires. Cela rend possibles de longues expéditions dans des zones inexplorées de l’espace. De plus, ces progrès peuvent être utilisés pour coloniser davantage l’univers. Tous les deux niveaux de cette technologie, une planète supplémentaire peut être rendue utilisable.',
+        'title'            => 'Astrophysique',
+        'description'      => 'Les vaisseaux avec un module de recherche peuvent entreprendre des expéditions plus lointaines. Lorsque le niveau de cette technologie augmente de deux, vous pouvez coloniser une planète de plus.',
+        'description_long' => 'Des études approfondies en astrophysique permettent la construction de laboratoires pouvant être installés sur vos vaisseaux. Ceux-ci vous permettront de mener des expéditions dans des endroits inexplorés de la galaxie. Les progrès en astrophysique vous permettent aussi de fonder plus de colonies. Chaque fois que vous augmenterez cette technologie de 2 niveaux, vous pourrez coloniser une planète de plus.',
     ],
+
     'intergalactic_research_network' => [
-        'title' => 'Réseau de recherche intergalactique',
-        'description' => 'Les chercheurs de différentes planètes communiquent via ce réseau.',
-        'description_long' => 'Il s\'agit de votre réseau spatial lointain pour communiquer les résultats de la recherche à vos colonies. Avec l\'IRN, des délais de recherche plus rapides peuvent être obtenus en reliant les laboratoires de recherche du plus haut niveau égal au niveau de l\'IRN développé.
-Pour fonctionner, chaque colonie doit pouvoir mener les recherches de manière indépendante.',
+        'title'            => 'Réseau de recherche intergalactique',
+        'description'      => 'Les chercheurs de plusieurs planètes utilisent ce réseau pour communiquer.',
+        'description_long' => 'Les chercheurs de plusieurs planètes utilisent ce réseau pour communiquer.Un laboratoire est ajouté au réseau pour chaque niveau de cette technologie. Les laboratoires les plus développés seront connectés entre eux.Le laboratoire connecté doit lui-même posséder le niveau nécessaire pour effectuer cette recherche pour pouvoir participer au réseau. Dans le réseau, les niveaux de développement des laboratoires participants s\'additionnent.',
     ],
+
     'graviton_technology' => [
-        'title' => 'Technologie Graviton',
-        'description' => 'Le tir d’une charge concentrée de particules de gravitons peut créer un champ de gravité artificiel pouvant détruire des navires ou même des lunes.',
-        'description_long' => 'Un graviton est une particule élémentaire sans masse et sans charge. Il détermine la puissance gravitationnelle. En tirant une charge concentrée de gravitons, un champ gravitationnel artificiel peut être construit. Un peu comme un trou noir, il attire la masse en lui. Ainsi, il peut détruire des navires et même des lunes entières. Pour produire une quantité suffisante de gravitons, il faut d’énormes quantités d’énergie. Graviton Research est nécessaire pour construire une Deathstar destructrice.',
+        'title'            => 'Technologie Graviton',
+        'description'      => 'En propulsant une quantité concentrée de gravitons, il est possible de créer un champ artificiel de gravitation, fonctionnant comme un trou noir. Ce champ écrase tout ce qui se trouve dans son rayon d\'action, pouvant détruire des vaisseaux et même des lunes.',
+        'description_long' => 'Un graviton est une particule qui n\'a ni masse ni charge. Elle détermine la force de gravitation. En propulsant une quantité concentrée de gravitons, il est possible de créer un champ artificiel de gravitation, fonctionnant comme un trou noir. Ce champ attire tous les objets environnants possédant une masse, il peut détruire des vaisseaux et même des lunes. Pour produire une quantité suffisante de gravitons, il faut une quantité incommensurable d\'énergie. Sans technologie graviton, il est impossible de construire une étoile de la mort destructive.',
     ],
+
     'weapon_technology' => [
-        'title' => 'Technologie des armes',
-        'description' => 'La technologie des armes rend les systèmes d’armes plus efficaces. Chaque niveau de technologie d\'armement augmente la puissance des armes des unités de 10 % de la valeur de base.',
-        'description_long' => 'La technologie des armes est une technologie de recherche clé et est essentielle à votre survie contre les empires ennemis. À chaque niveau de technologie d\'armes étudié, les systèmes d\'armes des navires et vos mécanismes de défense deviennent de plus en plus efficaces. Chaque niveau augmente la force de base de vos armes de 10 % de la valeur de base.',
+        'title'            => 'Technologie Armes',
+        'description'      => 'La technologie armes rend les systèmes d\'armes plus efficaces. Chaque niveau de technologie armes augmente la puissance des armes des unités par tranche de 10% de la valeur de base.',
+        'description_long' => 'La technologie armes se concentre surtout sur la mise au point des systèmes d\'armes déjà existants. Le but principal est d\'approvisionner les systèmes avec plus d\'énergie et de concentrer celle-ci. Ceci rend les systèmes d\'armes plus efficaces et plus destructeurs. Chaque niveau de technologie armes augmente la puissance des armes des unités par tranche de 10% de la valeur de base. La technologie armes est importante pour tenir ses unités compétitives à long terme. Un développement permanent est recommandé.',
     ],
+
     'shielding_technology' => [
-        'title' => 'Technologie de bouclier',
-        'description' => 'La technologie des boucliers rend les boucliers des navires et des installations défensives plus efficaces. Chaque niveau de technologie de bouclier augmente la force des boucliers de 10 % de la valeur de base.',
-        'description_long' => 'Avec l\'invention du générateur de magnétosphère, les scientifiques ont appris qu\'un bouclier artificiel pouvait être produit pour protéger l\'équipage des vaisseaux spatiaux non seulement contre le rude environnement de rayonnement solaire dans l\'espace lointain, mais également pour assurer une protection contre les tirs ennemis lors d\'une attaque. Une fois que les scientifiques ont finalement perfectionné la technologie, un générateur de magnétosphère a été installé sur tous les navires et systèmes de défense.
-
-As the technology is advanced to each level, the magnetosphere generator is upgraded which provides an additional 10% strength to the shields base value.',
+        'title'            => 'Technologie Bouclier',
+        'description'      => 'Chaque niveau de la technologie bouclier augmente l\'efficacité des boucliers du vaisseau et des installations de défense de 10% de la valeur de base.',
+        'description_long' => 'La technologie de bouclier se concentre surtout sur le développement de nouvelles possibilités d\'approvisionnement des boucliers en énergie et permet donc de les rendre plus efficaces et résistants. Chaque niveau augmente l\'efficacité des boucliers par tranche de 10%.',
     ],
+
     'armor_technology' => [
-        'title' => 'Technologie d\'armure',
-        'description' => 'Des alliages spéciaux améliorent le blindage des navires et des structures défensives. L\'efficacité de l\'armure peut être augmentée de 10 % par niveau.',
-        'description_long' => 'L’environnement de l’espace lointain est rude. Les pilotes et les équipages de diverses missions ont non seulement été confrontés à un rayonnement solaire intense, mais ils ont également été confrontés à la possibilité d\'être touchés par des débris spatiaux ou détruits par les tirs ennemis lors d\'une attaque. Avec la découverte d\'un alliage aluminium-lithium-carbure de titane, qui s\'est avéré à la fois léger et durable, cela a offert à l\'équipage un certain degré de protection. À chaque niveau de technologie de blindage développé, un alliage de meilleure qualité est produit, ce qui augmente la résistance du blindage de 10 %.',
+        'title'            => 'Technologie Protection des vaisseaux spatiaux',
+        'description'      => 'Des alliages spéciaux rendent les vaisseaux spatiaux de plus en plus résistants. L\'efficacité des protections peut être augmentée de 10% par niveau.',
+        'description_long' => 'Des alliages spéciaux rendent les vaisseaux spatiaux de plus en plus résistants. Une fois un alliage puissant développé, la structure moléculaire des vaisseaux est transformée par rayonnement et mise au niveau du meilleur alliage. L\'efficacité de la protection augmente de 10% par niveau atteint.',
     ],
+
+    // ---- Civil Ships ----
+
     'small_cargo' => [
-        'title' => 'Petite cargaison',
-        'description' => 'La petite cargaison est un vaisseau agile qui peut rapidement transporter des ressources vers d\'autres planètes.',
-        'description_long' => 'Les transporteurs sont à peu près aussi gros que les chasseurs, mais ils renoncent aux systèmes de propulsion hautes performances et aux armements embarqués pour gagner en capacité de transport. En conséquence, un transporteur ne devrait être envoyé au combat que s\'il est accompagné de navires prêts au combat.
-
-Dès que l\'Impulse Drive atteint le niveau de recherche 5, le petit transporteur se déplace avec une vitesse de base accrue et est équipé d\'un Impulse Drive.',
+        'title'            => 'Petit transporteur',
+        'description'      => 'Le petit transporteur est un vaisseau très maniable et capable de transporter des matières premières sur d\'autres planètes rapidement.',
+        'description_long' => 'Les petits transporteurs ont à peu près la même taille que les chasseurs, mais n\'ont pas de propulsion puissante ou d\'armes de bord, leur permettant d\'obtenir plus de capacité de fret. Un transporteur ne devrait qu\'être envoyé en bataille s\'il est soutenu par des vaisseaux de combat. Dès que la recherche atteint le niveau 5, le transporteur est également équipé de réacteurs à impulsion et sa vitesse de base augmente.',
     ],
+
     'large_cargo' => [
-        'title' => 'Grande cargaison',
-        'description' => 'Ce cargo a une capacité de chargement beaucoup plus grande que la petite cargaison et est généralement plus rapide grâce à une propulsion améliorée.',
-        'description_long' => 'Au fil du temps, les raids sur les colonies ont entraîné la capture de quantités de ressources de plus en plus importantes. En conséquence, de petites cargaisons étaient envoyées en masse pour compenser les captures plus importantes. On s\'est vite rendu compte qu\'une nouvelle classe de navires était nécessaire pour maximiser les ressources capturées lors des raids, tout en étant également rentable. Après de nombreux développements, le Large Cargo était né.
-
-Pour maximiser les ressources pouvant être stockées dans les cales, ce navire dispose de peu d\'armes ou d\'armures. Grâce au moteur à combustion hautement développé installé, il constitue le fournisseur de ressources le plus économique entre les planètes et le plus efficace lors des raids sur des mondes hostiles.',
+        'title'            => 'Grand transporteur',
+        'description'      => 'Le développement du transporteur augmente la capacité de fret et rend le vaisseau plus rapide que le petit transporteur.',
+        'description_long' => 'Ce vaisseau n\'a guère d\'armes ou d\'autres technologies à bord. Il est donc préférable de lui fournir une escorte qui lui permet de profiter de toute sa capacité de fret. Avec son réacteur de combustion de haute performance, le grand transporteur sert pour transporter rapidement des ressources entre les planètes et bien sûr il accompagne les flottes durant leurs attaques sur d\'autres planètes pour pouvoir piller le maximum de ressources.',
     ],
+
     'colony_ship' => [
-        'title' => 'Navire de colonie',
-        'description' => 'Les planètes vacantes peuvent être colonisées avec ce vaisseau.',
-        'description_long' => 'Au XXe siècle, l’Homme décide de viser les étoiles. Premièrement, il atterrissait sur la Lune. Après cela, une station spatiale a été construite. Mars a été colonisée peu de temps après. Il fut vite établi que notre croissance dépendait de la colonisation d’autres mondes. Des scientifiques et des ingénieurs du monde entier se sont réunis pour développer la plus grande réussite de l’homme. Le navire de colonie est né.
-
-Ce vaisseau est utilisé pour préparer une planète nouvellement découverte à la colonisation. Une fois arrivé à destination, le navire est instantanément transformé en espace de vie habituel pour aider à peupler et à exploiter le nouveau monde. Le nombre maximum de planètes est ainsi déterminé par les progrès de la recherche en astrophysique. Deux nouveaux niveaux d\'astrotechnologie permettent la colonisation d\'une planète supplémentaire.',
+        'title'            => 'Vaisseau de colonisation',
+        'description'      => 'Ce vaisseau vous permet de coloniser de nouvelles planètes.',
+        'description_long' => 'Avec ce vaisseau, vous pouvez conquérir de nouvelles planètes - une nécessité pour tout empire en expansion. Lorsque le vaisseau atterri sur une planète inconnue, il se transforme en base. Il produit alors assez de ressources pour assurer le développement de la nouvelle colonie. Le nombre maximal de planètes pouvant être colonisées est déterminé par votre niveau en astrophysique. Par tranche de 2 niveaux dans cette technologie, il vous est possible de coloniser une planète supplémentaire.',
     ],
+
     'recycler' => [
-        'title' => 'Recycleur',
-        'description' => 'Les recycleurs sont les seuls navires capables de récolter les champs de débris flottant sur l\'orbite d\'une planète après un combat.',
-        'description_long' => 'Les combats dans l’espace prirent une ampleur toujours plus grande. Des milliers de navires ont été détruits et les ressources de leurs restes semblaient perdues à jamais dans les champs de débris. Les cargos normaux ne pouvaient pas s\'approcher suffisamment de ces champs sans risquer des dommages importants.
-Un développement récent des technologies de bouclier a contourné efficacement ce problème. Une nouvelle classe de navires similaires aux Transporteurs fut créée : les Recycleurs. Leurs efforts ont permis de rassembler les ressources que l’on pensait perdues, puis de les récupérer. Les débris ne représentaient plus de réel danger grâce aux nouveaux boucliers.
+        'title'            => 'Recycleur',
+        'description'      => 'Le recycleur collecte des ressources dans les champs de débris.',
+        'description_long' => 'L\'ampleur des batailles spatiales n\'a cessé de décupler. Des milliers de vaisseaux ont été détruits, mais les débris semblaient être perdus pour toujours dans les champs. Les transporteurs normaux ne pouvaient pas s\'approcher des champs sans prendre le risque de subir des dégâts considérables en se heurtant aux morceaux de carcasse.
+Une innovation dans le domaine de la technologie des boucliers a permis de résoudre ce problème. Une nouvelle classe de vaisseau comparable aux grands transporteurs a vu le jour, les recycleurs. Grâce à eux, les ressources qui semblaient être perdues ont pu être récupérées et réutilisées. Grâce à leurs nouveaux boucliers, même les débris de petite taille ne sont pas une menace.
 
-Dès que la recherche Impulse Drive a atteint le niveau 17, les recycleurs sont rééquipés avec Impulse Drives. Dès que la recherche Hyperspace Drive a atteint le niveau 15, les recycleurs sont rééquipés avec des Hyperspace Drives.',
+Dès que la recherche atteint le niveau 17, le recycleur est équipé du réacteur à impulsion. Dès que la recherche atteint le niveau 15, le recycleur est également équipé de la propulsion hyperespace.',
     ],
+
     'espionage_probe' => [
-        'title' => 'Enquête d\'espionnage',
-        'description' => 'Les sondes d\'espionnage sont de petits drones agiles qui fournissent des données sur les flottes et les planètes sur de grandes distances.',
-        'description_long' => 'Les sondes d\'espionnage sont de petits drones agiles qui fournissent des données sur les flottes et les planètes. Equipé de moteurs spécialement conçus, il leur permet de parcourir de grandes distances en quelques minutes seulement. Une fois en orbite autour de la planète cible, ils collectent rapidement des données et transmettent le rapport via votre réseau Deep Space pour évaluation. Mais il existe un risque pour l’aspect rassemblement intelligent. Pendant que le rapport est renvoyé à votre réseau, le signal peut être détecté par la cible et les sondes peuvent être détruites.',
+        'title'            => 'Sonde d\'espionnage',
+        'description'      => 'Les sondes d\'espionnage sont des petits drones manœuvrables qui espionnent les planètes même à grande distance.',
+        'description_long' => 'Les sondes d\'espionnage sont des petits drones manœuvrables qui espionnent les planètes même à grande distance. Leurs réacteurs de haute performance leur permettent de parcourir de longues distances en quelques secondes. Dès qu\'elles atteignent l\'orbite d\'une planète, elles s\'y installent et l\'espionnent. Pendant ce temps, l\'ennemi peut facilement les détecter et les attaquer. Étant donné qu\'elles ne disposent pas de blindage, de boucliers ou d\'armes, elles sont une proie facile pour les installations de défense planétaires.',
     ],
+
     'solar_satellite' => [
-        'title' => 'Satellite solaire',
-        'description' => 'Les satellites solaires sont de simples plates-formes de cellules solaires situées sur une orbite haute et stationnaire. Ils captent la lumière du soleil et la transmettent à la station au sol via laser.',
-        'description_long' => 'Les scientifiques ont découvert une méthode de transmission de l\'énergie électrique à la colonie à l\'aide de satellites spécialement conçus sur une orbite géosynchrone. Les satellites solaires collectent l\'énergie solaire et la transmettent à une station au sol à l\'aide d\'une technologie laser avancée. L\'efficacité d\'un satellite solaire dépend de la force du rayonnement solaire qu\'il reçoit. En principe, la production d’énergie sur les orbites plus proches du soleil est plus importante que pour les planètes sur des orbites éloignées du soleil.
-Grâce à leur bon rapport coût/performance, les satellites solaires peuvent résoudre de nombreux problèmes énergétiques. Mais attention : les satellites solaires peuvent être facilement détruits au combat.',
+        'title'                  => 'Satellite solaire',
+        'description'            => 'Les satellites solaires sont des plates-formes couvertes de cellules solaires, qui se trouvent dans une orbite très élevée et stationnaire. Ils collectent la lumière du soleil et la transmettent par laser à la station de base.',
+        'description_long'       => 'Les satellites solaires sont positionnés dans une orbite géostationnaire autour d\'une planète. Ils collectent la lumière du soleil et la transmettent grâce à un système de miroirs à la station de base. L\'efficacité des satellites solaires dépend de la lumière du soleil. Naturellement, la quantité d\'énergie est plus grande quand l\'orbite est proche du soleil. Avec leur bon rapport qualité/prix, les satellites solaires sont la solution pour les problèmes d\'énergie de beaucoup de planètes. Attention: Les satellites solaires peuvent être détruits pendant une bataille.',
+        'production_description' => 'Un satellite solaire produit :energy énergie sur cette planète.',
     ],
+
     'crawler' => [
-        'title' => 'Chenille',
-        'description' => 'Les robots augmentent la production de métal, de cristal et de deutérium sur la planète qui leur est assignée respectivement de 0,02 %, 0,02 % et 0,02 %. En tant que collectionneur, la production augmente également. Le bonus total maximum dépend du niveau global de vos mines.',
-        'description_long' => 'Le Crawler est un grand véhicule de tranchée qui augmente la production de mines et de synthétiseurs. Il est plus agile qu’il n’y paraît mais il n’est pas particulièrement robuste. Chaque chenille augmente la production de métal de 0,02 %, la production de cristaux de 0,02 % et la production de deutérium de 0,02 %. En tant que collectionneur, la production augmente également. Le bonus total maximum dépend du niveau global de vos mines.',
+        'title'            => 'Foreuse',
+        'description'      => 'Les foreuses augmentent la production de métal, cristal et deutérium sur la planète où elles sont placées respectivement de 0,02 %, 0,02 % et 0,02 % par unité. En tant que collecteur, la production augmente encore plus. Le bonus total maximal dépend du niveau général de vos mines.',
+        'description_long' => 'La foreuse est un véhicule de forage permettant d\'augmenter la production des mines et des synthétiseurs. Elle est plus maniable qu\'il n\'y parait mais n\'est pas particulièrement robuste. Chaque foreuse augmente la production de métal de 0,02 %, la production de cristal de 0,02 % et la production de deutérium de 0,02 %. En tant que collecteur, la production augmente encore plus. Le bonus total maximal dépend du niveau général de vos mines.',
     ],
+
     'pathfinder' => [
-        'title' => 'Éclaireur',
-        'description' => 'Le Pathfinder est un vaisseau rapide et agile, spécialement conçu pour les expéditions dans des secteurs inconnus de l\'espace.',
-        'description_long' => 'Le Pathfinder est le dernier développement en matière de technologie d\'exploration. Ce navire a été spécialement conçu pour les membres de la classe Discoverer afin de maximiser leur potentiel. Équipé de systèmes de numérisation avancés et d\'une grande soute pour récupérer les ressources, le Pathfinder excelle lors des expéditions. Ses capteurs sophistiqués peuvent détecter des ressources précieuses et des anomalies qui passeraient inaperçues aux yeux des autres navires. Le navire combine une vitesse élevée avec une bonne capacité de chargement, ce qui le rend parfait pour les missions d\'exploration rapides et la collecte de ressources dans des secteurs éloignés.',
+        'title'            => 'Éclaireur',
+        'description'      => 'Les éclaireurs sont rapides, spacieux et peuvent recycler des champs de débris au cours des expéditions. Par ailleurs, le rendement total augmente également.',
+        'description_long' => 'Les éclaireurs sont rapides et spacieux. Ils sont construits de façon à pouvoir accéder à des zones inconnues. Ils permettent de découvrir des champs de débris durant vos expéditions et de les recycler. De plus, ils peuvent trouver des objets au cours des expéditions. Par ailleurs, le rendement total augmente également.',
     ],
+
+    // ---- Military Ships ----
+
     'light_fighter' => [
-        'title' => 'Combattant léger',
-        'description' => 'C\'est le premier navire de combat que tous les empereurs construiront. Le chasseur léger est un navire agile, mais vulnérable en soi. En grand nombre, ils peuvent devenir une grande menace pour n’importe quel empire. Ils sont les premiers à accompagner des petites et grandes cargaisons vers des planètes hostiles dotées de défenses mineures.',
-        'description_long' => 'C\'est le premier navire de combat que tous les empereurs construiront. Le chasseur léger est un vaisseau agile, mais vulnérable lorsqu\'il est seul. En grand nombre, ils peuvent devenir une grande menace pour n’importe quel empire. Ils sont les premiers à accompagner des petites et grandes cargaisons vers des planètes hostiles dotées de défenses mineures.',
+        'title'            => 'Chasseur léger',
+        'description'      => 'Le chasseur léger est un vaisseau très manœuvrable qui est stationné sur presque toutes les planètes. Il ne coûte pas trop cher, mais la puissance de son bouclier et sa capacité de fret sont très limitées.',
+        'description_long' => 'Le chasseur léger est un vaisseau très manœuvrable qui est stationné sur presque toutes les planètes. Il ne coûte pas trop cher, mais la puissance de son bouclier et sa capacité de fret sont très limitées.',
     ],
+
     'heavy_fighter' => [
-        'title' => 'Chasseur lourd',
-        'description' => 'Ce chasseur est mieux blindé et possède une force d\'attaque plus élevée que le chasseur léger.',
-        'description_long' => 'En développant ce chasseur lourd, les chercheurs ont atteint un point où les propulsions conventionnelles n\'offraient plus des performances suffisantes. Afin de déplacer le navire de manière optimale, l\'entraînement à impulsion a été utilisé pour la première fois. Cela a augmenté les coûts, mais a également ouvert de nouvelles possibilités. En utilisant ce moteur, il restait plus d’énergie pour les armes et les boucliers ; de plus, des matériaux de haute qualité ont été utilisés pour cette nouvelle famille de combattants. Avec ces changements, le chasseur lourd représente une nouvelle ère dans la technologie des navires et constitue la base de la technologie des croiseurs.
-
-Légèrement plus grand que le chasseur léger, le chasseur lourd a une coque plus épaisse, offrant plus de protection et un armement plus puissant.',
+        'title'            => 'Chasseur lourd',
+        'description'      => 'Cette version améliorée du chasseur léger possède une meilleure protection et une force de frappe plus importante.',
+        'description_long' => 'La propulsion conventionnelle n\'était plus suffisante pour les chasseurs lourds. Pour rendre les futurs vaisseaux plus rapides, les ingénieurs eurent recours au réacteur à impulsions. Celui-ci augmente certes les coûts de production, mais élargit les possibilités. L\'arrivée de cette propulsion permet d\'utiliser plus d\'énergie pour les armes et la protection, de plus ces vaisseaux sont produits avec des matériaux d\'une meilleure qualité. Ceci améliore l\'intégrité structurelle et la puissance de tir. Le Chasseur Lourd est donc un vaisseau beaucoup plus menaçant que son petit frère, le chasseur léger. Ces changements font du chasseur lourd la base technologique sur laquelle a été développé le croiseur.',
     ],
+
     'cruiser' => [
-        'title' => 'Croiseur',
-        'description' => 'Les croiseurs sont dotés d\'un blindage presque trois fois plus lourd que les chasseurs lourds et disposent d\'une puissance de feu plus de deux fois supérieure. De plus, ils sont très rapides.',
-        'description_long' => 'Avec le développement du laser lourd et du canon à ions, les chasseurs légers et lourds ont subi un nombre alarmant de défaites, qui augmentait à chaque raid. Malgré de nombreuses modifications, changements de puissance des armes et de blindage, il n\'a pas pu être augmenté assez rapidement pour contrer efficacement ces nouvelles mesures défensives. Par conséquent, il a été décidé de construire une nouvelle classe de navires combinant plus de blindage et plus de puissance de feu. Après des années de recherche et de développement, le Cruiser est né.
-
-Les croiseurs sont dotés d\'un blindage près de trois fois supérieur à celui des chasseurs lourds et possèdent une puissance de feu plus de deux fois supérieure à celle de n\'importe quel navire de combat existant. Ils possèdent également des vitesses qui dépassent de loin n’importe quel vaisseau spatial jamais construit. Pendant près d’un siècle, les croiseurs ont dominé l’univers. Cependant, avec le développement des canons Gauss et des tourelles à plasma, leur prédominance a pris fin. Ils sont encore utilisés aujourd’hui contre des groupes de combattants, mais de manière moins prédominante qu’auparavant.',
+        'title'            => 'Croiseur',
+        'description'      => 'Les croiseurs ont une protection presque trois fois plus importante que celle des chasseurs lourds et leur puissance de tir est plus de deux fois plus grande. De plus, ils sont très rapides.',
+        'description_long' => 'Le développement des lasers lourds et des canons d\'ions sonnèrent le glas de l\'époque des chasseurs. Malgré de nombreuses modifications, la puissance des armes et de la protection ne purent être assez améliorées pour pouvoir s\'opposer à ces canons de défense. Il fut donc décidé de construire une nouvelle classe de vaisseaux avec plus de protection et une plus grande puissance de feu. Le croiseur était né. Les croiseurs ont une protection quasiment trois fois supérieure à celle des chasseurs lourds et leur puissance de feu est plus que deux fois supérieure. De plus, ils sont très rapides. Il n\'y a pas d\'arme plus puissante contre une défense moyenne. Les croiseurs ont dominé l\'espace pendant presque un siècle. L\'apparition de l\'artillerie électromagnétique et des lanceurs de plasma a mis fin à leur domination. Pourtant ils servent encore souvent dans les batailles contre les unités de chasseurs.',
     ],
+
     'battle_ship' => [
-        'title' => 'Navire de guerre',
-        'description' => 'Les cuirassés constituent l\'épine dorsale d\'une flotte. Leurs canons lourds, leur vitesse élevée et leurs grandes soutes en font des adversaires à prendre au sérieux.',
-        'description_long' => 'Une fois qu\'il est devenu évident que le croiseur perdait du terrain face au nombre croissant de structures de défense auxquelles il était confronté, et avec la perte de navires en mission à des niveaux inacceptables, il a été décidé de construire un navire capable d\'affronter ce même type de structures de défense avec le moins de pertes possible. Après un développement approfondi, le Battleship était né. Construit pour résister aux plus grandes batailles, le cuirassé dispose de grands espaces de chargement, de canons lourds et d\'une vitesse d\'hyperpropulsion élevée. Une fois développé, il s’est finalement avéré être l’épine dorsale de chaque flotte de raid de l’Empereur.',
+        'title'            => 'Vaisseau de bataille',
+        'description'      => 'Les vaisseaux de bataille jouent un rôle central dans les flottes. Avec leur artillerie lourde, leur vitesse considérable et leur grande capacité de fret, ils sont des adversaires imposant le respect.',
+        'description_long' => 'Les vaisseaux de bataille jouent un rôle central dans les flottes. Avec leur artillerie lourde, leur vitesse considérable et leur grande capacité de fret, ils sont des adversaires imposant le respect.',
     ],
+
     'battlecruiser' => [
-        'title' => 'Croiseur de bataille',
-        'description' => 'Le Battlecruiser est hautement spécialisé dans l\'interception des flottes hostiles.',
-        'description_long' => 'Ce navire est l\'un des navires de combat les plus avancés jamais développés, et il est particulièrement mortel lorsqu\'il s\'agit de détruire les flottes attaquantes. Avec ses canons laser améliorés à bord et son moteur Hyperspace avancé, le Battlecruiser est une force sérieuse à affronter lors de toute attaque. En raison de la conception du navire et de son système d\'armes de grande taille, les soutes ont dû être réduites, mais cela a été compensé par une consommation de carburant réduite.',
+        'title'            => 'Traqueur',
+        'description'      => 'Le traqueur est spécialisé dans l\'interception de flottes ennemies.',
+        'description_long' => 'Ce vaisseau a été conçu pour combattre les grandes flottes ennemies.
+Ses armes laser nouvelle génération le rendent capable d\'affronter un grand nombre de vaisseaux en même temps.
+À cause de son fuselage étroit et de son armement important, sa capacité de transport de ressources est limitée, mais la consommation de sa propulsion hyperespace est très faible.',
     ],
+
     'bomber' => [
-        'title' => 'Bombardier',
-        'description' => 'Le bombardier a été développé spécialement pour détruire les défenses planétaires d\'un monde.',
-        'description_long' => 'Au fil des siècles, alors que les défenses commençaient à devenir plus grandes et plus sophistiquées, les flottes commençaient à être détruites à un rythme alarmant. Il a été décidé qu\'un nouveau navire était nécessaire pour briser les défenses et garantir des résultats optimaux. Après des années de recherche et développement, le Bomber a été créé.
-
-À l\'aide d\'un équipement de ciblage à guidage laser et de bombes à plasma, le bombardier recherche et détruit tout mécanisme de défense qu\'il peut trouver. Dès que la propulsion hyperspatiale atteint le niveau 8, le bombardier est équipé du moteur hyperspatial et peut voler à des vitesses plus élevées.',
+        'title'            => 'Bombardier',
+        'description'      => 'Le bombardier a été développé pour pouvoir détruire les installations de défense des planètes.',
+        'description_long' => 'Le bombardier a été développé pour pouvoir détruire les installations de défense des planètes. Grâce à une lunette laser, il peut larguer des bombes de plasma avec une précision chirurgicale sur la surface des planètes et y causer d\'énormes dégâts.Le développement de la propulsion hyperespace au niveau 8 permet d\'équiper le bombardier avec ce type de propulseurs, améliorant alors sensiblement sa vitesse.',
     ],
+
     'destroyer' => [
-        'title' => 'Destructeur',
-        'description' => 'Le destroyer est le roi des navires de guerre.',
-        'description_long' => 'Le Destroyer est le résultat d’années de travail et de développement. Avec le développement des Deathstars, il a été décidé qu\'une classe de navire était nécessaire pour se défendre contre une arme aussi massive. Grâce à ses capteurs de guidage améliorés, ses canons à ions multi-phalanges, ses canons Gauss et ses tourelles à plasma, le Destroyer s\'est avéré être l\'un des vaisseaux les plus redoutables jamais créés.
-
-Parce que le destroyer est très grand, sa manœuvrabilité est sévèrement limitée, ce qui en fait davantage une station de combat qu\'un navire de combat. Le manque de maniabilité est compensé par sa puissance de feu, mais sa construction et son fonctionnement coûtent également des quantités importantes de deutérium.',
+        'title'            => 'Destructeur',
+        'description'      => 'Le destructeur est le roi des vaisseaux de guerre.',
+        'description_long' => 'Le destructeur est le roi des vaisseaux de guerre. Ses tours de guerre avec artillerie ion, plasma et électromagnétique peuvent, grâce à ses systèmes d\'acquisition de cible, toucher des chasseurs rapides avec presque 99% de certitude. Comme ils sont très grands, leur manœuvrabilité est très limitée. Pendant une bataille ils sont donc plus comparables à une station de guerre qu\'à un vaisseau de guerre. Leur consommation de deutérium est aussi grande que leur importance dans une bataille.',
     ],
+
     'deathstar' => [
-        'title' => 'Étoile de la mort',
-        'description' => 'Le pouvoir destructeur de l’Étoile de la Mort est inégalé.',
-        'description_long' => 'Le Deathstar est le vaisseau le plus puissant jamais créé. Ce navire de la taille d’une lune est le seul navire visible à l’œil nu au sol. Au moment où vous le repérez, il est malheureusement trop tard pour faire quoi que ce soit.
-
-Armé d\'un gigantesque canon à gravitons, le système d\'armes le plus avancé jamais créé dans l\'Univers, cet énorme vaisseau a non seulement la capacité de détruire des flottes et des défenses entières, mais également la capacité de détruire des lunes entières. Seuls les empires les plus avancés ont la capacité de construire un navire de cette taille gigantesque.',
+        'title'            => 'Étoile de la mort',
+        'description'      => 'La puissance de destruction de l\'étoile de la mort est imbattable.',
+        'description_long' => 'L\'étoile de la mort est équipée d\'une artillerie géante de gravitons qui permet de détruire des vaisseaux de la taille des destructeurs ou même d\'une lune. Comme cela nécessite une quantité d\'énergie gigantesque, elle se compose presque entièrement de générateurs. Un vaisseau de cette taille et de cette puissance a besoin d\'une gigantesque quantité de ressources et d\'ouvriers qui ne peuvent être fournis que par des empires spatiaux puissants.',
     ],
+
     'reaper' => [
-        'title' => 'Moissonneuse',
-        'description' => 'Le Reaper est un puissant navire de combat spécialisé dans les raids agressifs et la récolte de débris sur le terrain.',
-        'description_long' => 'Le Reaper représente le summum de l’ingénierie militaire de classe générale. Ce navire lourdement armé a été conçu pour les commandants qui apprécient à la fois les prouesses au combat et la flexibilité tactique. Bien que son rôle principal soit le combat, le Reaper est doté de soutes renforcées qui lui permettent de récolter les champs de débris après la bataille. Ses systèmes de ciblage avancés et son blindage lourd en font un adversaire redoutable, tandis que sa conception à double usage lui permet de créer et de profiter du carnage sur le champ de bataille. Le navire est équipé d’une technologie d’armement de pointe et peut tenir tête à des navires beaucoup plus gros.',
+        'title'            => 'Faucheur',
+        'description'      => 'Un vaisseau de la classe du faucheur est un instrument de destruction massive qui peut piller les champ de débris directement après la bataille.',
+        'description_long' => 'Le faucheur est le roi des vaisseaux de guerre. Il combine puissance de frappe, boucliers à toute épreuve, rapidité et capacité avec une compétence unique : après une bataille, il recycle immédiatement une partie du champ de débris. Cependant, il ne parvient pas à s\'en charger après un combat contre des aliens ou des pirates.',
     ],
+
+    // ---- Defense ----
+
     'rocket_launcher' => [
-        'title' => 'Lance-roquettes',
-        'description' => 'Le lance-roquettes constitue une option défensive simple et économique.',
-        'description_long' => 'Votre première ligne de défense de base. Il s’agit de simples installations de lancement au sol qui tirent des missiles conventionnels à tête nucléaire sur des cibles ennemies attaquantes. Comme ils sont peu coûteux à construire et qu\'aucune recherche n\'est requise, ils sont bien adaptés à la défense contre les raids, mais perdent en efficacité contre des attaques à plus grande échelle. Une fois que vous commencez à construire des systèmes d\'armes de défense plus avancés, les lance-roquettes deviennent de simples éléments permettant à vos armes les plus dommageables d\'infliger des dégâts plus importants pendant une période de temps plus longue.
-
-Après une bataille, il y a jusqu\'à 70 % de chances que les installations défensives défaillantes puissent être réutilisées.',
+        'title'            => 'Lanceur de missiles',
+        'description'      => 'Le lanceur de missiles est une façon simple et bon marché de se défendre.',
+        'description_long' => 'Le lanceur de missiles est une façon simple et bon marché de se défendre. Comme il n\'est qu\'une évolution d\'armes balistiques conventionnelles, il n\'a pas besoin de recherche. Ses faibles frais de production permettent de s\'en servir pour la défense contre des petites flottes, par contre au fur et à mesure il perd de son importance. Après il ne sert qu\'à intercepter des missiles. Des rumeurs existent affirmant que les militaires sont en train de développer de nouveaux lanceurs. Les installations de défense sont désactivées dès qu\'elles sont trop endommagées. Après une bataille, jusqu\'à 70% des systèmes endommagés peuvent être réparés.',
     ],
+
     'light_laser' => [
-        'title' => 'Laser léger',
-        'description' => 'Un tir concentré sur une cible avec des photons peut produire des dégâts bien plus importants que les armes balistiques standard.',
-        'description_long' => 'À mesure que la technologie se développait et que des navires plus sophistiqués étaient créés, il fut déterminé qu\'une ligne de défense plus solide était nécessaire pour contrer les attaques. À mesure que la technologie laser progressait, une nouvelle arme a été conçue pour fournir un niveau de défense supérieur. Les lasers légers sont de simples armes au sol qui utilisent des systèmes de ciblage spéciaux pour suivre l\'ennemi et tirer un laser de haute intensité conçu pour traverser la coque de la cible. Afin de rester rentables, ils ont été équipés d\'un système de blindage amélioré, mais l\'intégrité structurelle est la même que celle du lance-roquettes.
-
-Après une bataille, il y a jusqu\'à 70 % de chances que les installations défensives défaillantes puissent être réutilisées.',
+        'title'            => 'Artillerie laser légère',
+        'description'      => 'Le bombardement concentré de photons peut causer des dégâts nettement plus important que les armes balistiques habituelles.',
+        'description_long' => 'Pour pouvoir rivaliser avec les développements énormes de la technologie Vaisseaux, les chercheurs ont dû développer un système de défense capable de battre des vaisseaux plus grands et mieux équipés. C\'est ainsi qu\'est né le laser léger. Le bombardement concentré de photons peut causer des dégâts nettement plus importants que les armes balistiques habituelles. De plus, on l\'a aussi équipé d\'un bouclier plus puissant pour pouvoir résister aux nouvelles classes de vaisseaux. Pour garder les frais de production raisonnables, la structure n\'a pas été renforcée. Le laser léger offre une performance importante par rapport à son faible coût et est donc est très intéressant, même pour des civilisations plus développées. Les installations de défense sont désactivées dès qu\'elles sont trop endommagées. Après une bataille, jusqu\'à 70% des systèmes endommagés peuvent être réparés.',
     ],
+
     'heavy_laser' => [
-        'title' => 'Laser lourd',
-        'description' => 'Le laser lourd est l’évolution logique du laser léger.',
-        'description_long' => 'Le Heavy Laser est une version pratique et améliorée du Light Laser. Étant plus équilibré que le Light Laser avec une composition d’alliage améliorée, il utilise des faisceaux plus puissants et plus denses et des systèmes de ciblage embarqués encore meilleurs.
-
-Après une bataille, il y a jusqu\'à 70 % de chances que les installations défensives défaillantes puissent être réutilisées.',
+        'title'            => 'Artillerie laser lourde',
+        'description'      => 'L\'artillerie lourde au laser est l\'évolution logique de l\'artillerie légère au laser.',
+        'description_long' => 'L\'artillerie lourde au laser est l\'évolution logique de l\'artillerie légère au laser. La structure a été renforcée et améliorée avec de nouveaux matériaux. La structure est donc plus résistante. En même temps, le système d\'énergie et l\'ordinateur de cible ont été aussi améliorés, ce qui permet de concentrer plus d\'énergie sur un objet. Les installations de défense sont désactivées dès qu\'elles sont trop endommagées. Après une bataille jusqu\'à 70% des systèmes endommagés peuvent être réparés.',
     ],
+
     'gauss_cannon' => [
-        'title' => 'Canon Gauss',
-        'description' => 'Le canon Gauss tire des projectiles pesant des tonnes à grande vitesse.',
-        'description_long' => 'Pendant longtemps, les armes à projectiles ont été considérées comme obsolètes dans le sillage de la technologie thermonucléaire et énergétique moderne et en raison du développement de l\'hyperpropulsion et de l\'amélioration du blindage. C\'était jusqu\'à ce que la technologie énergétique exacte qui l\'avait autrefois vieilli l\'aide à retrouver sa position établie.
-Un canon Gauss est une version agrandie de l\'accélérateur de particules. Les missiles extrêmement lourds sont accélérés avec une énorme force électromagnétique et ont des vitesses initiales qui font brûler dans le ciel la saleté entourant le missile. Cette arme est si puissante lorsqu\'elle est tirée qu\'elle crée un bang supersonique. Les armures et boucliers modernes peuvent à peine résister à la force, la cible étant souvent complètement pénétrée par la puissance du missile. Les structures de défense se désactivent dès qu\'elles sont trop endommagées.
-
-Après une bataille, il y a jusqu\'à 70 % de chances que les installations défensives défaillantes puissent être réutilisées.',
+        'title'            => 'Canon de Gauss',
+        'description'      => 'Le canon de Gauss (canon électromagnétique) accélère un projectile pesant des tonnes en consommant une gigantesque quantité d\'énergie.',
+        'description_long' => 'À l\'heure de la fusion nucléaire, de la technologie énergétique, des boucliers toujours plus résistants et des avancées en matière de propulsion hyperespace, on a longtemps pensé que la technologie des armes à projectiles était obsolète. Jusqu\'à ce que justement la technologie énergétique, qui l\'avait autrefois supplantée, l\'aide à retrouver sa place. Un canon de Gauss est un grand accélérateur de particules. Il accélère magnétiquement, avec une dépense énergétique gigantesque, des projectiles pesant des tonnes. Leur vitesse initiale fait brûler les impuretés dans l\'air qu\'ils traversent. Le recul impressionnant du canon fait trembler le sol où il est placé. Même les blindages et les boucliers modernes résistent difficilement à ses projectiles, et il n\'est pas rare qu\'ils transpercent leur cible de bout en bout. Les installations de défense se désactivent dès qu\'elles sont trop endommagées. Après un combat, il y a 70 % de chances que les installations endommagées puissent être réparées.',
     ],
+
     'ion_cannon' => [
-        'title' => 'Canon à ions',
-        'description' => 'Le canon à ions tire un faisceau continu d\'ions accélérés, causant des dégâts considérables aux objets qu\'il frappe.',
-        'description_long' => 'Un canon à ions est une arme qui tire des faisceaux d\'ions (particules chargées positivement ou négativement). Le canon à ions est en fait un type de canon à particules ; seules les particules utilisées sont ionisées. En raison de leurs charges électriques, ils ont également le potentiel de désactiver les appareils électroniques et tout ce qui possède une source d\'énergie électrique ou similaire, en utilisant un phénomène connu sous le nom d\'impulsion électromagetique (effet EMP). Grâce au système de blindage hautement amélioré du canon, ce canon offre une protection améliorée pour vos armes de défense plus grandes et plus destructrices.
-
-Après une bataille, il y a jusqu\'à 70 % de chances que les installations défensives défaillantes puissent être réutilisées.',
+        'title'            => 'Artillerie à ions',
+        'description'      => 'L\'artillerie à ions lance des vagues d\'ions sur une cible, déstabilisant les boucliers et endommageant l\'électronique.',
+        'description_long' => 'Déjà au 20e siècle terrestre, on connaissait la technologie EMP (ElectroMagnetic Pulse), les impulsions électromagnétiques. Elles peuvent créer des tensions électriques de grande amplitude qui déclenchent dans les circuits avoisinants des dysfonctionnements, voir des courts-circuits. 
+À l\'époque, les EMP étaient surtout logés dans des missiles ou des bombes, ou le résultat d\'une explosion atomique. Depuis, les EMP ont été améliorés pour rendre les vaisseaux incapables de manœuvrer et pouvoir ainsi en prendre possession. L\'artillerie à ions est la version la plus moderne des EMP. Elle lance une vague d\'ions (des particules chargées électriquement) sur sa cible, déstabilisant les boucliers et l\'électronique dont les systèmes de survie.
+Les croiseurs et les destructeurs se servent eux aussi de la technologie ions. Cependant, ces armes ont un coût énergétique très élevé, et dans un combat, il est souvent de mise de détruire sa cible, et pas simplement de la paralyser. Les installations de défense se désactivent dès qu\'elles sont trop endommagées. Après une bataille, il y a jusqu\'à 70% de chance que les installations endommagées puissent être réparées.',
     ],
+
     'plasma_turret' => [
-        'title' => 'Tourelle à plasma',
-        'description' => 'Les tourelles à plasma libèrent l\'énergie d\'une éruption solaire et surpassent même le destroyer en termes d\'effet destructeur.',
-        'description_long' => 'L\'un des systèmes d\'armes de défense les plus avancés jamais développés, la tourelle à plasma utilise une grande pile à combustible de réacteur nucléaire pour alimenter un accélérateur électromagnétique qui déclenche une impulsion, ou tore, de plasma. Pendant le fonctionnement, la tourelle à plasma se verrouille d\'abord sur une cible et commence le processus de tir. Une sphère de plasma est créée dans le noyau de la tourelle en surchauffant et en comprimant les gaz, les dépouillant de leurs ions. Une fois que le gaz est surchauffé, comprimé et qu’une sphère de plasma est créée, il est ensuite chargé dans l’accélérateur électromagnétique qui est mis sous tension. Une fois pleinement alimenté, l\'accélérateur est activé, ce qui entraîne le lancement de la sphère de plasma à une vitesse extrêmement élevée vers la cible prévue. Du point de vue de la cible, la boule de plasma bleuâtre qui approche est impressionnante, mais une fois qu\'elle frappe, elle provoque une destruction instantanée.
-
-Les installations défensives se désactivent dès qu\'elles sont trop fortement endommagées. Après une bataille, il y a jusqu\'à 70 % de chances que les installations défensives défaillantes puissent être réutilisées.',
+        'title'            => 'Lanceur de plasma',
+        'description'      => 'Les lanceurs de plasma disposent de la puissance d\'une éruption solaire et peuvent donc être plus destructeurs que les destructeurs eux-mêmes.',
+        'description_long' => 'Les technologies laser et ions ayant été portées à un niveau de perfection ne permettant plus d\'améliorations significatives, les scientifiques trouvèrent un moyen de rendre les défenses encore plus efficaces : en combinant ces deux technologies. Comme dans le cas de la fusion nucléaire, des particules (généralement de deutérium) sont portées à très hautes températures. La technologie des ions permet de charger électriquement ces particules, de les stabiliser, les confiner et les accélérer. La charge de particules devant être projetées est portée à haute température, ionisée, mise sous pression et catapultée dans l\'espace dans une superbe gerbe de flammes bleues.
+Il est probable que l\'équipage du vaisseau ciblé ne soit pas heureux de pouvoir assister à un tel spectacle pyrotechnique.
+Le lanceur de plasma est une des armes les plus menaçantes, mais cette technologie a son prix. 
+Les installations de défense se désactivent dès qu\'elles sont trop endommagées. Après une bataille, il y a jusqu\'à 70% de chance que les installations endommagées puissent être réparées.',
     ],
+
     'small_shield_dome' => [
-        'title' => 'Petit dôme de bouclier',
-        'description' => 'Le petit dôme de bouclier recouvre une planète entière d’un champ capable d’absorber une énorme quantité d’énergie.',
-        'description_long' => 'La colonisation de nouveaux mondes a engendré un nouveau danger : les débris spatiaux. Un gros astéroïde pourrait facilement anéantir le monde et tous ses habitants. Les progrès de la technologie de protection ont fourni aux scientifiques un moyen de développer un bouclier pour protéger une planète entière non seulement des débris spatiaux mais, comme on l’a appris, d’une attaque ennemie. En créant un vaste champ électromagnétique autour de la planète, les débris spatiaux qui auraient normalement détruit la planète ont été déviés et les attaques des empires ennemis ont été contrecarrées. Les premiers générateurs étaient de grande taille et le bouclier offrait une protection modérée, mais on découvrit plus tard que les petits boucliers n\'offraient pas de protection contre les attaques à plus grande échelle. Le petit dôme de bouclier était le prélude à un système de protection planétaire plus puissant et plus avancé à venir.
-
-Après une bataille, il y a jusqu\'à 70 % de chances que les installations défensives défaillantes puissent être réutilisées.',
+        'title'            => 'Petit bouclier',
+        'description'      => 'Le petit bouclier couvre toute une planète avec un champ infranchissable qui peut absorber une quantité énorme d\'énergie.',
+        'description_long' => 'Longtemps avant l\'installation des générateurs de bouclier sur des vaisseaux, existaient déjà des générateurs géants sur la surface des planètes. Ceux-ci permettaient de couvrir les planètes avec des champs de force infranchissables qui pouvaient absorber des dégâts énormes avant de s\'effondrer. Des petites flottes d\'attaques échouent souvent contre ces boucliers. Ces boucliers peuvent être améliorés. Après, on peut même construire un grand bouclier qui est encore plus puissant. Pour chaque planète on ne peut construire qu\'un seul bouclier.',
     ],
+
     'large_shield_dome' => [
-        'title' => 'Grand Dôme Bouclier',
-        'description' => 'L\'évolution du petit dôme de bouclier peut utiliser beaucoup plus d\'énergie pour résister aux attaques.',
-        'description_long' => 'Le Grand Dôme Bouclier est la prochaine étape dans l’avancement des boucliers planétaires, c’est le résultat d’années de travail pour améliorer le Petit Dôme Bouclier. Construits pour résister à un plus grand barrage de tirs ennemis en fournissant un champ électromagnétique plus énergique, les grands dômes offrent une période de protection plus longue avant de s\'effondrer.
+        'title'            => 'Grand bouclier',
+        'description'      => 'L\'amélioration du petit bouclier peut se servir de nettement plus d\'énergie pour se défendre.',
+        'description_long' => 'L\'amélioration du petit bouclier. Il est basé sur la même technologie mais peut se servir de nettement plus d\'énergie pour se défendre.',
+    ],
 
-Après une bataille, il y a jusqu\'à 70 % de chances que les installations défensives défaillantes puissent être réutilisées.',
-    ],
     'anti_ballistic_missile' => [
-        'title' => 'Missiles anti-balistiques',
-        'description' => 'Les missiles antibalistiques détruisent les missiles interplanétaires attaquants.',
-        'description_long' => 'Les missiles antibalistiques (ABM) sont votre seule ligne de défense lorsque vous êtes attaqué par des missiles interplanétaires (IPM) sur votre planète ou votre lune. Lorsqu\'un lancement d\'IPM est détecté, ces missiles s\'arment automatiquement, traitent un code de lancement dans leurs ordinateurs de vol, ciblent l\'IPM entrant et se lancent pour l\'intercepter. Pendant le vol, l\'IPM cible est constamment suivi et des corrections de trajectoire sont appliquées jusqu\'à ce que l\'ABM atteigne la cible et détruise l\'IPM attaquant. Chaque ABM détruit un IPM entrant.',
+        'title'            => 'Missile d\'interception',
+        'description'      => 'Les missiles d\'interception détruisent les missiles interplanétaires adverses.',
+        'description_long' => 'Les missiles d\'interception protègent vos planètes contre les missiles interplanétaires entrant.',
     ],
+
     'interplanetary_missile' => [
-        'title' => 'Missiles interplanétaires',
-        'description' => 'Les missiles interplanétaires détruisent les défenses ennemies.',
-        'description_long' => 'Les missiles interplanétaires (IPM) sont votre arme offensive pour détruire les défenses de votre cible. Utilisant une technologie de suivi de pointe, chaque missile cible un certain nombre de défenses à détruire. Equipés d\'une bombe antimatière, ils délivrent une force destructrice si puissante que les boucliers et les défenses détruits ne peuvent pas être réparés. La seule façon de contrer ces missiles est d’utiliser des ABM.',
+        'title'             => 'Missile interplanétaire',
+        'description'       => 'Les missiles interplanétaires détruisent la défense adverse.',
+        'description_long'  => 'Les missiles interplanétaires détruisent la défense adverse, mais peuvent cependant être détruits par des missiles d\'interception. Les installations de défense détruites par des missiles interplanétaires ne peuvent pas être réparées.',
+        'range_description' => 'Vos missiles interplanétaires ont une portée de :range systèmes.',
     ],
+
+    // ---- Shop Booster Items ----
+
     'kraken' => [
-        'title' => 'KRAKEN',
-        'description' => 'Réduit le temps de construction des bâtiments actuellement en construction de <b>:duration</b>.',
+        'title'       => 'KRAKEN',
+        'description' => 'Réduit le temps de construction des bâtiments en cours de :duration.',
     ],
+
     'detroid' => [
-        'title' => 'DÉTROÏDE',
-        'description' => 'Réduit le temps de construction des contrats de chantier naval actuels de <b>:duration</b>.',
+        'title'       => 'DETROID',
+        'description' => 'Réduit le temps de construction du chantier spatial en cours de :duration.',
     ],
+
     'newtron' => [
-        'title' => 'NEWTRON',
-        'description' => 'Réduit le temps de recherche pour toutes les recherches actuellement en cours de <b>:duration</b>.',
+        'title'       => 'NEWTRON',
+        'description' => 'Réduit le temps de recherche en cours de :duration.',
+    ],
+
+    'booster_metal' => [
+        'title'       => 'Booster Métal',
+        'description' => 'Augmente la production de métal de la planète de :percent% pendant :duration.',
+    ],
+
+    'booster_crystal' => [
+        'title'       => 'Booster Cristal',
+        'description' => 'Augmente la production de cristal de la planète de :percent% pendant :duration.',
+    ],
+
+    'booster_deuterium' => [
+        'title'       => 'Booster Deutérium',
+        'description' => 'Augmente la production de deutérium de la planète de :percent% pendant :duration.',
+    ],
+
+    'fields_planet' => [
+        'title'       => 'Extension Planétaire',
+        'description' => 'Ajoute définitivement :amount cases de terrain supplémentaires sur la planète.',
+    ],
+
+    'fields_moon' => [
+        'title'       => 'Extension Lunaire',
+        'description' => 'Ajoute définitivement :amount cases de terrain supplémentaires sur la lune.',
+    ],
+
+    'moons' => [
+        'title'       => 'M.O.O.N.S.',
+        'description' => 'Génère un champ de débris artificiel et tente une création de lune avec 20% de chances.',
+    ],
+
+    'pack_metal' => [
+        'title'       => 'Pack Métal',
+        'description' => 'Remplit instantanément vos hangars de stockage de métal au maximum.',
+    ],
+
+    'pack_crystal' => [
+        'title'       => 'Pack Cristal',
+        'description' => 'Remplit instantanément vos hangars de stockage de cristal au maximum.',
+    ],
+
+    'pack_deuterium' => [
+        'title'       => 'Pack Deutérium',
+        'description' => 'Remplit instantanément vos réservoirs de stockage de deutérium au maximum.',
+    ],
+
+    'relocate' => [
+        'title'       => 'Déménagement de planète',
+        'description' => 'Téléporte la planète vers de nouvelles coordonnées dans la galaxie.',
+    ],
+
+    'merchant_call' => [
+        'title'       => 'Appel du Marchand',
+        'description' => 'Invoque immédiatement le Marchand de ressources avec des taux de change actualisés.',
     ],
 ];

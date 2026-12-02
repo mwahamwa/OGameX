@@ -9,14 +9,14 @@ ogame.chat = {
     connecting: false,
     playerId: null,
     associationId: null,
-    data: {association: {}},
+    data: { association: {} },
     playernames: {},
     playerList: null,
     isLoadingPlayerList: false,
     playerListSelector: new Array,
     initConnection: function () {
         var c = ogame.chat;
-        if (c.connecting || c.connected || c.isMobile) {
+        if (c.connecting || c.connected || c.isMobile || !c.playerId) {
             return;
         }
         c.connecting = true;
@@ -99,7 +99,7 @@ ogame.chat = {
         $(".chat").on("click", ".sys_msg", function (f) {
             var h = $(this).data("foreign-player-id");
             var g = $(this).data("foreign-association-id");
-            var a = {playerId: h, associationId: g, ajax: 1};
+            var a = { playerId: h, associationId: g, ajax: 1 };
             console.log('chatLoadMoreMessages()');
             $.ajax({
                 url: chatUrlLoadMoreMessages,
@@ -166,9 +166,9 @@ ogame.chat = {
             return
         }
         if (u > 0) {
-            var w = {playerId: u, text: n, mode: 1, ajax: 1}
+            var w = { playerId: u, text: n, mode: 1, ajax: 1 }
         } else {
-            var w = {associationId: r, text: n, mode: 3, ajax: 1}
+            var w = { associationId: r, text: n, mode: 3, ajax: 1 }
         }
         if (typeof m !== "undefined" && typeof m.id !== "undefined") {
             w.msg2reply = m.id
@@ -190,7 +190,7 @@ ogame.chat = {
 
         function q(a) {
             if (typeof a.refAuthor !== "undefined" && typeof a.refContent !== "undefined") {
-                $refData = {author: a.refAuthor, text: a.refContent}
+                $refData = { author: a.refAuthor, text: a.refContent }
             } else {
                 $refData = 0
             }
@@ -231,7 +231,7 @@ ogame.chat = {
     messageReceived: function (h) {
         var g = ogame.chat;
         if (typeof h.refAuthor !== "undefined" && typeof h.refText !== "undefined") {
-            $refData = {author: h.refAuthor, text: h.refText}
+            $refData = { author: h.refAuthor, text: h.refText }
         } else {
             $refData = 0
         }
@@ -354,7 +354,7 @@ ogame.chat = {
         } else {
             o = $(p).attr("data-playerId")
         }
-        var k = {playerId: o, mode: 2, ajax: 1, updateUnread: (h ? 1 : 0)};
+        var k = { playerId: o, mode: 2, ajax: 1, updateUnread: (h ? 1 : 0) };
         if (typeof n == "number") {
             k.msg2reply = n
         }
@@ -393,7 +393,7 @@ ogame.chat = {
         } else {
             p = $(o).attr("data-associationid")
         }
-        var k = {associationId: p, mode: 4, ajax: 1, updateUnread: (h ? 1 : 0)};
+        var k = { associationId: p, mode: 4, ajax: 1, updateUnread: (h ? 1 : 0) };
         if (typeof n == "number") {
             k.msg2reply = n
         }
@@ -454,7 +454,7 @@ ogame.chat = {
         }
         var k = h.children(".msg_head").find(".msg_date").html();
         var f = h.find(".msg_content").html();
-        var g = {date: k, text: f};
+        var g = { date: k, text: f };
         return g
     },
     addChatItem: function (F, x, B, D, v, A, r) {
@@ -560,7 +560,7 @@ ogame.chat = {
     },
     getVisibleChats: function () {
         if (typeof visibleChats == "undefined") {
-            visibleChats = {chatbar: false, players: [], associations: []}
+            visibleChats = { chatbar: false, players: [], associations: [] }
         }
         return visibleChats
     },
@@ -645,7 +645,7 @@ ogame.chat = {
                 $.ajax({
                     type: "POST",
                     url: "/chat/visibility",
-                    data: {from: playerId, to: e, showState: 0},
+                    data: { from: playerId, to: e, showState: 0 },
                     success: function (a) {
                     },
                     error: function (c, a, b) {
@@ -660,7 +660,7 @@ ogame.chat = {
                 $.ajax({
                     type: "POST",
                     url: "/chat/visibility",
-                    data: {from: playerId, to: b, showState: 1},
+                    data: { from: playerId, to: b, showState: 1 },
                     success: function (a) {
                     },
                     error: function (a, e, f) {
@@ -684,8 +684,9 @@ ogame.chat = {
             bigChatLink = ""
         }
         if (bigChatLink == b) {
-            if ($.cookie("maximizeId") !== null) {
-                $("#chatMsgList .msg[data-playerId=" + $.cookie("maximizeId") + "]").trigger("click")
+            var maximizeId = $.cookie("maximizeId");
+            if (maximizeId !== null && typeof maximizeId !== "undefined" && String(maximizeId).trim() !== "" && String(maximizeId) !== "null") {
+                $("#chatMsgList .msg[data-playerId=\"" + String(maximizeId).replace(/"/g, '\\"') + "\"]").trigger("click")
             }
         }
         $.cookie("maximizeId", null)
@@ -755,7 +756,8 @@ ogame.chat = {
         return h
     },
     createMoreBox: function (d) {
-        var c = $('<li class="chat_bar_list_item ' + d + '">' + chatLoca.MORE_USERS + '<span class="icon icon_close fright"></span></li>');
+        var moreUsersText = (typeof chatLoca !== "undefined" && chatLoca.MORE_USERS !== undefined) ? chatLoca.MORE_USERS : 'More';
+        var c = $('<li class="chat_bar_list_item ' + d + '">' + moreUsersText + '<span class="icon icon_close fright"></span></li>');
         c.prepend($('<div class="chat_box"><ul class="more_items clearfix"></ul></div>'));
         return c
     },
@@ -1039,10 +1041,10 @@ ogame.chat = {
         if (c.hasClass("mCustomScrollbar")) {
             c.mCustomScrollbar("update")
         } else {
-            c.mCustomScrollbar({theme: "ogame"})
+            c.mCustomScrollbar({ theme: "ogame" })
         }
         if (d !== true) {
-            c.mCustomScrollbar("scrollTo", "bottom", {scrollInertia: 0})
+            c.mCustomScrollbar("scrollTo", "bottom", { scrollInertia: 0 })
         }
         c.each(function () {
             if ($(this).height() + "px" == $(this).css("max-height")) {
@@ -1051,7 +1053,7 @@ ogame.chat = {
         })
     },
     updateVisibleState: function () {
-        var b = {chatbar: false, players: [], associations: []};
+        var b = { chatbar: false, players: [], associations: [] };
         $(".chat_bar_list>.chat_bar_list_item").each(function () {
             var a = $(this);
             if (a.attr("id") === "chatBarPlayerList" && a.children(".cb_playerlist_box").is(":visible")) {
@@ -1066,7 +1068,7 @@ ogame.chat = {
                 }
             }
         });
-        $.cookie("visibleChats", JSON.stringify(b), {expires: 7})
+        $.cookie("visibleChats", JSON.stringify(b), { expires: 7 })
     },
     showPlayerList: function (d) {
         var c = ogame.chat;
@@ -1101,34 +1103,35 @@ ogame.chat = {
                     }
 
                     // Build the HTML for the player list matching original game structure
+                    var l = (typeof locaKeys !== 'undefined' && locaKeys) ? locaKeys : {};
                     var html = '<div class="js_playerlist pl_container contentbox fleft">';
-                    html += '<h2 class="header"><span class="c-right"></span><span class="c-left"></span>Player list</h2>';
+                    html += '<h2 class="header"><span class="c-right"></span><span class="c-left"></span>' + (l.playerList || 'Player list') + '</h2>';
                     html += '<div class="content">';
 
                     // Filter checkboxes
                     html += '<form id="playerlistFilters">';
-                    html += '<p class="overlay pl_filter_title">Filter by:</p>';
+                    html += '<p class="overlay pl_filter_title">' + (l.filterBy || 'Filter by:') + '</p>';
                     html += '<fieldset class="pl_filter_set">';
-                    html += '<input id="filteronline" class="fleft" type="checkbox"><label for="filteronline" class="pl_filter">Online chats </label>';
+                    html += '<input id="filteronline" class="fleft" type="checkbox"><label for="filteronline" class="pl_filter">' + (l.onlineChats || 'Online chats') + ' </label>';
                     html += '</fieldset>';
                     html += '<fieldset class="pl_filter_set">';
-                    html += '<input id="filterchatactive" class="fleft" type="checkbox"><label for="filterchatactive" class="pl_filter">Active chats </label>';
+                    html += '<input id="filterchatactive" class="fleft" type="checkbox"><label for="filterchatactive" class="pl_filter">' + (l.activeChats || 'Active chats') + ' </label>';
                     html += '</fieldset>';
                     html += '</form>';
 
                     // Buddies section
                     html += '<div class="playerlist_box js_accordion" style="overflow: hidden;">';
-                    html += '<h3>Buddies</h3>';
+                    html += '<h3>' + (l.buddies || 'Buddies') + '</h3>';
                     html += '<div>';
                     html += '<div class="playerlist_top_box"></div>';
                     html += '<div class="scrollContainer"><ul class="playerlist">';
 
                     if (response.success && response.buddies && response.buddies.length > 0) {
-                        response.buddies.forEach(function(buddy, index) {
+                        response.buddies.forEach(function (buddy, index) {
                             html += playerItem(buddy, index, buddy.hasActiveChat ? 'on' : 'off', buddy.isOnline ? 'on' : 'off');
                         });
                     } else {
-                        html += '<li class="no_buddies">No buddies</li>';
+                        html += '<li class="no_buddies">' + (l.noBuddies || 'No buddies') + '</li>';
                     }
 
                     html += '</ul></div></div></div>';
@@ -1136,12 +1139,12 @@ ogame.chat = {
                     // Alliance section
                     if (response.alliance) {
                         html += '<div class="playerlist_box js_accordion" style="overflow: hidden;">';
-                        html += '<h3>Alliance</h3>';
+                        html += '<h3>' + (l.alliance || 'Alliance') + '</h3>';
                         html += '<div>';
                         html += '<div class="playerlist_top_box">';
                         html += '<div class="playerlist openAssociationChat" data-associationid="' + response.alliance.id + '">';
                         html += '<span title="" class="playerstatus tooltip blank"></span>';
-                        html += '<span style="color: orange">Alliance Chat</span>';
+                        html += '<span style="color: orange">' + (l.allianceChat || 'Alliance Chat') + '</span>';
                         html += '<span class="new_msg_count noMessage" data-new-messages="0" data-associationid="' + response.alliance.id + '">0</span>';
                         html += '<span class="chatstatus cs_active fright"></span>';
                         html += '</div>';
@@ -1149,7 +1152,7 @@ ogame.chat = {
                         html += '<div class="scrollContainer"><ul class="playerlist">';
 
                         if (response.allianceMembers && response.allianceMembers.length > 0) {
-                            response.allianceMembers.forEach(function(member, index) {
+                            response.allianceMembers.forEach(function (member, index) {
                                 html += playerItem(member, index, member.hasActiveChat ? 'on' : 'off', member.isOnline ? 'on' : 'off');
                             });
                         }
@@ -1160,12 +1163,12 @@ ogame.chat = {
                     // Strangers section
                     if (response.recentPartners && response.recentPartners.length > 0) {
                         html += '<div class="playerlist_box js_accordion" style="overflow: hidden;">';
-                        html += '<h3>Strangers</h3>';
+                        html += '<h3>' + (l.strangers || 'Strangers') + '</h3>';
                         html += '<div>';
                         html += '<div class="playerlist_top_box"></div>';
                         html += '<div class="scrollContainer"><ul class="playerlist">';
 
-                        response.recentPartners.forEach(function(partner, index) {
+                        response.recentPartners.forEach(function (partner, index) {
                             html += playerItem(partner, index, 'on', 'off', true);
                         });
 
@@ -1184,7 +1187,8 @@ ogame.chat = {
                 error: function (f, a, b) {
                     console.error('showPlayerList() - Error loading buddies:', a, b);
                     c.isLoadingPlayerList = false;
-                    c.playerList = '<div class="content"><p>Error loading buddies</p></div>';
+                    var errTxt = (typeof locaKeys !== 'undefined' && locaKeys && locaKeys.errorLoadingBuddies) ? locaKeys.errorLoadingBuddies : 'Error loading buddies';
+                    c.playerList = '<div class="content"><p>' + errTxt + '</p></div>';
                     c._showPlayerList()
                 }
             })
@@ -1197,5 +1201,79 @@ ogame.chat = {
         $.each(b.playerListSelector, function (a, d) {
             $(d).html(b.playerList)
         })
+    },
+    reportMessage: function (messageId, $btn) {
+        var reportUrl = typeof chatReportUrl !== 'undefined' ? chatReportUrl : '/chat/report';
+        var question = (typeof chatLoca !== 'undefined' && chatLoca.REPORT_CONFIRM)
+            ? chatLoca.REPORT_CONFIRM
+            : 'Do you really want to report this message to a game operator?';
+        var csrfToken = typeof token !== 'undefined'
+            ? token
+            : ($('meta[name="csrf-token"]').attr('content') || '');
+        var attentionTitle = (typeof LocalizationStrings !== 'undefined' && LocalizationStrings.attention)
+            ? LocalizationStrings.attention
+            : 'Caution';
+        var yesLabel = (typeof LocalizationStrings !== 'undefined' && LocalizationStrings.yes)
+            ? LocalizationStrings.yes
+            : 'Yes';
+        var noLabel = (typeof LocalizationStrings !== 'undefined' && LocalizationStrings.no)
+            ? LocalizationStrings.no
+            : 'No';
+
+        var submitReport = function () {
+            $.ajax({
+                url: reportUrl,
+                type: 'POST',
+                dataType: 'json',
+                data: {
+                    _token: csrfToken,
+                    message_id: messageId
+                },
+                success: function (data) {
+                    if (data && data.newAjaxToken) {
+                        if (typeof token !== 'undefined') {
+                            token = data.newAjaxToken;
+                        }
+                        window.token = data.newAjaxToken;
+                        $('meta[name="csrf-token"]').attr('content', data.newAjaxToken);
+                    }
+                    var msg = (data && data.message)
+                        ? data.message
+                        : ((typeof chatLoca !== 'undefined' && chatLoca.REPORT_SUCCESS) ? chatLoca.REPORT_SUCCESS : 'Message has been reported to the administration.');
+                    if (typeof fadeBox === 'function') {
+                        fadeBox(msg, false);
+                    }
+                    if ($btn && $btn.length) {
+                        $btn.hide();
+                    }
+                },
+                error: function (jqXHR) {
+                    var errMsg = (jqXHR.responseJSON && jqXHR.responseJSON.message)
+                        ? jqXHR.responseJSON.message
+                        : 'Failed to report message.';
+                    if (typeof fadeBox === 'function') {
+                        fadeBox(errMsg, true);
+                    }
+                }
+            });
+        };
+
+        if (typeof errorBoxDecision === 'function') {
+            errorBoxDecision(attentionTitle, question, yesLabel, noLabel, submitReport);
+        } else if (window.confirm(question)) {
+            submitReport();
+        }
     }
 };
+if (typeof $ !== 'undefined') {
+    $(document).off('click.chatReport').on('click.chatReport', '.chat_report_btn', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var $btn = $(this);
+        var messageId = parseInt($btn.closest('.chat_msg').attr('data-chat-id'), 10);
+        if (!messageId || isNaN(messageId)) {
+            return;
+        }
+        ogame.chat.reportMessage(messageId, $btn);
+    });
+}

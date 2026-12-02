@@ -1,7 +1,6 @@
 <?php
 
 return [
-    // Foutmeldingen
     'error' => [
         'cannot_send_to_self' => 'Je kunt geen buddyverzoek naar jezelf sturen.',
         'user_not_found' => 'Gebruiker niet gevonden.',
@@ -24,8 +23,6 @@ return [
         'search_too_short' => 'Te weinig tekens! Voer minimaal 2 tekens in.',
         'invalid_action' => 'Ongeldige actie',
     ],
-
-    // Succesmeldingen
     'success' => [
         'request_sent' => 'Buddyverzoek succesvol verzonden!',
         'request_cancelled' => 'Buddyverzoek succesvol geannuleerd.',
@@ -37,8 +34,6 @@ return [
         'player_ignored' => 'Speler succesvol genegeerd!',
         'player_unignored' => 'Speler niet meer genegeerd.',
     ],
-
-    // UI-labels en titels
     'ui' => [
         'page_title' => 'Buddy\'s',
         'my_buddies' => 'Mijn buddy\'s',
@@ -69,8 +64,6 @@ return [
         'buddy_request_to_player' => 'Buddyverzoek aan speler',
         'ignore_player_title' => 'Speler negeren',
     ],
-
-    // Acties
     'action' => [
         'accept_request' => 'Buddyverzoek accepteren',
         'reject_request' => 'Buddyverzoek weigeren',
@@ -82,8 +75,6 @@ return [
         'remove_from_ignore' => 'Verwijderen van negeerlijst',
         'report_message' => 'Dit bericht melden bij een speloperator?',
     ],
-
-    // Tabelkoppen
     'table' => [
         'id' => 'ID',
         'name' => 'Naam',
@@ -93,8 +84,6 @@ return [
         'coords' => 'Coördinaten',
         'actions' => 'Acties',
     ],
-
-    // Algemeen
     'common' => [
         'yes' => 'ja',
         'no' => 'Nee',

@@ -1,0 +1,521 @@
+/* OGameX Modern Lobby Outgame Stylesheet */
+
+html,
+body.lobby-page {
+    min-height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #050910;
+    color: #c8d6e5;
+    font-family: Verdana, Arial, Helvetica, sans-serif;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+body.lobby-page {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    background-image:
+        linear-gradient(180deg, rgba(4, 9, 16, 0.45) 0%, rgba(4, 9, 16, 0.25) 45%, rgba(4, 9, 16, 0.85) 100%),
+        url("/img/outgame/73dd4d54cf59c3aa92e6fcce6e462a.jpg");
+    background-repeat: no-repeat;
+    background-position: center 20%;
+    background-size: cover;
+    background-attachment: fixed;
+    overflow-x: hidden;
+}
+
+body.lobby-page *,
+body.lobby-page *::before,
+body.lobby-page *::after {
+    box-sizing: border-box;
+}
+
+/* Reset any legacy input/label styles when inside lobby shell */
+body.lobby-page label {
+    background: none;
+    padding: 0;
+    margin: 0 0 6px 0;
+    display: block;
+    color: #d7e5f3;
+    font-weight: 700;
+    font-size: 12px;
+    line-height: 1.3;
+}
+
+/* Top bar */
+.lobby-topbar {
+    width: 100%;
+    background: rgba(7, 12, 20, 0.92);
+    border-bottom: 1px solid #1e2f42;
+    backdrop-filter: blur(8px);
+    position: relative;
+    z-index: 20;
+}
+
+.lobby-topbar-inner {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 0 20px;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.lobby-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    text-decoration: none;
+    color: #ffffff;
+}
+
+.lobby-brand:hover {
+    text-decoration: none;
+}
+
+.lobby-brand-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #5bb0e6, #132a42 72%);
+    border: 1px solid #5bb0e6;
+    box-shadow: 0 0 10px rgba(91, 176, 230, 0.45);
+    flex-shrink: 0;
+}
+
+.lobby-brand-name {
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: 1.2px;
+    color: #e6eff8;
+    text-transform: uppercase;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+.lobby-brand-name span {
+    color: #5bb0e6;
+}
+
+.lobby-universe-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(29, 53, 77, 0.75);
+    border: 1px solid #35587c;
+    color: #9ec5e6;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.lobby-topnav {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.lobby-topnav a {
+    color: #9cb4c9;
+    text-decoration: none;
+    font-size: 11px;
+    font-weight: 700;
+    transition: color 0.15s ease;
+}
+
+.lobby-topnav a:hover {
+    color: #ffffff;
+    text-decoration: none;
+}
+
+.lobby-lang-quick {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding-left: 12px;
+    border-left: 1px solid #24384e;
+}
+
+.lobby-lang-quick a {
+    color: #7d96ae;
+    font-weight: 400;
+    padding: 2px 5px;
+    border-radius: 3px;
+}
+
+.lobby-lang-quick a.active {
+    color: #ffffff;
+    font-weight: 700;
+    background: rgba(91, 176, 230, 0.18);
+    border: 1px solid rgba(91, 176, 230, 0.4);
+}
+
+/* Main Stage */
+.lobby-main {
+    flex: 1 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    padding: 28px 20px 36px;
+}
+
+.lobby-stage {
+    width: 100%;
+    max-width: 1160px;
+    display: grid;
+    grid-template-columns: 270px minmax(360px, 430px) 270px;
+    align-items: end;
+    justify-content: center;
+    gap: 32px;
+}
+
+/* Side glass/steel cards (About + Links) */
+.lobby-side-card {
+    background: linear-gradient(180deg, rgba(20, 35, 50, 0.92) 0%, rgba(9, 16, 25, 0.96) 100%);
+    border: 1px solid #2b4560;
+    border-radius: 3px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+}
+
+.lobby-side-card-header {
+    background: linear-gradient(180deg, rgba(35, 58, 80, 0.95) 0%, rgba(20, 34, 48, 0.95) 100%);
+    border-bottom: 1px solid #2c4763;
+    padding: 9px 14px;
+    color: #d7e7f7;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.lobby-side-card-body {
+    padding: 14px;
+    color: #b4c8db;
+    font-size: 11px;
+    line-height: 1.55;
+}
+
+.lobby-side-card-body p {
+    margin: 0 0 10px 0;
+}
+
+.lobby-side-card-body p:last-child {
+    margin-bottom: 0;
+}
+
+.lobby-side-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+}
+
+.lobby-pill-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 3px;
+    background: rgba(13, 24, 36, 0.85);
+    border: 1px solid #304d6a;
+    color: #8abce6;
+    font-size: 11px;
+    font-weight: 700;
+    text-decoration: none;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.lobby-pill-link:hover {
+    border-color: #5bb0e6;
+    color: #ffffff;
+    background: rgba(34, 58, 82, 0.9);
+    text-decoration: none;
+}
+
+.lobby-links-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 12px;
+}
+
+.lobby-link-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: #8abce6;
+    font-size: 11px;
+    font-weight: 700;
+    text-decoration: none;
+    transition: color 0.15s ease;
+}
+
+.lobby-link-item:hover {
+    color: #ffffff;
+    text-decoration: underline;
+}
+
+.lobby-link-item svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    opacity: 0.85;
+}
+
+/* Central Tabbed Auth Card */
+.lobby-auth-card {
+    background: linear-gradient(180deg, #1b3045 0%, #101f2f 58%, #0a141f 100%);
+    border: 1px solid #2e4a66;
+    border-radius: 3px;
+    box-shadow: 0 20px 55px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+    width: 100%;
+    align-self: center;
+}
+
+.lobby-auth-tabs {
+    display: flex;
+    width: 100%;
+    border-bottom: 1px solid #274059;
+    background: #081018;
+}
+
+.lobby-auth-tab {
+    flex: 1;
+    appearance: none;
+    border: none;
+    border-top: 2px solid transparent;
+    background: #081018;
+    color: #8ca4ba;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 14px 12px;
+    cursor: pointer;
+    text-align: center;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.lobby-auth-tab:hover {
+    color: #ffffff;
+    background: #11202e;
+}
+
+.lobby-auth-tab.active {
+    background: #1b3045;
+    color: #ffffff;
+    border-top-color: #5bb0e6;
+}
+
+.lobby-auth-body {
+    padding: 26px 32px 28px;
+}
+
+.lobby-auth-pane {
+    display: none;
+}
+
+.lobby-auth-pane.active {
+    display: block;
+}
+
+.lobby-field {
+    margin-bottom: 16px;
+}
+
+body.lobby-page .lobby-input,
+body.lobby-page .lobby-select {
+    width: 100%;
+    height: 38px;
+    padding: 6px 12px;
+    background: #ffffff;
+    background-image: none;
+    border: 1px solid #3f5d79;
+    border-radius: 3px;
+    color: #16222f;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 24px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+body.lobby-page .lobby-input:focus,
+body.lobby-page .lobby-select:focus {
+    outline: none;
+    border-color: #5bb0e6;
+    box-shadow: 0 0 0 3px rgba(91, 176, 230, 0.28);
+    color: #0d1620;
+}
+
+.lobby-terms-note {
+    margin: 10px 0 18px;
+    color: #a9bfd4;
+    font-size: 11px;
+    line-height: 1.45;
+    text-align: center;
+}
+
+.lobby-terms-note a {
+    color: #6db9ee;
+    text-decoration: underline;
+}
+
+.lobby-terms-note a:hover {
+    color: #ffffff;
+}
+
+body.lobby-page .lobby-submit-btn {
+    width: 100%;
+    height: 44px;
+    padding: 0 18px;
+    border: 1px solid #79d126;
+    border-radius: 4px;
+    background: linear-gradient(180deg, #74cb1f 0%, #3d9106 100%);
+    background-image: linear-gradient(180deg, #74cb1f 0%, #3d9106 100%);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 4px 16px rgba(67, 152, 10, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    cursor: pointer;
+    transition: filter 0.15s ease, transform 0.08s ease;
+}
+
+body.lobby-page .lobby-submit-btn:hover {
+    filter: brightness(1.08);
+    color: #ffffff;
+}
+
+body.lobby-page .lobby-submit-btn:active {
+    transform: translateY(1px);
+}
+
+.lobby-alert {
+    background: rgba(192, 57, 43, 0.22);
+    border: 1px solid #e74c3c;
+    border-radius: 3px;
+    color: #ffb8b0;
+    padding: 9px 12px;
+    margin-bottom: 16px;
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+.lobby-alert p {
+    margin: 0;
+}
+
+.lobby-alert p + p {
+    margin-top: 4px;
+}
+
+.lobby-helper-row {
+    margin-top: 12px;
+    text-align: center;
+    font-size: 11px;
+    color: #8ca4ba;
+}
+
+.lobby-helper-row a {
+    color: #6db9ee;
+    text-decoration: underline;
+}
+
+.lobby-twofactor-wrap {
+    width: 100%;
+    max-width: 440px;
+}
+
+/* Footer */
+.lobby-footer {
+    width: 100%;
+    background: rgba(5, 9, 15, 0.94);
+    border-top: 1px solid #182738;
+    padding: 14px 20px 16px;
+    text-align: center;
+    font-size: 11px;
+    color: #7c94ab;
+}
+
+.lobby-footer-links,
+.lobby-footer-langs {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-bottom: 6px;
+}
+
+.lobby-footer a {
+    color: #7fa7ca;
+    text-decoration: none;
+}
+
+.lobby-footer a:hover {
+    color: #ffffff;
+    text-decoration: underline;
+}
+
+.lobby-footer-langs a.active {
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.lobby-footer-copy {
+    margin: 6px 0 0;
+    color: #5c7288;
+    font-size: 10px;
+}
+
+/* Responsive adjustments */
+@media screen and (max-width: 1020px) {
+    .lobby-stage {
+        grid-template-columns: minmax(300px, 440px);
+        align-items: stretch;
+        gap: 20px;
+    }
+
+    .lobby-auth-card {
+        order: 1;
+    }
+
+    .lobby-info-card {
+        order: 2;
+    }
+
+    .lobby-links-card {
+        order: 3;
+    }
+}
+
+@media screen and (max-width: 600px) {
+    .lobby-topbar-inner {
+        padding: 0 12px;
+        height: auto;
+        min-height: 46px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+    }
+
+    .lobby-lang-quick {
+        display: none;
+    }
+
+    .lobby-main {
+        padding: 18px 12px 24px;
+    }
+
+    .lobby-auth-body {
+        padding: 20px 18px 22px;
+    }
+}

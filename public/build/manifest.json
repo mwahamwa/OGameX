@@ -1,6 +1,6 @@
 {
   "resources/css/ingame.css": {
-    "file": "assets/ingame-C9U8U3hi.css",
+    "file": "assets/ingame-D5inGPQk.css",
     "name": "ingame",
     "names": [
       "ingame.css"
@@ -9,7 +9,7 @@
     "isEntry": true
   },
   "resources/css/outgame.css": {
-    "file": "assets/outgame-Bd4b_3cr.css",
+    "file": "assets/outgame-DsP9bNkX.css",
     "name": "outgame",
     "names": [
       "outgame.css"
@@ -18,13 +18,23 @@
     "isEntry": true
   },
   "resources/js/ingame.js": {
-    "file": "assets/ingame-cd753160.js",
+    "file": "assets/ingame-a131b606.js",
     "src": "resources/js/ingame.js",
     "isEntry": true
   },
   "resources/js/outgame.js": {
-    "file": "assets/outgame-10de045b.js",
+    "file": "assets/outgame-bc492a55.js",
     "src": "resources/js/outgame.js",
+    "isEntry": true
+  },
+  "resources/js/techtree.js": {
+    "file": "assets/techtree-b32c5fcf.js",
+    "src": "resources/js/techtree.js",
+    "isEntry": true
+  },
+  "resources/js/realtime.js": {
+    "file": "assets/realtime-ffbbbf69.js",
+    "src": "resources/js/realtime.js",
     "isEntry": true
   }
 }

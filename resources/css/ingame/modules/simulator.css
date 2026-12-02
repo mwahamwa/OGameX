@@ -1,0 +1,597 @@
+#simulatorWrapper {
+    color: #848484;
+    padding: 12px;
+    font-size: 11px;
+    box-sizing: border-box;
+    width: 100%;
+}
+
+.simulator-header {
+    background: #161c21;
+    border: 1px solid #242a31;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-radius: 3px;
+}
+
+.simulator-header h2 {
+    color: #6f9fc8;
+    font-size: 14px;
+    font-weight: bold;
+    margin: 0;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.simulator-target-info {
+    color: #9c9c9c;
+    font-size: 11px;
+}
+
+.simulator-target-info strong {
+    color: #d29d00;
+}
+
+.sim-global-actions {
+    background: #161c21;
+    border: 1px solid #242a31;
+    padding: 8px 12px;
+    margin-bottom: 14px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    border-radius: 3px;
+}
+
+.sim-btn-action {
+    background: #1e2832;
+    border: 1px solid #36485a;
+    color: #a3c2e0;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 5px 12px;
+    cursor: pointer;
+    border-radius: 3px;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    user-select: none;
+}
+
+.sim-btn-action:hover {
+    background: #2b3a4a;
+    border-color: #6f9fc8;
+    color: #fff;
+    box-shadow: 0 0 6px rgba(111, 159, 200, 0.4);
+}
+
+.sim-btn-action.sim-btn-swap {
+    border-color: #d29d00;
+    color: #ffd040;
+}
+
+.sim-btn-action.sim-btn-swap:hover {
+    background: #3a3215;
+    border-color: #ffdb60;
+    color: #fff;
+    box-shadow: 0 0 6px rgba(210, 157, 0, 0.5);
+}
+
+.sim-btn-action.sim-btn-danger {
+    border-color: #702626;
+    color: #e07070;
+}
+
+.sim-btn-action.sim-btn-danger:hover {
+    background: #381818;
+    border-color: #b73838;
+    color: #fff;
+    box-shadow: 0 0 6px rgba(183, 56, 56, 0.4);
+}
+
+.simulator-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-bottom: 16px;
+}
+
+.simulator-col {
+    background: #111519;
+    border: 1px solid #242a31;
+    padding: 14px;
+    border-radius: 3px;
+    display: flex;
+    flex-direction: column;
+}
+
+.simulator-col-title {
+    font-size: 13px;
+    font-weight: bold;
+    color: #557a95;
+    border-bottom: 1px solid #242a31;
+    padding-bottom: 6px;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.simulator-col-attacker .simulator-col-title {
+    color: #73a434;
+}
+
+.simulator-col-defender .simulator-col-title {
+    color: #b73838;
+}
+
+.sim-btn-xs {
+    background: #253341;
+    border: 1px solid #3a4c5e;
+    color: #9cbcdb;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 2px 7px;
+    cursor: pointer;
+    border-radius: 2px;
+    transition: all 0.15s ease;
+}
+
+.sim-btn-xs:hover {
+    background: #34485c;
+    border-color: #6f9fc8;
+    color: #fff;
+}
+
+.sim-section-header {
+    background: #181e24;
+    color: #8da4be;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 6px 10px;
+    margin-top: 14px;
+    margin-bottom: 8px;
+    border-left: 3px solid #6f9fc8;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-radius: 0 2px 2px 0;
+}
+
+/* Resources row */
+.sim-resource-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.sim-resource-item {
+    background: #161c21;
+    border: 1px solid #232a32;
+    padding: 5px 8px;
+    text-align: center;
+    border-radius: 2px;
+}
+
+.sim-resource-item label {
+    display: block;
+    font-size: 10px;
+    color: #9c9c9c;
+    margin-bottom: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sim-resource-item input {
+    width: 100%;
+    box-sizing: border-box;
+    background: #0d1013;
+    border: 1px solid #333d47;
+    color: #f2f2f2;
+    text-align: right;
+    font-weight: bold;
+    font-size: 11px;
+    padding: 3px 6px;
+    border-radius: 2px;
+    transition: border-color 0.15s ease;
+}
+
+.sim-resource-item input:focus {
+    border-color: #6f9fc8;
+    outline: none;
+}
+
+/* Tech row */
+.sim-tech-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.sim-tech-item {
+    background: #161c21;
+    border: 1px solid #232a32;
+    padding: 5px 6px;
+    text-align: center;
+    border-radius: 2px;
+}
+
+.sim-tech-item label {
+    display: block;
+    font-size: 10px;
+    color: #9c9c9c;
+    margin-bottom: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sim-tech-input-wrap {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    margin-bottom: 4px;
+}
+
+.sim-tech-item input {
+    width: 48px;
+    background: #0d1013;
+    border: 1px solid #333d47;
+    color: #f2f2f2;
+    text-align: center;
+    font-weight: bold;
+    font-size: 11px;
+    padding: 2px 4px;
+    border-radius: 2px;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease;
+}
+
+.sim-tech-item input:focus {
+    border-color: #6f9fc8;
+    outline: none;
+}
+
+.sim-tech-presets {
+    display: flex;
+    justify-content: center;
+    gap: 2px;
+}
+
+.sim-tech-preset-btn {
+    background: #0d1013;
+    border: 1px solid #242a31;
+    color: #778899;
+    font-size: 9px;
+    padding: 1px 4px;
+    cursor: pointer;
+    border-radius: 2px;
+    line-height: 12px;
+    user-select: none;
+    transition: all 0.1s ease;
+}
+
+.sim-tech-preset-btn:hover {
+    background: #253341;
+    border-color: #6f9fc8;
+    color: #fff;
+}
+
+/* Units list & items */
+.sim-unit-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.sim-unit-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #14191e;
+    border: 1px solid #1e2630;
+    border-radius: 2px;
+    padding: 5px 8px;
+    min-height: 38px;
+    box-sizing: border-box;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.sim-unit-item:hover {
+    background: #182028;
+    border-color: #2e3a47;
+}
+
+.sim-unit-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.sim-unit-icon {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 2px;
+    overflow: hidden;
+}
+
+.sim-unit-icon img {
+    display: block;
+}
+
+.sim-unit-name {
+    font-size: 11px;
+    font-weight: 500;
+    color: #c0c8d0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.sim-unit-name:hover {
+    color: #fff;
+    text-decoration: underline;
+}
+
+.sim-unit-available {
+    font-size: 10px;
+    color: #6f8090;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.sim-unit-available:hover {
+    color: #8da4be;
+}
+
+.sim-unit-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    margin-left: 8px;
+}
+
+.sim-quick-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.sim-quick-btn {
+    background: #0d1013;
+    border: 1px solid #26313d;
+    color: #8da4be;
+    font-size: 9px;
+    padding: 2px 5px;
+    min-width: 24px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    border-radius: 2px;
+    line-height: 14px;
+    user-select: none;
+    transition: all 0.1s ease;
+    box-sizing: border-box;
+}
+
+.sim-quick-btn:hover {
+    background: #253341;
+    border-color: #6f9fc8;
+    color: #fff;
+}
+
+.sim-quick-btn.btn-max {
+    color: #73a434;
+    border-color: #3b551b;
+    font-weight: bold;
+}
+
+.sim-quick-btn.btn-max:hover {
+    background: #2b3d16;
+    border-color: #73a434;
+    color: #a4e44c;
+}
+
+.sim-quick-btn.btn-clear {
+    color: #b73838;
+    border-color: #4a1d1d;
+}
+
+.sim-quick-btn.btn-clear:hover {
+    background: #381818;
+    border-color: #b73838;
+    color: #ff8080;
+}
+
+.sim-unit-input {
+    width: 65px !important;
+    height: 24px !important;
+    background: #0b0e11 !important;
+    border: 1px solid #2e3a47 !important;
+    color: #fff !important;
+    font-weight: bold !important;
+    font-size: 11px !important;
+    text-align: right !important;
+    padding: 2px 6px !important;
+    border-radius: 2px !important;
+    box-sizing: border-box !important;
+    transition: border-color 0.15s ease;
+    flex-shrink: 0 !important;
+}
+
+.sim-unit-input:focus {
+    border-color: #6f9fc8 !important;
+    outline: none !important;
+    box-shadow: 0 0 4px rgba(111, 159, 200, 0.4) !important;
+}
+
+/* Simulator controls */
+.simulator-controls {
+    background: #161c21;
+    border: 1px solid #242a31;
+    padding: 12px;
+    margin-bottom: 16px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 16px;
+    border-radius: 3px;
+}
+
+.sim-btn-run {
+    background: linear-gradient(to bottom, #73a434 0%, #4b6f1e 100%);
+    border: 1px solid #8ec843;
+    color: #fff;
+    font-size: 13px;
+    font-weight: bold;
+    padding: 8px 24px;
+    cursor: pointer;
+    border-radius: 3px;
+    text-shadow: 0 1px 2px #000;
+    transition: all 0.15s ease;
+}
+
+.sim-btn-run:hover {
+    background: linear-gradient(to bottom, #86bd3d 0%, #5b8725 100%);
+    box-shadow: 0 0 8px rgba(115, 164, 52, 0.6);
+}
+
+.sim-btn-run:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+/* Results panel */
+#simResultsPanel {
+    background: #111519;
+    border: 1px solid #242a31;
+    padding: 12px;
+    border-radius: 3px;
+    margin-bottom: 15px;
+}
+
+.sim-outcome-bar {
+    display: flex;
+    height: 24px;
+    background: #0d1013;
+    border-radius: 3px;
+    overflow: hidden;
+    margin-bottom: 15px;
+    border: 1px solid #333d47;
+}
+
+.sim-bar-win {
+    background: #568b20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: bold;
+    font-size: 11px;
+    transition: width 0.3s;
+}
+
+.sim-bar-draw {
+    background: #b58d19;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: bold;
+    font-size: 11px;
+    transition: width 0.3s;
+}
+
+.sim-bar-loss {
+    background: #9b2828;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: bold;
+    font-size: 11px;
+    transition: width 0.3s;
+}
+
+.sim-results-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.sim-result-card {
+    background: #161c21;
+    border: 1px solid #232a32;
+    padding: 8px 10px;
+    border-radius: 2px;
+}
+
+.sim-card-title {
+    font-size: 11px;
+    font-weight: bold;
+    color: #6f9fc8;
+    margin-bottom: 6px;
+    border-bottom: 1px solid #242a31;
+    padding-bottom: 3px;
+}
+
+.sim-stat-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    margin-bottom: 3px;
+    color: #a0a0a0;
+}
+
+.sim-stat-row .val {
+    font-weight: bold;
+    color: #f2f2f2;
+}
+
+.sim-stat-row .val-positive {
+    color: #73a434;
+    font-weight: bold;
+}
+
+.sim-stat-row .val-negative {
+    color: #b73838;
+    font-weight: bold;
+}
+
+.sim-spinner {
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    border: 2px solid rgba(255,255,255,0.3);
+    border-radius: 50%;
+    border-top-color: #fff;
+    animation: spin 0.8s linear infinite;
+    vertical-align: middle;
+    margin-right: 6px;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}

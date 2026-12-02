@@ -103,8 +103,9 @@ The Deuterium Tank protects a certain percentage of the synthesizer\'s daily pro
     'terraformer' => [
         'title'            => 'Terraformer',
         'description'      => 'The terraformer increases the usable surface of planets.',
-        'description_long' => 'With the increasing construction on planets, even the living space for the colony is becoming more and more limited. Traditional methods such as high-rise and underground construction are increasingly becoming insufficient. A small group of high-energy physicists and nano engineers eventually came to the solution: terraforming.
+        'description_long' => 'With the increasing construction on planets, even the living space for the colony is becoming more and more limited. Traditional methods such as high-rise and underground construction are increasingly becoming insufficient. A small group of high-energy physicists and nano engineers eventually came to the solution: Terraforming.
 Making use of tremendous amounts of energy, the terraformer can make whole stretches of land or even continents arable. This building houses the production of nanites created specifically for this purpose, which ensure a consistent ground quality throughout.
+
 
 Each terraformer level allows 5 fields to be cultivated. With each level, the terraformer occupies one field itself. Every 2 terraformer levels you will receive 1 bonus field.
 
@@ -123,10 +124,22 @@ Wreckage only appears if more than 150,000 units have been destroyed including o
 Since the Space Dock floats in orbit, it does not require a planet field.',
     ],
 
+    'ship_architect' => [
+        'title'            => 'Ship Architect',
+        'description'      => 'The Ship Architect studio allows engineers to design, customize, and mass-produce custom spacecraft prototypes.',
+        'description_long' => 'The Ship Architect is a specialized naval research and engineering facility. Each constructed level increases the maximum number of custom ship blueprints you can store, unlocks advanced modular technology budgets, and accelerates prototype naval manufacturing.',
+    ],
+
+    'interstellar_anomaly_scanner' => [
+        'title'            => 'Interstellar Anomaly Scanner',
+        'description'      => 'The Interstellar Anomaly Scanner converts planetary resources into Lithium and scans deep space for anomaly waves.',
+        'description_long' => 'The Interstellar Anomaly Scanner (IAS) is the core planetary facility of Project Orion. Each upgrade increases your hourly Lithium conversion capacity, raises the maximum anomaly level you can uncover, and grants a one-time Lithium reserve bonus.',
+    ],
+
     'lunar_base' => [
         'title'            => 'Lunar Base',
         'description'      => 'Since the moon has no atmosphere, a lunar base is required to generate habitable space.',
-        'description_long' => 'A moon has no atmosphere, so a lunar base must first be built before a settlement can be set up. This then provides oxygen, heating, and gravity. With each level constructed, a larger living and development area is provided within the biosphere. Each constructed level allows three fields for other buildings. With each level, the Lunar base occupies one field itself.
+        'description_long' => 'A moon has no atmosphere, so a lunar base must first be built before a Lunar base can be set up. This then provides oxygen, heating, and gravity. With each level constructed, a larger living and development area is provided within the biosphere. Each constructed level allows three fields for other buildings. With each level, the Lunar base occupies one field itself.
 Once built, the lunar base can not be torn down.',
     ],
 
@@ -303,6 +316,7 @@ As soon as Impulse Drive research has reached level 17, Recyclers are refitted w
         'description'      => 'Solar satellites are simple platforms of solar cells, located in a high, stationary orbit. They gather sunlight and transmit it to the ground station via laser.',
         'description_long' => 'Scientists discovered a method of transmitting electrical energy to the colony using specially designed satellites in a geosynchronous orbit. Solar Satellites gather solar energy and transmit it to a ground station using advanced laser technology. The efficiency of a solar satellite depends on the strength of the solar radiation it receives. In principle, energy production in orbits closer to the sun is greater than for planets in orbits distant from the sun.
 Due to their good cost/performance ratio solar satellites can solve a lot of energy problems. But beware: Solar satellites can be easily destroyed in battle.',
+        'production_description' => 'A solar satellite produces :energy energy on this planet.',
     ],
 
     'crawler' => [
@@ -458,24 +472,80 @@ After a battle, there is up to a 70 % chance that failed defensive facilities ca
 
     'interplanetary_missile' => [
         'title'            => 'Interplanetary Missiles',
-        'description'      => 'Interplanetary Missiles destroy enemy defenses.',
-        'description_long' => 'Interplanetary Missiles (IPM) are your offensive weapon to destroy the defenses of your target. Using state of the art tracking technology, each missile targets a certain number of defenses for destruction. Tipped with an anti-matter bomb, they deliver a destructive force so severe that destroyed shields and defenses cannot be repaired. The only way to counter these missiles is with ABMs.',
+        'description'       => 'Interplanetary Missiles destroy enemy defenses.',
+        'description_long'  => 'Interplanetary Missiles (IPM) are your offensive weapon to destroy the defenses of your target. Using state of the art tracking technology, each missile targets a certain number of defenses for destruction. Tipped with an anti-matter bomb, they deliver a destructive force so severe that destroyed shields and defenses cannot be repaired. The only way to counter these missiles is with ABMs.',
+        'range_description' => 'Your interplanetary missiles have got a coverage of :range systems.',
     ],
 
     // ---- Shop Booster Items ----
 
     'kraken' => [
         'title'       => 'KRAKEN',
-        'description' => 'Reduces the building time of buildings currently under construction by <b>:duration</b>.',
+        'description' => 'Reduces the building time of buildings currently under construction by :duration.',
     ],
 
     'detroid' => [
         'title'       => 'DETROID',
-        'description' => 'Reduces the construction time of current shipyard-contracts by <b>:duration</b>.',
+        'description' => 'Reduces the construction time of current shipyard-contracts by :duration.',
     ],
 
     'newtron' => [
         'title'       => 'NEWTRON',
-        'description' => 'Reduces research time for all research that is currently in progress by <b>:duration</b>.',
+        'description' => 'Reduces research time for all research that is currently in progress by :duration.',
+    ],
+
+    'booster_metal' => [
+        'title'       => 'Metal Booster',
+        'description' => 'Increases metal production on the planet by :percent% for :duration.',
+    ],
+
+    'booster_crystal' => [
+        'title'       => 'Crystal Booster',
+        'description' => 'Increases crystal production on the planet by :percent% for :duration.',
+    ],
+
+    'booster_deuterium' => [
+        'title'       => 'Deuterium Booster',
+        'description' => 'Increases deuterium production on the planet by :percent% for :duration.',
+    ],
+
+    'fields_planet' => [
+        'title'       => 'Planet Fields Extension',
+        'description' => 'Permanently adds :amount additional building fields to the planet.',
+    ],
+
+    'fields_moon' => [
+        'title'       => 'Moon Fields Extension',
+        'description' => 'Permanently adds :amount additional building fields to the moon.',
+    ],
+
+    'moons' => [
+        'title'       => 'M.O.O.N.S.',
+        'description' => 'Generates an artificial debris field and attempts a 20% moon creation chance.',
+    ],
+
+    'pack_metal' => [
+        'title'       => 'Metal Pack',
+        'description' => 'Instantly fills your metal storage tanks to maximum capacity.',
+    ],
+
+    'pack_crystal' => [
+        'title'       => 'Crystal Pack',
+        'description' => 'Instantly fills your crystal storage tanks to maximum capacity.',
+    ],
+
+    'pack_deuterium' => [
+        'title'       => 'Deuterium Pack',
+        'description' => 'Instantly fills your deuterium storage tanks to maximum capacity.',
+    ],
+
+    'relocate' => [
+        'title'       => 'Planet Relocation',
+        'description' => 'Teleports the selected planet to new coordinates in the galaxy.',
+    ],
+
+    'merchant_call' => [
+        'title'       => 'Call Merchant',
+        'description' => 'Instantly summons the Resource Merchant with refreshed exchange rates.',
     ],
 ];
