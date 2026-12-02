@@ -1,0 +1,426 @@
+"""Before / After Bot AI v4 intelligence benchmark using OGame simulator + libbattle_engine_ffi.so."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import random
+import statistics
+import sys
+from typing import Any
+
+import numpy as np
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from battle_ffi import BattleEngineFfi  # noqa: E402
+from ogame_sim import (  # noqa: E402
+    FEATURE_DIM,
+    MACRO_ACTION_DIM,
+    STRATEGY_DIM,
+    SimPlanetState,
+    compute_strategy_targets,
+    generate_combat_rollouts,
+    step_planet,
+    valid_action_mask,
+)
+from train_bot_ai import BotBrainNetV4  # noqa: E402
+
+
+def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: int = 123, profile_filter: int | None = None) -> dict[str, float]:
+    rng = random.Random(seed)
+    rewards: list[float] = []
+    prod_gains: list[float] = []
+    energy_ok_steps = 0
+    valid_steps = 0
+    econ_tech_steps = 0
+    tech_steps = 0
+    unit_steps = 0
+    total_steps = 0
+
+    for ep in range(episodes):
+        prof = profile_filter if profile_filter is not None else (ep % 3)
+        sub = (ep // 3) % 3
+        tier = (ep // 9) % 3  # 0=early, 1=mid, 2=late (tight fields & high storage)
+        if tier == 0:
+            m_lv, c_lv, d_lv = rng.randint(1, 8), rng.randint(0, 7), rng.randint(0, 5)
+            sol_lv, fus_lv = rng.randint(2, 10), 0
+            st_lvs = [rng.randint(0, 2), rng.randint(0, 2), rng.randint(0, 2)]
+            rob_lv, sy_lv, lab_lv, nan_lv, tf_lv = rng.randint(0, 4), rng.randint(0, 4), rng.randint(1, 4), 0, 0
+            max_fields = 163
+            techs = {
+                "energy_technology": rng.randint(0, 4),
+                "computer_technology": rng.randint(0, 4),
+                "combustion_drive": rng.randint(0, 4),
+            }
+            metal_amt = rng.uniform(2000, 40000)
+            crystal_amt = rng.uniform(1000, 20000)
+            deut_amt = rng.uniform(200, 8000)
+        elif tier == 1:
+            m_lv, c_lv, d_lv = rng.randint(10, 20), rng.randint(8, 18), rng.randint(6, 15)
+            sol_lv, fus_lv = rng.randint(12, 22), rng.randint(0, 6)
+            st_lvs = [rng.randint(2, 6), rng.randint(2, 6), rng.randint(1, 5)]
+            rob_lv, sy_lv, lab_lv = rng.randint(4, 10), rng.randint(4, 10), rng.randint(4, 10)
+            nan_lv, tf_lv = rng.randint(0, 2), 0
+            max_fields = 195
+            techs = {
+                "energy_technology": rng.randint(3, 9),
+                "computer_technology": rng.randint(3, 9),
+                "combustion_drive": rng.randint(3, 9),
+            }
+            metal_amt = rng.uniform(20000, 300000)
+            crystal_amt = rng.uniform(10000, 150000)
+            deut_amt = rng.uniform(3000, 60000)
+        else:
+            m_lv, c_lv, d_lv = rng.randint(22, 31), rng.randint(19, 28), rng.randint(16, 25)
+            sol_lv = rng.randint(max(24, m_lv - 1), min(33, m_lv + 3))
+            fus_lv = rng.randint(8, 15)
+            st_lvs = [rng.randint(7, 12), rng.randint(6, 11), rng.randint(5, 10)]
+            rob_lv, sy_lv, lab_lv = rng.randint(10, 13), rng.randint(8, 13), rng.randint(8, 13)
+            nan_lv, tf_lv = rng.randint(1, 5), rng.randint(0, 3)
+            used_base = m_lv + c_lv + d_lv + sol_lv + fus_lv + sum(st_lvs) + rob_lv + sy_lv + lab_lv + nan_lv + tf_lv
+            max_fields = used_base + rng.choice([1, 2, 4, 12, 24])
+            techs = {
+                "energy_technology": rng.randint(10, 14),
+                "computer_technology": rng.randint(10, 13),
+                "combustion_drive": rng.randint(8, 13),
+            }
+            fill_r = rng.uniform(0.55, 0.96)
+            metal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
+            crystal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
+            deut_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
+
+        state = SimPlanetState(
+            profile=prof,
+            sub_type=sub,
+            metal=metal_amt,
+            crystal=crystal_amt,
+            deut=deut_amt,
+            levels=[m_lv, c_lv, d_lv, sol_lv, fus_lv, st_lvs[0], st_lvs[1], st_lvs[2], rob_lv, sy_lv, lab_lv, nan_lv, tf_lv],
+            techs=techs,
+            solar_satellites=rng.randint(80, 300) if tier == 2 else (rng.randint(0, 40) if tier == 1 else 0),
+            max_fields=max_fields,
+        )
+        start_prod = sum(state.hourly_prod())
+        ep_reward = 0.0
+        for _ in range(horizon):
+            action = policy_fn(state, rng)
+            total_steps += 1
+            if action <= 27:
+                econ_tech_steps += 1
+            if 13 <= action <= 27:
+                tech_steps += 1
+            elif 28 <= action <= 46:
+                unit_steps += 1
+            r = step_planet(state, action, rng)
+            ep_reward += r
+            if r > -0.19:
+                valid_steps += 1
+            if state.energy_balance() >= 0:
+                energy_ok_steps += 1
+        end_prod = sum(state.hourly_prod())
+        rewards.append(ep_reward)
+        prod_gains.append(end_prod - start_prod)
+
+    return {
+        "mean_reward": round(float(statistics.mean(rewards)), 4),
+        "mean_prod_gain": round(float(statistics.mean(prod_gains)), 1),
+        "valid_action_pct": round(100.0 * valid_steps / max(1, total_steps), 2),
+        "energy_ok_pct": round(100.0 * energy_ok_steps / max(1, total_steps), 2),
+        "econ_tech_pct": round(100.0 * econ_tech_steps / max(1, total_steps), 1),
+        "tech_pct": round(100.0 * tech_steps / max(1, total_steps), 1),
+        "units_pct": round(100.0 * unit_steps / max(1, total_steps), 1),
+    }
+
+
+def load_onnx_predictor(onnx_path: str):
+    """Evaluate exported ONNX weights via onnxruntime or local Rust libbot_ai_ffi.so (tract-onnx)."""
+    try:
+        import onnxruntime as ort  # type: ignore
+
+        sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+
+        def run(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
+            arr = np.asarray([feats], dtype=np.float32)
+            macro_logits, raid_score, batch_scale, strategy = sess.run(None, {"features": arr})
+            return (
+                macro_logits[0],
+                float(raid_score[0, 0]),
+                float(batch_scale[0, 0]),
+                strategy[0],
+            )
+
+        return run
+    except ImportError:
+        import ctypes
+
+        lib_path = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "storage", "rust-libs", "libbot_ai_ffi.so")
+        )
+        lib = ctypes.CDLL(lib_path)
+        lib.bot_ai_init.argtypes = [ctypes.c_char_p]
+        lib.bot_ai_init.restype = ctypes.c_int32
+        lib.bot_ai_predict_v5.argtypes = [
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.c_size_t,
+        ]
+        lib.bot_ai_predict_v5.restype = ctypes.c_int32
+
+        rc = lib.bot_ai_init(os.path.abspath(onnx_path).encode("utf-8"))
+        if rc != 0:
+            raise RuntimeError(f"bot_ai_init failed with code {rc}")
+
+        def run_ffi(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
+            in_arr = (ctypes.c_float * FEATURE_DIM)(*feats)
+            out_macro = (ctypes.c_float * MACRO_ACTION_DIM)()
+            out_raid = ctypes.c_float(0.0)
+            out_batch = ctypes.c_float(0.5)
+            out_strat = (ctypes.c_float * STRATEGY_DIM)()
+            pred_rc = lib.bot_ai_predict_v5(
+                in_arr,
+                FEATURE_DIM,
+                out_macro,
+                MACRO_ACTION_DIM,
+                ctypes.byref(out_raid),
+                ctypes.byref(out_batch),
+                out_strat,
+                STRATEGY_DIM,
+            )
+            if pred_rc != 0:
+                raise RuntimeError(f"bot_ai_predict_v5 failed with code {pred_rc}")
+            logits = np.asarray([float(out_macro[i]) for i in range(MACRO_ACTION_DIM)], dtype=np.float32)
+            strat = np.asarray([float(out_strat[i]) for i in range(STRATEGY_DIM)], dtype=np.float32)
+            return logits, float(out_raid.value), float(out_batch.value), strat
+
+        return run_ffi
+
+
+def compute_composite_score(
+    raw_metrics: dict[str, float],
+    masked_metrics: dict[str, float],
+    raid_corr: float,
+    raid_mse: float,
+) -> float:
+    return round(
+        float(masked_metrics["mean_reward"])
+        + 0.02 * float(raw_metrics["mean_reward"])
+        + 3.0 * float(raid_corr)
+        - 2.0 * float(raid_mse),
+        4,
+    )
+
+
+def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[bool, str]:
+    """Verify candidate meets multi-objective safety/legality floors and strictly beats baseline composite."""
+    c_mask = cand["masked"]
+    b_mask = base["masked"]
+    c_corr = float(cand["raid_corr"])
+    b_corr = float(base["raid_corr"])
+    c_mse = float(cand["raid_mse"])
+    b_mse = float(base.get("raid_mse", 0.14))
+    c_comp = float(cand["composite"])
+    b_comp = float(base["composite"])
+
+    if float(c_mask["valid_action_pct"]) < 98.5:
+        return False, f"valid_action_pct {c_mask['valid_action_pct']}% < 98.5%"
+    if float(c_mask["energy_ok_pct"]) < 88.0:
+        return False, f"energy_ok_pct {c_mask['energy_ok_pct']}% < 88.0%"
+    if c_corr < 0.90 or c_mse > 0.14:
+        return False, f"raid metrics below floor (corr={c_corr:.4f}, mse={c_mse:.4f})"
+    if c_corr < b_corr - 0.015:
+        return False, f"raid_corr dropped ({b_corr:.4f} -> {c_corr:.4f})"
+
+    tactical_surge = (c_comp >= b_comp + 0.08) and (c_corr >= b_corr + 0.010 or c_mse <= b_mse * 0.80)
+    max_masked_drop = 0.22 if tactical_surge else 0.05
+    if float(c_mask["mean_reward"]) < float(b_mask["mean_reward"]) - max_masked_drop:
+        return False, (
+            f"masked reward dropped ({b_mask['mean_reward']:.4f} -> {c_mask['mean_reward']:.4f}, "
+            f"max_drop={max_masked_drop:.2f})"
+        )
+    if c_comp <= b_comp:
+        return False, f"composite did not improve ({b_comp:.4f} -> {c_comp:.4f})"
+    return True, f"composite +{c_comp - b_comp:.4f} ({b_comp:.4f} -> {c_comp:.4f})"
+
+
+def evaluate_onnx_summary(
+    onnx_path: str,
+    episodes: int = 90,
+    combat_samples: int = 600,
+    include_profiles: bool = True,
+) -> dict[str, Any]:
+    random_metrics = eval_economy_policy(lambda _s, r: r.randint(0, MACRO_ACTION_DIM - 1), episodes=episodes)
+
+    torch.manual_seed(7)
+    untrained = BotBrainNetV4().eval()
+
+    def untrained_policy(s: SimPlanetState, _r: random.Random) -> int:
+        with torch.no_grad():
+            logits, _, _, _ = untrained(torch.tensor([s.to_features()], dtype=torch.float32))
+            return int(torch.argmax(logits[0]).item())
+
+    before_metrics = eval_economy_policy(untrained_policy, episodes=episodes)
+    onnx_predict = load_onnx_predictor(onnx_path)
+
+    def onnx_raw_policy(s: SimPlanetState, _r: random.Random) -> int:
+        probs, _, _, _ = onnx_predict(s.to_features())
+        return int(np.argmax(probs))
+
+    def onnx_masked_policy(s: SimPlanetState, _r: random.Random) -> int:
+        probs, _, _, _ = onnx_predict(s.to_features())
+        mask = np.asarray(valid_action_mask(s), dtype=bool)
+        masked = np.where(mask, probs, -1e9)
+        return int(np.argmax(masked))
+
+    after_raw_metrics = eval_economy_policy(onnx_raw_policy, episodes=episodes)
+    after_masked_metrics = eval_economy_policy(onnx_masked_policy, episodes=episodes)
+
+    battle_ffi = BattleEngineFfi()
+    rollouts = generate_combat_rollouts(battle_ffi, n_samples=combat_samples, seed=99)
+    y_true = np.asarray([t for _, t in rollouts], dtype=np.float32)
+    y_before = []
+    y_after = []
+    with torch.no_grad():
+        for feats, _ in rollouts:
+            _, r_b, _, _ = untrained(torch.tensor([feats], dtype=torch.float32))
+            y_before.append(float(r_b[0, 0]))
+            _, r_a, _, _ = onnx_predict(feats)
+            y_after.append(r_a)
+
+    corr_before = float(np.corrcoef(y_true, y_before)[0, 1])
+    corr_after = float(np.corrcoef(y_true, y_after)[0, 1])
+    mse_before = float(np.mean((y_true - np.asarray(y_before)) ** 2))
+    mse_after = float(np.mean((y_true - np.asarray(y_after)) ** 2))
+
+    rng = random.Random(321)
+    strat_errs = []
+    batch_errs = []
+    for i in range(200):
+        st = SimPlanetState(
+            profile=i % 3,
+            sub_type=(i // 3) % 3,
+            metal=rng.uniform(5000, 5_000_000),
+            crystal=rng.uniform(3000, 2_000_000),
+            deut=rng.uniform(1000, 500_000),
+            planet_count=rng.randint(1, 8),
+            techs={"astrophysics": rng.randint(0, 14)},
+            character_class=i % 4,
+        )
+        bs_tgt, s_tgt = compute_strategy_targets(st)
+        _, _, bs_pred, s_pred = onnx_predict(st.to_features())
+        batch_errs.append(abs(bs_tgt - bs_pred))
+        strat_errs.append(float(np.mean(np.abs(np.asarray(s_tgt) - s_pred))))
+
+    profiles: dict[str, dict[str, float]] = {}
+    if include_profiles:
+        for pid, pname in [(0, "MINEUR"), (1, "RAIDEUR"), (2, "SCIENTIFIQUE")]:
+            profiles[pname] = eval_economy_policy(onnx_masked_policy, episodes=max(15, episodes // 3), profile_filter=pid)
+
+    return {
+        "episodes": episodes,
+        "combat_samples": combat_samples,
+        "native_ffi": battle_ffi.native_available,
+        "random": random_metrics,
+        "untrained": before_metrics,
+        "raw": after_raw_metrics,
+        "masked": after_masked_metrics,
+        "raid_corr_before": round(corr_before, 4),
+        "raid_mse_before": round(mse_before, 4),
+        "raid_corr": round(corr_after, 4),
+        "raid_mse": round(mse_after, 4),
+        "batch_mae": round(float(statistics.mean(batch_errs)), 4),
+        "strat_mae": round(float(statistics.mean(strat_errs)), 4),
+        "composite": compute_composite_score(after_raw_metrics, after_masked_metrics, corr_after, mse_after),
+        "profiles": profiles,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Benchmark Bot AI v4 intelligence Before vs After GPU Training")
+    parser.add_argument("--onnx", type=str, default="Modules/Bots/resources/models/bot_brain.onnx")
+    parser.add_argument("--compare", type=str, default=None, help="Optional baseline ONNX to gate against (exit 0 iff better)")
+    parser.add_argument("--compare-json", type=str, default=None, help="Optional saved baseline JSON summary (e.g. cross-ABI v5 -> v6)")
+    parser.add_argument("--json", action="store_true", help="Print machine-readable JSON summary only")
+    parser.add_argument("--episodes", type=int, default=90)
+    parser.add_argument("--combat-samples", type=int, default=600)
+    args = parser.parse_args()
+
+    if not os.path.isfile(args.onnx):
+        print(f"ONNX not found at {args.onnx}")
+        return 1
+
+    try:
+        cand = evaluate_onnx_summary(
+            args.onnx,
+            episodes=args.episodes,
+            combat_samples=args.combat_samples,
+            include_profiles=not args.json and not args.compare,
+        )
+    except Exception as exc:
+        print(f"Unable to run ONNX in Python ({exc}); inspect PHP bot:benchmark-ai.")
+        return 1
+
+    if args.compare or args.compare_json:
+        import subprocess
+
+        base: dict[str, Any] | None = None
+        if args.compare and os.path.isfile(args.compare):
+            try:
+                raw_json = subprocess.check_output(
+                    [
+                        sys.executable,
+                        os.path.abspath(__file__),
+                        "--onnx",
+                        args.compare,
+                        "--episodes",
+                        str(args.episodes),
+                        "--combat-samples",
+                        str(args.combat_samples),
+                        "--json",
+                    ],
+                    text=True,
+                )
+                base = json.loads(raw_json)
+            except subprocess.CalledProcessError:
+                base = None
+
+        if base is None and args.compare_json and os.path.isfile(args.compare_json):
+            with open(args.compare_json, "r", encoding="utf-8") as fh:
+                base = json.load(fh)
+
+        if base is None:
+            print(f"Baseline ONNX/JSON comparison unavailable ({args.compare} / {args.compare_json})")
+            return 1
+
+        ok, reason = is_candidate_better(cand, base)
+        print("=== OGameX Bot AI Promotion Gate (Baseline vs Candidate) ===")
+        print(f"Baseline  : raw={base['raw']['mean_reward']:.4f} | masked={base['masked']['mean_reward']:.4f} | valid={base['masked']['valid_action_pct']}% | raid_corr={base['raid_corr']:.4f} mse={base['raid_mse']:.4f} | composite={base['composite']:.4f}")
+        print(f"Candidate : raw={cand['raw']['mean_reward']:.4f} | masked={cand['masked']['mean_reward']:.4f} | valid={cand['masked']['valid_action_pct']}% | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} | composite={cand['composite']:.4f}")
+        print(f"Gate Verdict: {'PROMOTE' if ok else 'REJECT'} ({reason})")
+        return 0 if ok else 2
+
+    if args.json:
+        print(json.dumps(cand))
+        return 0
+
+    print("=== OGameX Bot AI v4 Intelligence Benchmark (64 -> 48 + Multi-Head) ===")
+    print(f"Episodes: {cand['episodes']} | Combat rollouts (native FFI={cand['native_ffi']}): {cand['combat_samples']}")
+    print(f"Random Baseline        : {cand['random']}")
+    print(f"Before (Untrained v4)  : {cand['untrained']} | raid_corr={cand['raid_corr_before']:.4f} mse={cand['raid_mse_before']:.4f}")
+    print(f"After  (Trained Raw)   : {cand['raw']} | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f}")
+    print(f"After  (Trained Mask)  : {cand['masked']} | batch_mae={cand['batch_mae']:.4f} strat_mae={cand['strat_mae']:.4f}")
+    for pname, pm in cand["profiles"].items():
+        print(f"  Profile {pname:12s} : {pm}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,1325 @@
+"""OGameX Bot AI v5 — Masked-Logit ResNet + AWR + Inline Expert-Replay + EMA PPO Trainer.
+
+Architecture (`BotBrainNetV4` / v5 training):
+- Input: 64-float normalized empire + planet + fleet + tactical vector
+- Shared Macro Residual Backbone (`ResBlock` x 4, `hidden_dim=256`) ->
+    1) `macro_logits[48]`: every building (13), exact research (15), exact unit/defense (19), save_resources (1)
+    2) `batch_scale[1]` in [0, 1]: dynamic fleet/defense batch sizing
+    3) `strategy[4]` in [0, 1]: [expedition_appetite, merchant_urgency, colonize_priority, fleet_aggression]
+- Dedicated Tactical Raid Residual Tower (`13 -> 128 -> ResBlock -> 64 -> 1 + Tanh`) -> `raid_score` in [-1, 1]
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import math
+import os
+import random
+import re
+import time
+from typing import Any
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from battle_ffi import BattleEngineFfi
+from ogame_sim import (
+    FEATURE_DIM,
+    MACRO_ACTION_DIM,
+    STRATEGY_DIM,
+    SimPlanetState,
+    generate_combat_rollouts,
+    generate_synthetic_macro_dataset,
+    heuristic_teacher_v4,
+    valid_action_mask,
+)
+from ogame_vec_env import TorchOGameVecEnv
+
+
+class ResBlock(nn.Module):
+    """Pre-export-safe residual MLP block (no LayerNorm dependency issues in ONNX/tract)."""
+
+    def __init__(self, dim: int) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(dim, dim)
+        self.fc2 = nn.Linear(dim, dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.silu(self.fc1(x))
+        h = self.fc2(h)
+        return F.silu(x + 0.5 * h)
+
+
+class BotBrainNetV4(nn.Module):
+    """Deep Residual Multi-Head Empire Brain exporting 4 ONNX outputs."""
+
+    def __init__(self, hidden_dim: int = 256, num_blocks: int = 3) -> None:
+        super().__init__()
+        self.macro_stem = nn.Sequential(
+            nn.Linear(FEATURE_DIM, hidden_dim),
+            nn.SiLU(),
+        )
+        self.macro_blocks = nn.Sequential(*[ResBlock(hidden_dim) for _ in range(num_blocks)])
+
+        self.macro_head = nn.Sequential(
+            nn.Linear(hidden_dim, max(64, hidden_dim * 3 // 4)),
+            nn.SiLU(),
+            nn.Linear(max(64, hidden_dim * 3 // 4), MACRO_ACTION_DIM),
+        )
+        self.batch_scale_head = nn.Sequential(
+            nn.Linear(hidden_dim, 64),
+            nn.SiLU(),
+            nn.Linear(64, 1),
+            nn.Sigmoid(),
+        )
+        self.strategy_head = nn.Sequential(
+            nn.Linear(hidden_dim, 64),
+            nn.SiLU(),
+            nn.Linear(64, STRATEGY_DIM),
+            nn.Sigmoid(),
+        )
+        # Value critic used only during PPO training
+        self.value_head = nn.Sequential(
+            nn.Linear(hidden_dim, 128),
+            nn.SiLU(),
+            nn.Linear(128, 1),
+        )
+
+        # Tactical raid tower reads 18 pure combat-invariant target + attacker tech/fleet/fuel/distance features:
+        # [18:19] (weapon_tech) + [27:32] (threat, loot, expected_debris, target_units, priority)
+        # + [43:46] (drives, combat_tech_sum, combat_ships) + [47:48] (cargos)
+        # + [58:61] (character class) + [67:72] (attacker_heavy_ratio, target_heavy_def, target_cap, fuel_log, dist)
+        raid_hid = max(64, hidden_dim // 2)
+        self.raid_stem = nn.Sequential(
+            nn.Linear(18, raid_hid),
+            nn.SiLU(),
+        )
+        self.raid_block = ResBlock(raid_hid)
+        self.raid_out = nn.Sequential(
+            nn.Linear(raid_hid, 64),
+            nn.SiLU(),
+            nn.Linear(64, 1),
+            nn.Tanh(),
+        )
+
+    def _slice_tactical(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.cat(
+            [x[:, 18:19], x[:, 27:32], x[:, 43:46], x[:, 47:48], x[:, 58:61], x[:, 67:72]],
+            dim=1,
+        )
+
+    def forward_with_value(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        h = self.macro_blocks(self.macro_stem(x))
+        tac = self.raid_block(self.raid_stem(self._slice_tactical(x)))
+        return (
+            self.macro_head(h),
+            self.raid_out(tac),
+            self.batch_scale_head(h),
+            self.strategy_head(h.detach()),
+            self.value_head(h).squeeze(-1),
+        )
+
+    def forward(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        h = self.macro_blocks(self.macro_stem(x))
+        tac = self.raid_block(self.raid_stem(self._slice_tactical(x)))
+        return (
+            self.macro_head(h),
+            self.raid_out(tac),
+            self.batch_scale_head(h),
+            self.strategy_head(h.detach()),
+        )
+
+
+BotBrainNet = BotBrainNetV4
+
+
+def _resolve_bot_ai_version() -> str:
+    env_ver = os.environ.get("BOT_AI_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    svc_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "Modules",
+        "Bots",
+        "app",
+        "Services",
+        "BotAiFfiService.php",
+    )
+    if os.path.isfile(svc_path):
+        try:
+            with open(svc_path, "r", encoding="utf-8") as fh:
+                match = re.search(r"MODEL_VERSION\s*=\s*'([^']+)'", fh.read())
+                if match:
+                    return match.group(1)
+        except OSError:
+            pass
+    return "v7"
+
+
+BOT_AI_VERSION = _resolve_bot_ai_version()
+
+
+def load_exported_dataset(
+    path: str | None,
+) -> tuple[list[tuple[list[float], int, float, list[float], float, float]], list[tuple[list[float], float]]]:
+    macro_by_bucket: dict[int, list[tuple[list[float], int, float, list[float], float, float]]] = {}
+    transition_by_bucket: dict[int, list[tuple[list[float], int, float, list[float], float, float]]] = {}
+    real_raid_rows: list[tuple[list[float], float]] = []
+    fallback_raid_rows: list[tuple[list[float], float]] = []
+    if not path or not os.path.isfile(path):
+        return [], real_raid_rows
+
+    default_batch = 0.45
+    default_strat = [0.45, 0.35, 0.45, 0.50]
+
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            row: dict[str, Any] = json.loads(line)
+            feats = [float(v) for v in row.get("features", [])]
+            if len(feats) == 64 and FEATURE_DIM > 64:
+                feats.extend([0.5] + [0.0] * (FEATURE_DIM - 65))
+            if len(feats) != FEATURE_DIM:
+                continue
+            kind = row.get("kind")
+            if kind == "macro":
+                bucket = int(row["action_bucket"])
+                if 0 <= bucket < MACRO_ACTION_DIM:
+                    if 5 <= bucket <= 7 and feats[bucket - 2] < 0.72:
+                        continue
+                    has_aux = 1.0 if ("batch_scale" in row and "strategy" in row) else 0.0
+                    bs = float(row.get("batch_scale", default_batch))
+                    st = [float(v) for v in row.get("strategy", default_strat)]
+                    if len(st) != STRATEGY_DIM:
+                        st = list(default_strat)
+                        has_aux = 0.0
+                    macro_by_bucket.setdefault(bucket, []).append((feats, bucket, bs, st, has_aux, 1.0))
+            elif kind == "macro_transition":
+                if bool(row.get("executed", True)) and float(row.get("reward", 0.0)) >= 0.05:
+                    bucket = int(row["action_bucket"])
+                    if 0 <= bucket < MACRO_ACTION_DIM:
+                        if 5 <= bucket <= 7 and feats[bucket - 2] < 0.72:
+                            continue
+                        if bucket == 38 and feats[54] > 0.45:
+                            continue
+                        if bucket == 37 and feats[53] > 0.55:
+                            continue
+                        if bucket == 39 and feats[6] >= 0.05:
+                            continue
+                        if 28 <= bucket <= 45:
+                            if bucket != 39 and feats[6] < 0.0:
+                                continue
+                            if bucket not in (28, 39) and feats[8] < 0.14:
+                                continue
+                        has_aux = 1.0 if ("batch_scale" in row and "strategy" in row) else 0.0
+                        bs = float(row.get("batch_scale", default_batch))
+                        st = [float(v) for v in row.get("strategy", default_strat)]
+                        if len(st) != STRATEGY_DIM:
+                            st = list(default_strat)
+                            has_aux = 0.0
+                        g5 = float(row.get("return_5step", row.get("reward", 0.0)))
+                        transition_by_bucket.setdefault(bucket, []).append((feats, bucket, bs, st, has_aux, g5))
+            elif kind == "raid":
+                won_flag = int(row.get("won", 1))
+                is_real_feat = bool(row.get("real_features", False))
+                # Only train tactical head on verified pre-battle 64-float states;
+                # fallback BattleReport reconstructions only see post-battle loot=0 on losses.
+                if not is_real_feat:
+                    continue
+                # Drop legacy poisoned DB rows caused by pre-fix blind defense=null raids
+                if won_flag == 0 and feats[30] <= 0.001:
+                    continue
+                real_raid_rows.append((feats, float(row["raid_target"])))
+
+    balanced_snapshots: list[tuple[list[float], int, float, list[float], float, float]] = []
+    balance_rng = random.Random(42)
+    for bucket in sorted(macro_by_bucket.keys()):
+        b_rows = macro_by_bucket[bucket]
+        snap_cap = 80 if ((5 <= bucket <= 7) or (28 <= bucket <= 45)) else 350
+        if len(b_rows) > snap_cap:
+            b_rows = balance_rng.sample(b_rows, snap_cap)
+        balanced_snapshots.extend(b_rows)
+
+    sampled_transitions: list[tuple[list[float], int, float, list[float], float, float]] = []
+    for bucket in sorted(transition_by_bucket.keys()):
+        bucket_rows = transition_by_bucket[bucket]
+        if 13 <= bucket <= 27:
+            cap = 4500
+        elif bucket <= 12:
+            cap = 3000
+        elif bucket in (46, 47):
+            cap = 1500
+        else:
+            cap = 80
+        if len(bucket_rows) > cap:
+            bucket_rows = balance_rng.sample(bucket_rows, cap)
+        sampled_transitions.extend(bucket_rows)
+
+    balanced_transitions: list[tuple[list[float], int, float, list[float], float, float]] = []
+    if sampled_transitions:
+        mean_g = sum(r[5] for r in sampled_transitions) / len(sampled_transitions)
+        for feats, bucket, bs, st, has_aux, g5 in sampled_transitions:
+            awr_w = min(3.5, max(0.25, math.exp(max(-10.0, min(10.0, 2.0 * (g5 - mean_g))))))
+            balanced_transitions.append((feats, bucket, bs, st, has_aux, awr_w))
+
+    ver = _resolve_bot_ai_version()
+    print(
+        f"[Dataset {ver}] snapshots={len(balanced_snapshots)} | balanced_rl_transitions={len(balanced_transitions)} "
+        f"| real_state_raids={len(real_raid_rows)} | fallback_raids={len(fallback_raid_rows)}"
+    )
+    return (balanced_snapshots + balanced_transitions), (real_raid_rows + fallback_raid_rows)
+
+
+def export_onnx(model: BotBrainNetV4, output_path: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    model_cpu = model.to("cpu").eval()
+    dummy = torch.zeros(1, FEATURE_DIM, dtype=torch.float32)
+    export_kwargs: dict[str, Any] = {
+        "input_names": ["features"],
+        "output_names": ["macro_logits", "raid_score", "batch_scale", "strategy"],
+        "opset_version": 14,
+        "do_constant_folding": True,
+    }
+    try:
+        torch.onnx.export(model_cpu, (dummy,), output_path, dynamo=False, **export_kwargs)
+    except TypeError:
+        torch.onnx.export(model_cpu, (dummy,), output_path, **export_kwargs)
+
+
+def infer_bc_legal_mask(feats: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+    """Reconstruct legal OGame macro-action mask from normalized 64-float features for Masked-Logit CE."""
+    b = feats.shape[0]
+    mask = torch.zeros((b, MACRO_ACTION_DIM), dtype=torch.bool, device=feats.device)
+
+    non_moon = feats[:, 57] < 0.5
+    bqueue_ok = feats[:, 55] < 0.99
+    uqueue_ok = feats[:, 56] < 0.99
+    fields_ok = feats[:, 7] < 0.99
+    res_idle = feats[:, 20] < 0.5
+    eb_pos = feats[:, 6] > 0.0
+    eb_nonneg = feats[:, 6] >= 0.0
+    has_power = (feats[:, 11] > 0.0) | (feats[:, 32] > 0.0)
+
+    d_mine = feats[:, 10] * 50.0
+    rob = feats[:, 12] * 20.0
+    sy = feats[:, 13] * 20.0
+    lab = feats[:, 14] * 20.0
+    nan = feats[:, 15] * 15.0
+    e_tech = feats[:, 41] * 25.0
+    comp = feats[:, 42] * 25.0
+
+    # Buildings 0..12
+    mine_ok = non_moon & fields_ok & bqueue_ok & eb_pos & has_power
+    for mi in (0, 1, 2):
+        mask[:, mi] = mine_ok
+    bld_ok = non_moon & fields_ok & bqueue_ok
+    for bi in (3, 5, 6, 7, 10):
+        mask[:, bi] = bld_ok
+    mask[:, 4] = bld_ok & (d_mine >= 4.9) & (e_tech >= 2.9)
+    mask[:, 8] = fields_ok & bqueue_ok
+    mask[:, 9] = fields_ok & bqueue_ok
+    mask[:, 11] = bld_ok & (rob >= 9.9) & (comp >= 9.9)
+    mask[:, 12] = bld_ok & (nan >= 0.9) & (e_tech >= 11.9) & eb_nonneg
+
+    # Researches 13..27
+    res_ok = non_moon & res_idle & (lab >= 0.9)
+    mask[:, 13] = res_ok & (lab >= 2.9)
+    mask[:, 14] = res_ok
+    mask[:, 15] = res_ok & (lab >= 3.9) & (e_tech >= 7.9)
+    mask[:, 16] = res_ok
+    mask[:, 17] = res_ok & (lab >= 2.9)
+    mask[:, 18] = res_ok & (lab >= 3.9)
+    mask[:, 19] = res_ok & (lab >= 5.9) & (e_tech >= 2.9)
+    mask[:, 20] = res_ok & (lab >= 1.9)
+    mask[:, 21] = res_ok & (e_tech >= 0.9)
+    mask[:, 22] = res_ok & (lab >= 1.9) & (e_tech >= 0.9)
+    mask[:, 23] = res_ok & (lab >= 6.9)
+    mask[:, 24] = res_ok & (e_tech >= 1.9)
+    mask[:, 25] = res_ok & (lab >= 3.9) & (e_tech >= 3.9)
+    mask[:, 26] = res_ok & (lab >= 6.9) & (e_tech >= 4.9)
+    mask[:, 27] = res_ok & (lab >= 9.9) & (comp >= 7.9)
+
+    # Units & Defenses 28..46
+    u_ok = (sy >= 0.9) & uqueue_ok
+    mask[:, 28] = u_ok & (sy >= 1.9)
+    mask[:, 29] = u_ok & (sy >= 3.9)
+    mask[:, 30] = u_ok
+    mask[:, 31] = u_ok & (sy >= 2.9)
+    mask[:, 32] = u_ok & (sy >= 4.9)
+    mask[:, 33] = u_ok & (sy >= 6.9)
+    mask[:, 34] = u_ok & (sy >= 7.9)
+    mask[:, 35] = u_ok & (sy >= 8.9)
+    mask[:, 36] = u_ok & (sy >= 7.9)
+    mask[:, 37] = u_ok & (sy >= 3.9)
+    mask[:, 38] = u_ok & (sy >= 2.9)
+    mask[:, 39] = u_ok & non_moon
+    mask[:, 40] = u_ok & (sy >= 4.9) & (feats[:, 60] > 0.5)
+    mask[:, 41] = u_ok
+    mask[:, 42] = u_ok & (sy >= 1.9) & (e_tech >= 0.9)
+    mask[:, 43] = u_ok & (sy >= 3.9) & (e_tech >= 2.9)
+    mask[:, 44] = u_ok & (sy >= 5.9) & (e_tech >= 5.9)
+    mask[:, 45] = u_ok & (sy >= 7.9)
+    mask[:, 46] = u_ok & (sy >= 3.9) & (feats[:, 38] > 0.0)
+
+    # 47: save_resources
+    max_sr = feats[:, 3:6].max(dim=1).values
+    mask[:, 47] = eb_nonneg & (max_sr < 0.88)
+
+    # Ground truth target is unconditionally legal
+    mask.scatter_(1, targets.unsqueeze(1), True)
+    return mask
+
+
+def compute_masked_bc_loss(
+    model: BotBrainNetV4,
+    bx: torch.Tensor,
+    by: torch.Tensor,
+    b_bs: torch.Tensor,
+    b_st: torch.Tensor,
+    b_aux: torch.Tensor,
+    b_w: torch.Tensor,
+) -> torch.Tensor:
+    """Compute v5 Masked-Logit Cross-Entropy + AWR weighting + invalid-action margin hinge."""
+    logits, _, pred_bs, pred_st = model(bx)
+    bc_mask = infer_bc_legal_mask(bx, by)
+    inv_mask = ~bc_mask
+    masked_logits = logits.masked_fill(inv_mask, -1e9)
+    ce_per = F.cross_entropy(masked_logits, by, reduction="none")
+    ce_loss = (ce_per * b_w).sum() / b_w.sum().clamp(min=1.0)
+    aux_denom = b_aux.sum().clamp(min=1.0)
+    bs_loss = (((pred_bs - b_bs) ** 2) * b_aux).sum() / aux_denom
+    st_loss = (((pred_st - b_st) ** 2) * b_aux).sum() / (aux_denom * STRATEGY_DIM)
+    valid_max = masked_logits.max(dim=1, keepdim=True).values.detach()
+    inv_count = inv_mask.float().sum().clamp(min=1.0)
+    invalid_hinge = (F.relu(logits - (valid_max - 2.4)) * inv_mask.float()).sum() / inv_count
+    logit_reg = 4e-4 * (F.relu(logits - 7.5).pow(2) + F.relu(-7.5 - logits).pow(2)).mean()
+    return ce_loss + 0.65 * bs_loss + 0.65 * st_loss + 0.08 * invalid_hinge + logit_reg
+
+
+def _pack_macro_tensors(
+    rows: list[tuple[Any, ...]],
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    if not rows:
+        return (
+            torch.empty((0, FEATURE_DIM), dtype=torch.float32, device=device),
+            torch.empty((0,), dtype=torch.long, device=device),
+            torch.empty((0, 1), dtype=torch.float32, device=device),
+            torch.empty((0, STRATEGY_DIM), dtype=torch.float32, device=device),
+            torch.empty((0, 1), dtype=torch.float32, device=device),
+            torch.empty((0,), dtype=torch.float32, device=device),
+        )
+    mx = torch.tensor([r[0] for r in rows], dtype=torch.float32, device=device)
+    my = torch.tensor([r[1] for r in rows], dtype=torch.long, device=device)
+    m_bs = torch.tensor([r[2] for r in rows], dtype=torch.float32, device=device).unsqueeze(-1)
+    m_st = torch.tensor([r[3] for r in rows], dtype=torch.float32, device=device)
+    m_aux = torch.tensor([r[4] for r in rows], dtype=torch.float32, device=device).unsqueeze(-1)
+    m_w = torch.tensor([r[5] if len(r) > 5 else 1.0 for r in rows], dtype=torch.float32, device=device)
+    return mx, my, m_bs, m_st, m_aux, m_w
+
+
+def _concat_macro_tensors(
+    groups: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]],
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    non_empty = [g for g in groups if g[0].shape[0] > 0]
+    if not non_empty:
+        return groups[0]
+    if len(non_empty) == 1:
+        return non_empty[0]
+    return tuple(torch.cat([g[i] for g in non_empty], dim=0) for i in range(6))  # type: ignore[return-value]
+
+
+def _snapshot_macro_state(
+    model: BotBrainNetV4,
+    raid_prefixes: tuple[str, ...],
+    to_cpu: bool = True,
+) -> dict[str, torch.Tensor]:
+    return {
+        k: (v.detach().cpu().clone() if to_cpu else v.detach().clone())
+        for k, v in model.state_dict().items()
+        if not k.startswith(raid_prefixes)
+    }
+
+
+@torch.no_grad()
+def _update_ema_state(
+    ema_state: dict[str, torch.Tensor],
+    model: BotBrainNetV4,
+    decay: float = 0.995,
+) -> None:
+    for k, v in model.state_dict().items():
+        if k in ema_state:
+            src = v.detach().to(ema_state[k].device)
+            if ema_state[k].is_floating_point():
+                ema_state[k].mul_(decay).add_(src, alpha=1.0 - decay)
+            else:
+                ema_state[k].copy_(src)
+
+
+def _configure_cuda_perf(device: torch.device) -> None:
+    """Enable TensorFloat-32 matmuls and skip redundant Distribution simplex syncs."""
+    torch.distributions.Distribution.set_default_validate_args(False)
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        if hasattr(torch, "set_float32_matmul_precision"):
+            torch.set_float32_matmul_precision("high")
+
+
+def _try_compile_forward_with_value(model: BotBrainNetV4, device: torch.device) -> Any:
+    """Compile only `model.forward_with_value` for PPO without mutating `model` for ONNX export."""
+    if device.type != "cuda" or not hasattr(torch, "compile"):
+        return model.forward_with_value
+    try:
+        return torch.compile(model.forward_with_value, mode="default")
+    except Exception as exc:
+        print(f"[BotAI] torch.compile fallback to eager ({exc})")
+        return model.forward_with_value
+
+
+def _eval_ema_macro_score(
+    model: BotBrainNetV4,
+    ema_state: dict[str, torch.Tensor],
+    raid_prefixes: tuple[str, ...],
+    device: torch.device,
+    seed: int = 555,
+) -> tuple[float, float]:
+    live_backup = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
+    model.load_state_dict(ema_state, strict=False)
+    score, tech_pct = evaluate_vec_rollout_score(model, device, seed=seed)
+    model.load_state_dict(live_backup, strict=False)
+    return score, tech_pct
+
+
+def warmup_critic(
+    model: BotBrainNetV4,
+    device: torch.device,
+    seed: int,
+    batch_envs: int = 4096,
+    horizon: int = 24,
+    epochs: int = 5,
+    lr: float = 2e-3,
+    gamma: float = 0.97,
+) -> None:
+    """Warm up value_head only under frozen policy before PPO updates."""
+    gen = torch.Generator(device=device)
+    gen.manual_seed(seed)
+    vec_env = TorchOGameVecEnv.random_curriculum(min(4096, batch_envs), device=device, generator=gen)
+    obs_buf: list[torch.Tensor] = []
+    rew_buf: list[torch.Tensor] = []
+    model.eval()
+    with torch.no_grad():
+        for _ in range(horizon):
+            feats_t, masks_t, _, _, step_ctx = vec_env.observe_step(include_strategy_targets=False)
+            logits, _, _, _ = model(feats_t)
+            acts = torch.distributions.Categorical(
+                logits=logits.masked_fill(~masks_t, -1e9), validate_args=False
+            ).sample()
+            obs_buf.append(feats_t)
+            rew_buf.append(vec_env.step(acts, generator=gen, precomputed=step_ctx))
+        _, _, _, _, next_v = model.forward_with_value(vec_env.to_features())
+
+    returns = []
+    running_v = next_v
+    for rew_t in reversed(rew_buf):
+        running_v = rew_t + gamma * running_v
+        returns.append(running_v)
+    returns.reverse()
+
+    w_obs = torch.cat(obs_buf, dim=0)
+    w_ret = torch.cat(returns, dim=0)
+    critic_opt = torch.optim.AdamW(list(model.value_head.parameters()), lr=lr, weight_decay=1e-4)
+    n_w = w_obs.size(0)
+    mb = min(8192, n_w)
+    model.train()
+    for _ in range(max(1, epochs)):
+        perm = torch.randperm(n_w, device=device)
+        for start in range(0, n_w, mb):
+            idx = perm[start : start + mb]
+            _, _, _, _, vals = model.forward_with_value(w_obs[idx])
+            v_loss = F.smooth_l1_loss(vals, w_ret[idx], beta=2.5)
+            critic_opt.zero_grad(set_to_none=True)
+            v_loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.value_head.parameters(), 1.0)
+            critic_opt.step()
+
+
+def collect_dagger_hard_states(
+    model: BotBrainNetV4,
+    device: torch.device,
+    n_candidates: int = 24000,
+    seed: int = 2026,
+    return_tensors: bool = False,
+    max_rows: int = 0,
+) -> tuple[Any, int]:
+    """Generate fresh synthetic states and oversample hard masked mistakes against teacher v4."""
+    synth_candidates = generate_synthetic_macro_dataset(n_samples=n_candidates, seed=seed)
+    x_cand = torch.tensor([r[0] for r in synth_candidates], dtype=torch.float32, device=device)
+    y_cand = torch.tensor([r[1] for r in synth_candidates], dtype=torch.long, device=device)
+
+    was_training = model.training
+    model.eval()
+    pred_chunks: list[torch.Tensor] = []
+    with torch.no_grad():
+        for start in range(0, x_cand.shape[0], 4096):
+            bx = x_cand[start : start + 4096]
+            by = y_cand[start : start + 4096]
+            logits, _, _, _ = model(bx)
+            masked_logits = logits.masked_fill(~infer_bc_legal_mask(bx, by), -1e9)
+            pred_chunks.append(torch.argmax(masked_logits, dim=1))
+    pred_t = torch.cat(pred_chunks, dim=0)
+    if was_training:
+        model.train()
+
+    dis_mask = pred_t != y_cand
+    disagreements = int(dis_mask.sum().item())
+
+    if return_tensors:
+        bs_cand = torch.tensor([r[2] for r in synth_candidates], dtype=torch.float32, device=device)
+        st_cand = torch.tensor([r[3] for r in synth_candidates], dtype=torch.float32, device=device)
+        dis_idx = torch.nonzero(dis_mask, as_tuple=False).squeeze(1)
+        all_idx = torch.cat([torch.arange(x_cand.shape[0], device=device), dis_idx, dis_idx], dim=0)
+        if max_rows > 0 and all_idx.numel() > max_rows:
+            pgen = torch.Generator(device=device)
+            pgen.manual_seed(seed + 99)
+            perm = torch.randperm(all_idx.numel(), device=device, generator=pgen)[:max_rows]
+            all_idx = all_idx[perm]
+        n_sel = int(all_idx.numel())
+        tensors = (
+            x_cand[all_idx],
+            y_cand[all_idx],
+            bs_cand[all_idx].unsqueeze(-1),
+            st_cand[all_idx],
+            torch.ones((n_sel, 1), dtype=torch.float32, device=device),
+            torch.ones((n_sel,), dtype=torch.float32, device=device),
+        )
+        return tensors, disagreements
+
+    hard_rows: list[tuple[list[float], int, float, list[float], float, float]] = []
+    preds = pred_t.cpu().tolist()
+    for (feats, target_act, bs, st), pred_act in zip(synth_candidates, preds):
+        row = (feats, target_act, bs, st, 1.0, 1.0)
+        hard_rows.append(row)
+        if pred_act != target_act:
+            hard_rows.append(row)
+            hard_rows.append(row)
+
+    return hard_rows, disagreements
+
+
+@torch.no_grad()
+def eval_raid_mse(
+    model: BotBrainNetV4,
+    raid_rows: list[tuple[list[float], float]],
+    device: torch.device,
+) -> float:
+    """Evaluate tactical Raid head MSE on held-out FFI + DB battles."""
+    if not raid_rows:
+        return 0.0
+    was_training = model.training
+    model.eval()
+    rx = torch.tensor([r[0] for r in raid_rows], dtype=torch.float32, device=device)
+    ry = torch.tensor([r[1] for r in raid_rows], dtype=torch.float32, device=device).unsqueeze(-1)
+    sq_sum = 0.0
+    for start in range(0, rx.shape[0], 2048):
+        _, r_pred, _, _ = model(rx[start : start + 2048])
+        sq_sum += float(((r_pred - ry[start : start + 2048]) ** 2).sum().item())
+    if was_training:
+        model.train()
+    return sq_sum / max(1, len(raid_rows))
+
+
+@torch.no_grad()
+def collect_expert_iteration_data(
+    model: BotBrainNetV4,
+    device: torch.device,
+    n_worlds: int = 2048,
+    k_branches: int = 6,
+    horizon: int = 16,
+    seed: int = 3030,
+    return_tensors: bool = False,
+) -> tuple[Any, int, float]:
+    """GPU K-branch lookahead self-play: harvest trajectories strictly beating greedy baseline."""
+    k = max(2, k_branches)
+    was_training = model.training
+    model.eval()
+
+    gen = torch.Generator(device=device)
+    gen.manual_seed(seed)
+    worlds = TorchOGameVecEnv.random_curriculum(n_worlds, device=device, generator=gen)
+    b_env = worlds.repeat_interleave(k)
+
+    sm, sc, sd = b_env.hourly_prod()
+    start_prod = sm + 1.5 * sc + 2.5 * sd
+    start_tech = b_env.techs.float().sum(dim=1)
+
+    temp_cycle = [0.65, 0.95, 1.25, 1.60, 2.00]
+    temps = torch.tensor(
+        [1.0] + [temp_cycle[(i - 1) % len(temp_cycle)] for i in range(1, k)],
+        dtype=torch.float32,
+        device=device,
+    )
+    branch_ids = torch.arange(b_env.batch_size, device=device) % k
+    branch_temps = temps[branch_ids].unsqueeze(-1)
+    is_greedy = branch_ids == 0
+    is_explore = branch_ids >= max(2, k // 2)
+
+    feats_steps: list[torch.Tensor] = []
+    acts_steps: list[torch.Tensor] = []
+    bs_steps: list[torch.Tensor] = []
+    st_steps: list[torch.Tensor] = []
+    total_rew = torch.zeros(b_env.batch_size, dtype=torch.float32, device=device)
+
+    for step_idx in range(horizon):
+        feats_t, masks_t, bs_tgt_t, st_tgt_t, step_ctx = b_env.observe_step(include_strategy_targets=True)
+        assert bs_tgt_t is not None and st_tgt_t is not None
+
+        logits, _, _, _ = model(feats_t)
+        masked_logits = logits.masked_fill(~masks_t, -1e9)
+        greedy_acts = masked_logits.argmax(dim=1)
+        sampled_acts = torch.distributions.Categorical(
+            logits=masked_logits / branch_temps, validate_args=False
+        ).sample()
+        acts = torch.where(is_greedy, greedy_acts, sampled_acts)
+
+        if step_idx <= 1:
+            valid_probs = masks_t.float()
+            row_sums = valid_probs.sum(dim=1, keepdim=True).clamp(min=1.0)
+            rand_acts = torch.distributions.Categorical(
+                probs=valid_probs / row_sums, validate_args=False
+            ).sample()
+            do_rand = is_explore & (torch.rand(b_env.batch_size, device=device, generator=gen) < 0.35)
+            acts = torch.where(do_rand, rand_acts, acts)
+
+        chosen_ok = masks_t.gather(1, acts.unsqueeze(1)).squeeze(1)
+        acts = torch.where(chosen_ok, acts, greedy_acts)
+
+        feats_steps.append(feats_t)
+        acts_steps.append(acts)
+        bs_steps.append(bs_tgt_t)
+        st_steps.append(st_tgt_t)
+        total_rew += b_env.step(acts, generator=gen, precomputed=step_ctx)
+
+    em, ec, ed = b_env.hourly_prod()
+    end_prod = em + 1.5 * ec + 2.5 * ed
+    end_tech = b_env.techs.float().sum(dim=1)
+    scores = (
+        total_rew
+        + 0.15 * torch.log1p((end_prod - start_prod).clamp(min=0.0) / 1000.0)
+        + 0.14 * (end_tech - start_tech).clamp(min=0.0)
+    ).view(n_worlds, k)
+
+    greedy_scores = scores[:, 0]
+    mean_scores = scores.mean(dim=1)
+    best_branch = scores.argmax(dim=1)
+    best_scores = scores.gather(1, best_branch.unsqueeze(1)).squeeze(1)
+    win_mask = (best_branch > 0) & (best_scores > greedy_scores + 0.05) & (best_scores > mean_scores + 0.06)
+
+    win_worlds = int(win_mask.sum().item())
+    if win_worlds == 0:
+        if was_training:
+            model.train()
+        if return_tensors:
+            empty = (
+                torch.empty((0, FEATURE_DIM), dtype=torch.float32, device=device),
+                torch.empty((0,), dtype=torch.long, device=device),
+                torch.empty((0, 1), dtype=torch.float32, device=device),
+                torch.empty((0, STRATEGY_DIM), dtype=torch.float32, device=device),
+                torch.empty((0, 1), dtype=torch.float32, device=device),
+                torch.empty((0,), dtype=torch.float32, device=device),
+            )
+            return empty, 0, 0.0
+        return [], 0, 0.0
+
+    adv_vals = best_scores - greedy_scores
+    mean_adv = float(adv_vals[win_mask].mean().item())
+    world_ids = torch.nonzero(win_mask, as_tuple=False).squeeze(1)
+    if world_ids.numel() > 1024:
+        top_idx = torch.topk(adv_vals[world_ids], 1024).indices
+        world_ids = world_ids[top_idx]
+    win_flat = world_ids * k + best_branch[world_ids]
+
+    t_feats = torch.cat([f[win_flat] for f in feats_steps], dim=0)
+    t_acts = torch.cat([a[win_flat] for a in acts_steps], dim=0)
+    t_bs = torch.cat([b[win_flat] for b in bs_steps], dim=0)
+    t_st = torch.cat([s[win_flat] for s in st_steps], dim=0)
+    if was_training:
+        model.train()
+
+    if return_tensors:
+        n_ex = int(t_acts.shape[0])
+        tensors = (
+            t_feats,
+            t_acts,
+            t_bs,
+            t_st,
+            torch.ones((n_ex, 1), dtype=torch.float32, device=device),
+            torch.ones((n_ex,), dtype=torch.float32, device=device),
+        )
+        return tensors, win_worlds, mean_adv
+
+    w_feats = t_feats.cpu().tolist()
+    w_acts = t_acts.cpu().tolist()
+    w_bs = t_bs.squeeze(-1).cpu().tolist()
+    w_st = t_st.cpu().tolist()
+
+    expert_rows = [(f, int(a), float(bs), st, 1.0) for f, a, bs, st in zip(w_feats, w_acts, w_bs, w_st)]
+    return expert_rows, win_worlds, mean_adv
+
+
+def evaluate_vec_rollout_score(
+    model: BotBrainNetV4,
+    device: torch.device,
+    seed: int = 999,
+) -> tuple[float, float]:
+    """Fast GPU policy check over 1024 diverse planets x 24 steps on pure macro reward."""
+    gen = torch.Generator(device=device)
+    gen.manual_seed(seed)
+    env = TorchOGameVecEnv.random_curriculum(1024, device=device, generator=gen)
+    total_rew = torch.zeros(1024, dtype=torch.float32, device=device)
+    tech_picks_t = torch.zeros((), dtype=torch.long, device=device)
+    total_picks = 0
+    model.eval()
+    with torch.no_grad():
+        for _ in range(24):
+            feats, masks, _, _, step_ctx = env.observe_step(include_strategy_targets=False)
+            logits, _, _, pred_st = model(feats)
+            masked_logits = logits.masked_fill(~masks, -1e9)
+            acts = torch.argmax(masked_logits, dim=1)
+            tech_picks_t += ((acts >= 13) & (acts <= 27)).sum()
+            total_picks += 1024
+            total_rew += env.step(acts, strategy_actions=pred_st, generator=gen, precomputed=step_ctx)
+    return float(total_rew.mean().item()), 100.0 * int(tech_picks_t.item()) / max(1, total_picks)
+
+
+def resolve_gpu_schedule(
+    device: torch.device,
+    requested_batch_envs: int,
+    requested_episodes: int,
+) -> tuple[int, int, int, int, int]:
+    """Choose `(rl_batch_envs, rl_episodes, rl_mb_size, bc_batch, raid_batch)` sized to saturate available VRAM."""
+    req_eps = max(1, int(requested_episodes))
+    if requested_batch_envs > 0:
+        if device.type == "cuda":
+            mb = min(65536, max(8192, requested_batch_envs * 2))
+            return requested_batch_envs, req_eps, mb, 4096, 2048
+        return requested_batch_envs, req_eps, min(8192, max(2048, requested_batch_envs * 2)), 1024, 512
+
+    if device.type == "cuda":
+        vram_gb = torch.cuda.get_device_properties(device).total_memory / (1024 ** 3)
+        if vram_gb >= 20.0:
+            batch = 32768
+            eff_eps = max(48, round(req_eps * 4096 / batch * 1.9))
+            return batch, eff_eps, 65536, 4096, 2048
+        if vram_gb >= 14.0:
+            batch = 16384
+            eff_eps = max(48, round(req_eps * 4096 / batch * 1.9))
+            return batch, eff_eps, 32768, 4096, 2048
+        if vram_gb >= 8.0:
+            batch = 16384
+            eff_eps = max(35, round(req_eps * 4096 / batch * 1.15))
+            return batch, eff_eps, 32768, 4096, 2048
+        batch = 8192
+        eff_eps = max(50, round(req_eps * 4096 / batch))
+        return batch, eff_eps, 16384, 2048, 1024
+
+    return 2048, req_eps, 8192, 1024, 512
+
+
+def train_and_export(args: argparse.Namespace) -> None:
+    ver = _resolve_bot_ai_version()
+    if args.export_test_fixture:
+        torch.manual_seed(7)
+        tiny = BotBrainNetV4(hidden_dim=32, num_blocks=1)
+        export_onnx(tiny, args.export_test_fixture)
+        size_kb = os.path.getsize(args.export_test_fixture) / 1024.0
+        print(f"[BotAI {ver}] Exported tiny test fixture -> {args.export_test_fixture} ({size_kb:.1f} KB)")
+        return
+
+    start_ts = time.monotonic()
+    deadline_ts = start_ts + args.max_minutes * 60.0
+    device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
+    _configure_cuda_perf(device)
+    rl_batch_envs, rl_episodes_pass, rl_mb_size, bc_batch, raid_batch = resolve_gpu_schedule(
+        device, args.rl_batch_envs, args.rl_episodes
+    )
+    print(f"[BotAI {ver}] Device: {device} | Passes: {args.passes} | Budget cap: {args.max_minutes:.1f} min")
+    print(
+        f"[BotAI {ver} Schedule] rl_batch_envs={rl_batch_envs:,} | rl_episodes/pass={rl_episodes_pass} "
+        f"| mb_size={rl_mb_size:,} | bc_batch={bc_batch:,} | raid_batch={raid_batch:,}"
+    )
+
+    torch.manual_seed(args.seed)
+
+    model = BotBrainNetV4(hidden_dim=args.hidden_dim, num_blocks=args.num_blocks).to(device)
+    warm_started = False
+    init_ckpt = getattr(args, "init_checkpoint", None)
+    if init_ckpt and os.path.isfile(init_ckpt):
+        try:
+            loaded_sd = torch.load(init_ckpt, map_location=device, weights_only=True)
+            model.load_state_dict(loaded_sd, strict=True)
+            warm_started = True
+            print(f"[BotAI {ver}] Warm-started model weights from checkpoint: {init_ckpt}")
+        except Exception as exc:
+            print(f"[BotAI {ver}] Warm-start skipped ({exc}); using fresh random initialization.")
+    ppo_forward_with_value = _try_compile_forward_with_value(model, device)
+    total_params = sum(p.numel() for p in model.parameters())
+    print(f"[BotAI {ver}] Model params: {total_params:,} (hidden={args.hidden_dim}, blocks={args.num_blocks}, warm_start={warm_started})")
+
+    macro_core_params = (
+        list(model.macro_stem.parameters())
+        + list(model.macro_blocks.parameters())
+        + list(model.macro_head.parameters())
+        + list(model.batch_scale_head.parameters())
+        + list(model.value_head.parameters())
+    )
+    strat_params = list(model.strategy_head.parameters())
+    macro_params = macro_core_params + strat_params
+    raid_params = (
+        list(model.raid_stem.parameters())
+        + list(model.raid_block.parameters())
+        + list(model.raid_out.parameters())
+    )
+
+    real_macro, raid_data = load_exported_dataset(args.dataset)
+    base_synth = generate_synthetic_macro_dataset(n_samples=args.synth_macro, seed=args.seed)
+    base_synth_rows = [(f, a, bs, st, 1.0, 1.0) for (f, a, bs, st) in base_synth]
+    real_replay_tensors = _pack_macro_tensors(real_macro, device)
+    top_real_awr_rows = [r for r in real_macro if len(r) > 5 and float(r[5]) >= 1.0]
+    top_real_awr_tensors = _pack_macro_tensors(top_real_awr_rows, device)
+    print(f"[BotAI {ver}] Base macro: {len(real_macro)} real + {len(base_synth_rows)} synth | DB raid rows: {len(raid_data)}")
+
+    battle_ffi = BattleEngineFfi(args.battle_lib)
+    print(f"[BotAI {ver}] BattleEngineFfi native={battle_ffi.native_available}, pass-1 combat rollouts={args.sim_battles}...")
+    base_sim_rollouts = generate_combat_rollouts(battle_ffi, n_samples=args.sim_battles, seed=args.seed)
+
+    raid_prefixes = ("raid_stem.", "raid_block.", "raid_out.")
+    raid_val_real = [r for i, r in enumerate(raid_data) if i % 10 == 0][:200]
+    raid_train_real = [r for i, r in enumerate(raid_data) if not (i % 10 == 0 and i // 10 < 200)]
+    raid_val_sim = generate_combat_rollouts(battle_ffi, n_samples=1000, seed=args.seed + 77777)
+    raid_val = raid_val_sim + raid_val_real
+    print(f"[BotAI {ver}] Raid split: train_real={len(raid_train_real)} | val_holdout={len(raid_val)}")
+
+    best_score = -1e9
+    best_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=True)
+    ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
+    best_raid_mse = 1e9
+    best_raid_state = {
+        k: v.detach().cpu().clone()
+        for k, v in model.state_dict().items()
+        if k.startswith(raid_prefixes)
+    }
+    cumulative_ppo_steps = 0
+    total_t0 = time.monotonic()
+
+    for pass_idx in range(1, max(1, args.passes) + 1):
+        if time.monotonic() >= deadline_ts:
+            print(f"[BotAI {ver}] Budget cap reached before Pass {pass_idx}, using best checkpoint.")
+            break
+
+        lr_mult = 1.0 if pass_idx == 1 else (0.45 if pass_idx == 2 else (0.22 if pass_idx == 3 else 0.12))
+        pass_lr = args.lr * lr_mult
+        print(f"\n=== Training Pass {pass_idx}/{args.passes} (lr={pass_lr:.5f}) ===")
+
+        # Stage A1: Pass 1 = Foundation Masked-Logit BC | Pass >= 2 = Critic Warmup + ExIt/DAgger Replay (no BC wipeout)
+        if pass_idx == 1:
+            macro_data: list[tuple[Any, ...]] = (real_macro * 3) + base_synth_rows
+            bc_epochs_pass = max(8, min(args.bc_epochs, 20)) if warm_started else args.bc_epochs
+            mx, my, m_bs, m_st, m_aux, m_w = _pack_macro_tensors(macro_data, device)
+            n_bc = mx.shape[0]
+            bc_steps = max(1, (n_bc + bc_batch - 1) // bc_batch)
+            bc_lr = pass_lr * (1.8 if bc_batch >= 4096 else 1.0) * (0.35 if warm_started else 1.0)
+
+            macro_opt = torch.optim.AdamW(macro_params, lr=bc_lr, weight_decay=1e-4)
+            bc_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+                macro_opt, T_max=max(1, bc_epochs_pass), eta_min=bc_lr * 0.1
+            )
+
+            for epoch in range(bc_epochs_pass):
+                if time.monotonic() > deadline_ts:
+                    print(f"[BotAI {ver}] Budget cap reached during Stage A1 (Pass {pass_idx}), stopping early.")
+                    break
+                model.train()
+                total_loss = 0.0
+                perm_bc = torch.randperm(n_bc, device=device)
+                for start in range(0, n_bc, bc_batch):
+                    idx = perm_bc[start : start + bc_batch]
+                    loss = compute_masked_bc_loss(model, mx[idx], my[idx], m_bs[idx], m_st[idx], m_aux[idx], m_w[idx])
+                    macro_opt.zero_grad(set_to_none=True)
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(macro_params, 2.0)
+                    macro_opt.step()
+                    total_loss += float(loss.item())
+                bc_sched.step()
+                if (epoch + 1) % max(1, bc_epochs_pass // 4) == 0:
+                    print(f"  [Pass {pass_idx} BC {epoch + 1}/{bc_epochs_pass}] loss={total_loss / bc_steps:.4f}")
+            del mx, my, m_bs, m_st, m_aux, m_w
+
+            ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
+            bc_val_r, bc_tech = evaluate_vec_rollout_score(model, device, seed=args.seed + 555)
+            print(f"  [Pass 1 BC Baseline Eval] 24-step_reward={bc_val_r:.4f} | tech_share={bc_tech:.1f}%")
+            best_score = bc_val_r
+            best_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=True)
+            warmup_critic(model, device, seed=args.seed + 1049, batch_envs=rl_batch_envs, horizon=24, epochs=5, lr=2e-3)
+
+            replay_tensors = real_replay_tensors
+            replay_coef = 0.01
+        else:
+            # Start Pass >= 2 monotonically from best EMA checkpoint & refresh replay + critic warmup
+            model.load_state_dict(best_macro_state, strict=False)
+            ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
+
+            ex_worlds = 4096 if device.type == "cuda" else 512
+            ex_branches = 8 if device.type == "cuda" else 4
+            ex_horizon = 20 if device.type == "cuda" else 12
+            expert_tensors, win_worlds, mean_adv = collect_expert_iteration_data(
+                model,
+                device,
+                n_worlds=ex_worlds,
+                k_branches=ex_branches,
+                horizon=ex_horizon,
+                seed=args.seed + pass_idx * 2029,
+                return_tensors=True,
+            )
+            dagger_tensors, dis = collect_dagger_hard_states(
+                model,
+                device,
+                n_candidates=8000,
+                seed=args.seed + pass_idx * 1337,
+                return_tensors=True,
+                max_rows=16384,
+            )
+            n_exp_rows = int(expert_tensors[0].shape[0])
+            n_dag_rows = int(dagger_tensors[0].shape[0])
+            replay_tensors = _concat_macro_tensors([expert_tensors, dagger_tensors, top_real_awr_tensors])
+            if replay_tensors[0].shape[0] == 0:
+                replay_tensors = real_replay_tensors
+            replay_coef = 0.012 if pass_idx == 2 else 0.006
+            print(
+                f"  [ExIt+Replay Pass {pass_idx}] win_worlds={win_worlds:,}/{ex_worlds:,} | mean_adv=+{mean_adv:.3f} "
+                f"| expert_rows={n_exp_rows:,} | dagger_anchor={n_dag_rows:,} (dis={dis:,}) "
+                f"| inline_replay={int(replay_tensors[0].shape[0]):,} (coef={replay_coef:.3f})"
+            )
+            warmup_critic(model, device, seed=args.seed + pass_idx * 4049, batch_envs=rl_batch_envs, horizon=24, epochs=5, lr=2e-3)
+
+        rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w = replay_tensors
+        n_rep = rep_x.shape[0]
+
+        # Stage A2: Tactical Raid ResNet Tower (+ fresh FFI rollouts per pass & holdout validation)
+        if pass_idx == 1:
+            sim_rollouts = base_sim_rollouts
+            raid_epochs_pass = args.raid_epochs
+        else:
+            sim_rollouts = generate_combat_rollouts(
+                battle_ffi,
+                n_samples=args.sim_battles,
+                seed=args.seed + pass_idx * 911,
+            )
+            raid_epochs_pass = max(20, args.raid_epochs // pass_idx)
+
+        pass_raid_data = sim_rollouts + raid_train_real[: max(8000, len(sim_rollouts))]
+        rx = torch.tensor([r[0] for r in pass_raid_data], dtype=torch.float32, device=device)
+        ry = torch.tensor([r[1] for r in pass_raid_data], dtype=torch.float32, device=device).unsqueeze(-1)
+        n_raid = rx.shape[0]
+        raid_steps = max(1, (n_raid + raid_batch - 1) // raid_batch)
+        raid_lr = pass_lr * (1.5 if raid_batch >= 2048 else 1.0)
+        raid_opt = torch.optim.AdamW(raid_params, lr=raid_lr, weight_decay=1e-4)
+        raid_sched = torch.optim.lr_scheduler.CosineAnnealingLR(raid_opt, T_max=max(1, raid_epochs_pass), eta_min=raid_lr * 0.1)
+
+        for epoch in range(raid_epochs_pass):
+            if time.monotonic() > deadline_ts:
+                print(f"[BotAI {ver}] Budget cap reached during Stage A2 (Pass {pass_idx}), stopping early.")
+                break
+            model.train()
+            total_loss = 0.0
+            perm_r = torch.randperm(n_raid, device=device)
+            for start in range(0, n_raid, raid_batch):
+                idx = perm_r[start : start + raid_batch]
+                _, r_pred, _, _ = model(rx[idx])
+                loss = F.mse_loss(r_pred, ry[idx])
+                raid_opt.zero_grad(set_to_none=True)
+                loss.backward()
+                raid_opt.step()
+                total_loss += float(loss.item())
+            raid_sched.step()
+            if (epoch + 1) % max(1, raid_epochs_pass // 4) == 0:
+                print(f"  [Pass {pass_idx} Raid {epoch + 1}/{raid_epochs_pass}] mse={total_loss / raid_steps:.4f}")
+        del rx, ry
+
+        raid_val_mse = eval_raid_mse(model, raid_val, device)
+        if raid_val_mse < best_raid_mse or pass_idx == 1:
+            best_raid_mse = raid_val_mse
+            best_raid_state = {
+                k: v.detach().cpu().clone()
+                for k, v in model.state_dict().items()
+                if k.startswith(raid_prefixes)
+            }
+        print(f"  [Pass {pass_idx} Raid Holdout] val_mse={raid_val_mse:.4f} | best_val_mse={best_raid_mse:.4f}")
+
+        # Stage B: GPU-Vectorized Masked PPO-clip + GAE optimization
+        ppo_batch_scale = min(2.8, math.sqrt(max(1.0, rl_mb_size / 8192.0)))
+        ppo_lr = args.lr * (0.18 if pass_idx == 1 else (0.11 if pass_idx == 2 else (0.06 if pass_idx == 3 else 0.035))) * ppo_batch_scale
+        ppo_opt = torch.optim.AdamW(macro_core_params, lr=ppo_lr, weight_decay=1e-4)
+        ppo_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            ppo_opt,
+            T_max=max(1, rl_episodes_pass),
+            eta_min=ppo_lr * 0.15,
+        )
+        strat_opt = torch.optim.AdamW(strat_params, lr=ppo_lr, weight_decay=1e-4)
+        strat_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            strat_opt,
+            T_max=max(1, rl_episodes_pass),
+            eta_min=ppo_lr * 0.15,
+        )
+        vec_gen = torch.Generator(device=device)
+        vec_gen.manual_seed(args.seed + pass_idx * 10007)
+        gamma = 0.97
+        gae_lambda = 0.95
+        clip_eps = 0.2 if pass_idx <= 2 else 0.15
+        ent_start, ent_end = (
+            (0.028, 0.010)
+            if pass_idx == 1
+            else ((0.014, 0.004) if pass_idx == 2 else ((0.006, 0.0015) if pass_idx == 3 else (0.004, 0.001)))
+        )
+
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        ppo_t0 = time.monotonic()
+        pass_ppo_steps = 0
+        eval_interval = max(1, rl_episodes_pass // 4)
+        evaluated_last = False
+
+        for rl_ep in range(rl_episodes_pass):
+            if time.monotonic() > deadline_ts:
+                print(f"[BotAI {ver}] Budget cap reached during PPO (Pass {pass_idx}), stopping cleanly.")
+                break
+
+            vec_env = TorchOGameVecEnv.random_curriculum(rl_batch_envs, device=device, generator=vec_gen)
+            obs_buf: list[torch.Tensor] = []
+            mask_buf: list[torch.Tensor] = []
+            act_buf: list[torch.Tensor] = []
+            old_lp_buf: list[torch.Tensor] = []
+            st_act_buf: list[torch.Tensor] = []
+            old_st_lp_buf: list[torch.Tensor] = []
+            st_rew_buf: list[torch.Tensor] = []
+            val_buf: list[torch.Tensor] = []
+            rew_buf: list[torch.Tensor] = []
+            bs_tgt_buf: list[torch.Tensor] = []
+            st_tgt_buf: list[torch.Tensor] = []
+            st_sigma = 0.08
+
+            model.eval()
+            with torch.no_grad():
+                for _ in range(args.rl_horizon):
+                    feats_t, masks_t, bs_tgt_t, st_tgt_t, step_ctx = vec_env.observe_step(include_strategy_targets=True)
+                    assert bs_tgt_t is not None and st_tgt_t is not None
+
+                    logits, _, _, pred_st_roll, values = ppo_forward_with_value(feats_t)
+                    masked_logits = logits.masked_fill(~masks_t, -1e9)
+                    log_probs = F.log_softmax(masked_logits, dim=-1)
+                    actions = torch.multinomial(log_probs.exp(), 1, replacement=True, generator=vec_gen).squeeze(1)
+                    old_lp = log_probs.gather(1, actions.unsqueeze(1)).squeeze(1)
+
+                    # Piste A: explore & optimize continuous strategy[4] via decoupled contextual RL reward
+                    st_noise = torch.randn(
+                        pred_st_roll.shape, dtype=torch.float32, device=device, generator=vec_gen
+                    ) * st_sigma
+                    st_acts = (pred_st_roll + st_noise).clamp(0.0, 1.0)
+                    old_st_lp = -0.5 * (((st_acts - pred_st_roll) / st_sigma) ** 2).sum(dim=1)
+
+                    obs_buf.append(feats_t)
+                    mask_buf.append(masks_t)
+                    act_buf.append(actions)
+                    old_lp_buf.append(old_lp)
+                    st_act_buf.append(st_acts)
+                    old_st_lp_buf.append(old_st_lp)
+                    val_buf.append(values)
+                    bs_tgt_buf.append(bs_tgt_t)
+                    st_tgt_buf.append(st_tgt_t)
+
+                    step_rewards = vec_env.step(actions, strategy_actions=st_acts, generator=vec_gen, precomputed=step_ctx)
+                    rew_buf.append(step_rewards)
+                    st_rew_buf.append(vec_env.last_st_reward)
+
+                next_feats_t = vec_env.to_features()
+                _, _, _, _, next_val = ppo_forward_with_value(next_feats_t)
+
+            advantages = torch.zeros(args.rl_horizon, rl_batch_envs, dtype=torch.float32, device=device)
+            last_gae = torch.zeros(rl_batch_envs, dtype=torch.float32, device=device)
+            for t in reversed(range(args.rl_horizon)):
+                next_v = next_val if t == args.rl_horizon - 1 else val_buf[t + 1]
+                delta = rew_buf[t] + gamma * next_v - val_buf[t]
+                last_gae = delta + gamma * gae_lambda * last_gae
+                advantages[t] = last_gae
+
+            vals_stacked = torch.stack(val_buf)
+            returns = advantages + vals_stacked
+            b_obs = torch.cat(obs_buf, dim=0)
+            b_masks = torch.cat(mask_buf, dim=0)
+            b_acts = torch.cat(act_buf, dim=0)
+            b_old_lp = torch.cat(old_lp_buf, dim=0)
+            b_st_acts = torch.cat(st_act_buf, dim=0)
+            b_old_st_lp = torch.cat(old_st_lp_buf, dim=0)
+            b_st_rew = torch.cat(st_rew_buf, dim=0)
+            b_st_adv = (b_st_rew - b_st_rew.mean()) / (b_st_rew.std() + 1e-6)
+            b_vals = torch.cat(val_buf, dim=0)
+            b_bs_tgt = torch.cat(bs_tgt_buf, dim=0)
+            b_st_tgt = torch.cat(st_tgt_buf, dim=0)
+            b_adv = advantages.reshape(-1)
+            b_adv = (b_adv - b_adv.mean()) / (b_adv.std() + 1e-6)
+            b_ret = returns.reshape(-1)
+
+            entropy_coef = ent_start - (ent_start - ent_end) * (rl_ep / max(1, rl_episodes_pass - 1))
+            st_sup_coef = 0.06 if pass_idx == 1 else 0.02
+            model.train()
+            n_total = b_obs.size(0)
+            pass_ppo_steps += n_total
+            cumulative_ppo_steps += n_total
+            mb_size = min(rl_mb_size, n_total)
+            rep_mb = min(2048, n_rep)
+            for _ in range(4):
+                perm = torch.randperm(n_total, device=device)
+                for start in range(0, n_total, mb_size):
+                    idx = perm[start : start + mb_size]
+                    logits, _, pred_bs, pred_st, vals = ppo_forward_with_value(b_obs[idx])
+                    inv_mask = ~b_masks[idx]
+                    masked_logits = logits.masked_fill(inv_mask, -1e9)
+                    log_probs = F.log_softmax(masked_logits, dim=-1)
+                    probs = log_probs.exp()
+                    new_lp = log_probs.gather(1, b_acts[idx].unsqueeze(1)).squeeze(1)
+                    ratio = torch.exp(new_lp - b_old_lp[idx])
+                    surr1 = ratio * b_adv[idx]
+                    surr2 = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * b_adv[idx]
+                    policy_loss = -torch.min(surr1, surr2).mean()
+
+                    # Piste A: Gaussian PPO policy gradient on continuous strategy[4] using decoupled contextual RL advantage
+                    new_st_lp = -0.5 * (((b_st_acts[idx] - pred_st) / st_sigma) ** 2).sum(dim=1)
+                    ratio_st = torch.exp((new_st_lp - b_old_st_lp[idx]).clamp(-4.0, 4.0))
+                    st_surr1 = ratio_st * b_st_adv[idx]
+                    st_surr2 = torch.clamp(ratio_st, 1.0 - clip_eps, 1.0 + clip_eps) * b_st_adv[idx]
+                    st_policy_loss = -torch.min(st_surr1, st_surr2).mean()
+
+                    # Lever 6: Clipped Huber Value Loss (return-scaled beta=2.5, clip=1.0)
+                    vals_clipped = b_vals[idx] + torch.clamp(vals - b_vals[idx], -1.0, 1.0)
+                    vf_unclipped = F.smooth_l1_loss(vals, b_ret[idx], beta=2.5, reduction="none")
+                    vf_clipped = F.smooth_l1_loss(vals_clipped, b_ret[idx], beta=2.5, reduction="none")
+                    value_loss = torch.maximum(vf_unclipped, vf_clipped).mean()
+
+                    aux_loss = 0.25 * F.mse_loss(pred_bs, b_bs_tgt[idx]) + st_sup_coef * F.mse_loss(pred_st, b_st_tgt[idx])
+                    entropy = -(probs * torch.where(probs > 0.0, log_probs, 0.0)).sum(dim=-1).mean()
+                    valid_max = masked_logits.max(dim=1, keepdim=True).values.detach()
+                    inv_count = inv_mask.float().sum().clamp(min=1.0)
+                    invalid_hinge = (F.relu(logits - (valid_max - 2.8)) * inv_mask.float()).sum() / inv_count
+                    logit_reg = 4e-4 * (F.relu(logits - 7.5).pow(2) + F.relu(-7.5 - logits).pow(2)).mean()
+                    loss = (
+                        policy_loss
+                        + 0.35 * st_policy_loss
+                        + 0.5 * value_loss
+                        + aux_loss
+                        - entropy_coef * entropy
+                        + 0.18 * invalid_hinge
+                        + logit_reg
+                    )
+
+                    if n_rep > 0 and replay_coef > 0.0:
+                        r_idx = torch.randint(0, n_rep, (rep_mb,), device=device)
+                        loss = loss + replay_coef * compute_masked_bc_loss(
+                            model, rep_x[r_idx], rep_y[r_idx], rep_bs[r_idx], rep_st[r_idx], rep_aux[r_idx], rep_w[r_idx]
+                        )
+
+                    ppo_opt.zero_grad(set_to_none=True)
+                    strat_opt.zero_grad(set_to_none=True)
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(macro_core_params, 1.0)
+                    torch.nn.utils.clip_grad_norm_(strat_params, 1.0)
+                    ppo_opt.step()
+                    strat_opt.step()
+
+            ppo_sched.step()
+            strat_sched.step()
+            _update_ema_state(ema_macro_state, model, decay=0.88)
+
+            evaluated_last = ((rl_ep + 1) % eval_interval == 0) or (rl_ep == rl_episodes_pass - 1)
+            if evaluated_last:
+                mean_r = torch.stack(rew_buf).mean().item()
+                ema_r, ema_tech = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=args.seed + 555)
+                tag = ""
+                if ema_r >= best_score:
+                    best_score = ema_r
+                    best_macro_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
+                    tag = " [NEW BEST]"
+                print(
+                    f"  [Pass {pass_idx} PPO {rl_ep + 1}/{rl_episodes_pass}] step_r={mean_r:.4f} "
+                    f"| ema_24r={ema_r:.4f} tech={ema_tech:.1f}%{tag} cum={cumulative_ppo_steps:,}"
+                )
+
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        ppo_dt = max(1e-6, time.monotonic() - ppo_t0)
+        if pass_ppo_steps > 0:
+            print(f"[Pass {pass_idx} VecEnv] Simulated {pass_ppo_steps:,} PPO turns in {ppo_dt:.1f}s ({pass_ppo_steps / ppo_dt:,.0f} env-steps/sec)")
+
+        if pass_ppo_steps > 0 and not evaluated_last:
+            val_reward, val_tech_pct = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=args.seed + 555)
+            print(f"[Pass {pass_idx} Eval] ema_24-step_reward={val_reward:.4f} | tech_share={val_tech_pct:.1f}%")
+            if val_reward >= best_score:
+                best_score = val_reward
+                best_macro_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
+        del rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w
+
+    model.load_state_dict({**best_macro_state, **best_raid_state})
+    total_dt = max(1e-6, time.monotonic() - total_t0)
+    print(
+        f"\n[BotAI {ver} Multi-Pass] Total simulated PPO turns: {cumulative_ppo_steps:,} in {total_dt:.1f}s "
+        f"| Best EMA eval reward={best_score:.4f} | Best raid val_mse={best_raid_mse:.4f}"
+    )
+    export_onnx(model, args.output)
+    save_ckpt = getattr(args, "save_checkpoint", None)
+    if save_ckpt:
+        ckpt_dir = os.path.dirname(os.path.abspath(save_ckpt))
+        if ckpt_dir:
+            os.makedirs(ckpt_dir, exist_ok=True)
+        torch.save({k: v.detach().cpu() for k, v in model.state_dict().items()}, save_ckpt)
+        print(f"[BotAI {ver}] Saved PyTorch checkpoint -> {save_ckpt}")
+    elapsed = time.monotonic() - start_ts
+    size_kb = os.path.getsize(args.output) / 1024.0
+    print(f"[BotAI {ver}] Exported ONNX -> {args.output} ({size_kb:.1f} KB) in {elapsed:.1f}s")
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=f"Train OGameX Bot AI {BOT_AI_VERSION} (Multi-Pass ResNet + DAgger + PPO) and export bot_brain.onnx")
+    p.add_argument("--dataset", type=str, default=None, help="Path to exported dataset.jsonl(.gz)")
+    p.add_argument("--battle-lib", type=str, default=None, help="Path to libbattle_engine_ffi.so")
+    p.add_argument("--output", type=str, default="Modules/Bots/resources/models/bot_brain.onnx")
+    p.add_argument("--export-test-fixture", type=str, default=None, help="Export lightweight v4 test ONNX fixture and exit")
+    p.add_argument("--hidden-dim", type=int, default=384)
+    p.add_argument("--num-blocks", type=int, default=5)
+    p.add_argument("--passes", type=int, default=4, help="Number of progressive DAgger + PPO passes")
+    p.add_argument("--synth-macro", type=int, default=180000)
+    p.add_argument("--bc-epochs", type=int, default=60)
+    p.add_argument("--raid-epochs", type=int, default=50)
+    p.add_argument("--rl-episodes", type=int, default=280)
+    p.add_argument("--rl-batch-envs", type=int, default=0, help="Parallel VecEnv worlds (0 = auto-scale by GPU VRAM)")
+    p.add_argument("--rl-horizon", type=int, default=48)
+    p.add_argument("--sim-battles", type=int, default=80000)
+    p.add_argument("--lr", type=float, default=1e-3)
+    p.add_argument("--max-minutes", type=float, default=50.0, help="Hard wall-clock budget cap")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--init-checkpoint", type=str, default=None, help="Optional .pt state_dict to warm-start fine-tuning")
+    p.add_argument("--save-checkpoint", type=str, default=None, help="Optional output path for final .pt state_dict")
+    p.add_argument("--cpu", action="store_true")
+    return p.parse_args()
+
+
+if __name__ == "__main__":
+    train_and_export(parse_args())
