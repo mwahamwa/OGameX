@@ -1,0 +1,10 @@
+{
+    "HelloWorld": false,
+    "ShipArchitect": true,
+    "Bots": true,
+    "GalacticEvents": true,
+    "DailyTasks": true,
+    "Tournaments": true,
+    "DarkMatterMarket": true,
+    "ProjectOrion": true
+}
