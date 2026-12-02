@@ -68,7 +68,7 @@
                                 title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.research_in_progress') }}"
                             @elseif (!$building->enough_resources)
                                 data-status="disabled"
-                                title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.not_enough_resources') }}"
+                                title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.not_enough_resources') }}@if (!empty($building->time_until_resources_formatted))<br/>{{ __('t_ingame.buildings.construction_possible_in', ['time' => $building->time_until_resources_formatted]) }}@endif"
                             @elseif ($build_queue_max)
                                 data-status="disabled"
                                 title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.queue_full') }}"
@@ -97,6 +97,19 @@
                                         class="upgrade tooltip hideOthers js_hideTipOnMobile"
                                         aria-label="{{ __('t_ingame.buildings.expand_button', ['title' => $building->object->title, 'level' => $building->current_level + 1]) }}" title="{{ __('t_ingame.buildings.expand_button', ['title' => $building->object->title, 'level' => $building->current_level + 1]) }}"
                                         data-technology="{{ $building->object->id }}" @if (!$building->object->consumesPlanetField) data-is-spaceprovider="1" @else data-is-spaceprovider="" @endif @if ($building->uses_last_field) data-is-last-field="1" @endif>
+                                </button>
+                                <button
+                                        class="buildmulti tooltip js_hideTipOnMobile"
+                                        title="+5 ({{ $building->object->title }})"
+                                        data-technology="{{ $building->object->id }}">+5
+                                </button>
+                            @endif
+                            @if ($building->current_level > 0 && !$build_queue_max && !$is_in_vacation_mode && !in_array($building->object->type, [\OGame\GameObjects\Models\Enums\GameObjectType::Ship, \OGame\GameObjects\Models\Enums\GameObjectType::Defense]))
+                                <button
+                                        class="demolish tooltip js_hideTipOnMobile"
+                                        title="{{ __('t_facilities.demolish') }} ({{ $building->object->title }})"
+                                        data-technology="{{ $building->object->id }}"
+                                        data-confirm="{{ str_replace('TECHNOLOGY_NAME', $building->object->title, __('t_ingame.buildings.loca_demolish')) }}">▼
                                 </button>
                             @endif
                             @if ($building->currently_building)
@@ -131,7 +144,7 @@
                     <script type="text/javascript">
                         var scheduleBuildListEntryUrl = '{{ route("facilities.addbuildrequest.post") }}';
                         var LOCA_ERROR_INQUIRY_NOT_WORKED_TRYAGAIN = @json(__('t_ingame.buildings.last_inquiry_error'));
-                        redirectPremiumLink = '#TODO_index.php?page=premium&showDarkMatter=1'
+                        redirectPremiumLink = '{{ route('premium.index', ['showDarkMatter' => 1]) }}'
                     </script>
                 </div>
             </div>
@@ -251,6 +264,7 @@
                         // Show success fadeBox
                         if (window.fadeBox) {
                             fadeBox('Repairs started successfully!');
+                            fadeBox(@json(__('wreck_field.repairs_started')));
                         }
                         // Reload wreck field data to show updated status
                         // Find the current space dock description and reload data
@@ -260,16 +274,20 @@
                     } else {
                         if (window.errorBox) {
                             errorBoxDecision('Error', response.message || 'Error starting repairs', 'OK', null, null);
+                            errorBoxDecision(LocalizationStrings.error, response.message || @json(__('t_ingame.facilities_page.repairs_start_error')), LocalizationStrings.ok, null, null);
                         } else {
                             alert(response.message || 'Error starting repairs');
+                            alert(response.message || @json(__('t_ingame.facilities_page.repairs_start_error')));
                         }
                     }
                 })
                 .fail(function() {
                     if (window.errorBox) {
                         errorBoxDecision('Error', 'Network error starting repairs', 'OK', null, null);
+                        errorBoxDecision(LocalizationStrings.error, @json(__('t_ingame.facilities_page.network_error')), LocalizationStrings.ok, null, null);
                     } else {
                         alert('Network error starting repairs');
+                        alert(@json(__('t_ingame.facilities_page.network_error')));
                     }
                 });
             };
@@ -283,6 +301,7 @@
                         // Show success fadeBox
                         if (window.fadeBox) {
                             fadeBox('Repairs completed and ships collected successfully!');
+                            fadeBox(@json(__('wreck_field.repairs_completed')));
                         }
                         // Reload wreck field data - should hide section since wreck field is gone
                         $('.technology.space_dock .description, .technology[data-technology="36"] .description').each(function() {
@@ -291,16 +310,20 @@
                     } else {
                         if (window.errorBox) {
                             errorBoxDecision('Error', response.message || 'Error completing repairs', 'OK', null, null);
+                            errorBoxDecision(LocalizationStrings.error, response.message || @json(__('t_ingame.facilities_page.repairs_complete_error')), LocalizationStrings.ok, null, null);
                         } else {
                             alert(response.message || 'Error completing repairs');
+                            alert(response.message || @json(__('t_ingame.facilities_page.repairs_complete_error')));
                         }
                     }
                 })
                 .fail(function() {
                     if (window.errorBox) {
                         errorBoxDecision('Error', 'Network error completing repairs', 'OK', null, null);
+                        errorBoxDecision(LocalizationStrings.error, @json(__('t_ingame.facilities_page.network_error')), LocalizationStrings.ok, null, null);
                     } else {
                         alert('Network error completing repairs');
+                        alert(@json(__('t_ingame.facilities_page.network_error')));
                     }
                 });
             };
@@ -332,6 +355,7 @@
                         // Show success fadeBox
                         if (window.fadeBox) {
                             fadeBox('All ships have been put back into service');
+                            fadeBox(@json(__('wreck_field.all_ships_deployed')));
                         }
                         // Auto-refresh page with space dock open
                         sessionStorage.setItem('triggerSpaceDock', 'true');
@@ -341,16 +365,20 @@
                     } else {
                         if (window.errorBox) {
                             errorBoxDecision('Error', response.message || 'Error collecting ships', 'OK', null, null);
+                            errorBoxDecision(LocalizationStrings.error, response.message || @json(__('t_ingame.facilities_page.ships_collect_error')), LocalizationStrings.ok, null, null);
                         } else {
                             alert(response.message || 'Error collecting ships');
+                            alert(response.message || @json(__('t_ingame.facilities_page.ships_collect_error')));
                         }
                     }
                 })
                 .fail(function() {
                     if (window.errorBox) {
                         errorBoxDecision('Error', 'Network error collecting ships', 'OK', null, null);
+                        errorBoxDecision(LocalizationStrings.error, @json(__('t_ingame.facilities_page.network_error')), LocalizationStrings.ok, null, null);
                     } else {
                         alert('Network error collecting ships');
+                        alert(@json(__('t_ingame.facilities_page.network_error')));
                     }
                 });
             };
@@ -365,6 +393,7 @@
                             // Show success fadeBox
                             if (window.fadeBox) {
                                 fadeBox('Wreck field burned successfully!');
+                                fadeBox(@json(__('wreck_field.wreck_field_burned_success')));
                             }
                             // Reload wreck field data - should hide section since wreck field is gone
                             $('.technology.space_dock .description, .technology[data-technology="36"] .description').each(function() {
@@ -373,16 +402,20 @@
                         } else {
                             if (window.errorBox) {
                                 errorBoxDecision('Error', response.message || 'Error burning wreck field', 'OK', null, null);
+                                errorBoxDecision(LocalizationStrings.error, response.message || @json(__('t_ingame.facilities_page.burn_error')), LocalizationStrings.ok, null, null);
                             } else {
                                 alert(response.message || 'Error burning wreck field');
+                                alert(response.message || @json(__('t_ingame.facilities_page.burn_error')));
                             }
                         }
                     })
                     .fail(function() {
                         if (window.errorBox) {
                             errorBoxDecision('Error', 'Network error burning wreck field', 'OK', null, null);
+                            errorBoxDecision(LocalizationStrings.error, @json(__('t_ingame.facilities_page.network_error')), LocalizationStrings.ok, null, null);
                         } else {
                             alert('Network error burning wreck field');
+                            alert(@json(__('t_ingame.facilities_page.network_error')));
                         }
                     });
                 }
@@ -469,7 +502,7 @@
                             }
                         }
                     } else {
-                        overlayHtml += '<p>No ship data available</p>';
+                        overlayHtml += '<p>' + {!! json_encode(__('wreck_field.no_ship_data')) !!} + '</p>';
                     }
 
                     overlayHtml += `
@@ -598,8 +631,8 @@
                     var overlay = $('<div id="wreckFieldDetailsOverlay" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 10000; display: flex; align-items: center; justify-content: center;">' +
                         '<div style="width: 656px; background: #000; border: 1px solid #333; padding: 20px;">' +
                         '<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">' +
-                        '<h2 style="color: #fff; margin: 0;">Space Dock</h2>' +
-                        '<button onclick="closeOverlay()" style="background: #333; color: #fff; border: 1px solid #555; padding: 5px 10px; cursor: pointer;">✕</button>' +
+                        '<h2 style="color: #fff; margin: 0;">' + {!! json_encode(__('t_facilities.space_dock.name')) !!} + '</h2>' +
+                        '<button onclick="closeOverlay()" style="background: #333; color: #fff; border: 1px solid #555; padding: 5px 10px; cursor: pointer;">&times;</button>' +
                         '</div>' +
                         overlayHtml +
                         '</div>' +
@@ -665,7 +698,7 @@
 
                 if (!isActiveWreckField) {
                     // When repairing: create the exact OGame structure
-                    var $wreckFieldSpan = $('<span class="wreck_field" style="font-size: 7px !important;">There is no wreckage at this position.</span>');
+                    var $wreckFieldSpan = $('<span class="wreck_field" style="font-size: 7px !important;">' + {!! json_encode(__('wreck_field.no_wreckage_at_position')) !!} + '</span>');
                     var $separator = $('<hr>');
                     var $repairOrder = $('<span class="repair_order"></span>');
 
@@ -963,6 +996,10 @@
                     "The wreckage will descend into the planet's atmosphere and burn up. Once struck, a repair will no longer be possible. Are you sure you want to burn up the wreckage?",
                     "yes",
                     "No",
+                    @json(__('t_ingame.facilities_page.burn_up_btn')),
+                    @json(__('t_ingame.facilities_page.burn_confirm')),
+                    LocalizationStrings.yes,
+                    LocalizationStrings.no,
                     function() {
                         burnUpWreckField();
                     },
@@ -1001,6 +1038,7 @@
                     },
                     error: function(xhr, status, error) {
                         fadeBox('Error burning up wreck field', true);
+                        fadeBox(@json(__('t_ingame.facilities_page.burn_error')), true);
                     }
                 });
             }
@@ -1066,8 +1104,8 @@
             ]) !!};
 
             var technologyDetailsEndpoint = "{{ route('facilities.ajax') }}";
-            var selectCharacterClassEndpoint = "#TODO_page=ingame&component=characterclassselection&characterClassId=CHARACTERCLASSID&action=selectClass&ajax=1&asJson=1";
-            var deselectCharacterClassEndpoint = "#TODO_page=ingame&component=characterclassselection&characterClassId=CHARACTERCLASSID&action=deselectClass&ajax=1&asJson=1";
+            var selectCharacterClassEndpoint = "{{ route('characterclass.select') }}?characterClassId=CHARACTERCLASSID";
+            var deselectCharacterClassEndpoint = "{{ route('characterclass.deselect') }}";
 
             var technologyDetails = new TechnologyDetails({
                 technologyDetailsEndpoint: technologyDetailsEndpoint,

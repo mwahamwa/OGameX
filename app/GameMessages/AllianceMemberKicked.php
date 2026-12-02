@@ -10,7 +10,7 @@ class AllianceMemberKicked extends GameMessage
     {
         $this->key = 'alliance_member_kicked';
         $this->params = ['alliance_name', 'alliance_tag'];
-        $this->tab = 'alliance';
-        $this->subtab = 'membership';
+        $this->tab = 'communication';
+        $this->subtab = 'information';
     }
 }

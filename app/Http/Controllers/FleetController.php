@@ -6,25 +6,35 @@ use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
+use Modules\DailyTasks\Services\DailyTaskService;
+use Modules\ProjectOrion\Services\OrionAnomalyService;
+use Modules\ShipArchitect\Services\CustomShipProductionService;
 use OGame\Factories\GameMissionFactory;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\GameConstants\UniverseConstants;
 use OGame\GameMessages\FleetUnionInvite as FleetUnionInviteMessage;
 use OGame\GameMissions\BattleEngine\Services\TacticalRetreatService;
 use OGame\GameObjects\Models\Units\UnitCollection;
+use OGame\Models\DebrisField;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\FleetMission;
 use OGame\Models\FleetTemplate;
 use OGame\Models\FleetUnion;
 use OGame\Models\FleetUnionInvite;
+use OGame\Models\Planet;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
 use OGame\Models\User;
+use OGame\Services\AchievementService;
+use OGame\Services\BuddyService;
 use OGame\Services\CharacterClassService;
 use OGame\Services\CoordinateDistanceCalculator;
+use OGame\Services\DebrisFieldService;
 use OGame\Services\FleetMissionService;
 use OGame\Services\FleetUnionService;
+use OGame\Services\IncomingFleetIntelService;
 use OGame\Services\MessageService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
@@ -32,6 +42,7 @@ use OGame\Services\PlayerService;
 use OGame\Services\SettingsService;
 use OGame\ViewModels\FleetEventRowViewModel;
 use OGame\ViewModels\UnitViewModel;
+use Throwable;
 
 class FleetController extends OGameController
 {
@@ -95,17 +106,130 @@ class FleetController extends OGameController
             $tacticalRetreatRatio = 5;
         }
 
+        $custom_units = [];
+        if (class_exists(CustomShipProductionService::class)) {
+            $customShipService = app(CustomShipProductionService::class);
+            $planetCustomShips = $customShipService->getPlanetCustomShips($planet);
+            foreach ($planetCustomShips as $pcs) {
+                if ($pcs->amount <= 0 || !$pcs->blueprint) {
+                    continue;
+                }
+                $bp = $pcs->blueprint;
+                $custom_units[] = [
+                    'id' => 10000 + $bp->id,
+                    'blueprint_id' => $bp->id,
+                    'name' => $bp->name,
+                    'class_name' => 'customShip_' . $bp->id,
+                    'amount' => $pcs->amount,
+                    'speed' => $bp->speed,
+                    'capacity' => $bp->capacity,
+                    'fuel_consumption' => $bp->fuel_consumption,
+                    'base_chassis' => $bp->base_chassis,
+                ];
+            }
+        }
+
+        $ships_data = [];
+        foreach (ObjectService::getShipObjects() as $shipObject) {
+            $capacity = $shipObject->properties->capacity->calculate($player)->totalValue;
+            $fuelCapacity = $shipObject->properties->fuel_capacity->calculate($player)->totalValue;
+            $speed = $shipObject->properties->speed->calculate($player)->totalValue;
+            $fuelConsumption = $shipObject->properties->fuel->calculate($player)->totalValue;
+            $ships_data[$shipObject->id] = [
+                'id' => $shipObject->id,
+                'name' => $shipObject->title,
+                'baseFuelCapacity' => $fuelCapacity,
+                'baseCargoCapacity' => $capacity,
+                'fuelConsumption' => $fuelConsumption,
+                'speed' => $speed,
+            ];
+        }
+
+        foreach ($custom_units as $cu) {
+            $ships_data[$cu['id']] = [
+                'id' => $cu['id'],
+                'name' => $cu['name'],
+                'baseFuelCapacity' => $cu['capacity'],
+                'baseCargoCapacity' => $cu['capacity'],
+                'fuelConsumption' => $cu['fuel_consumption'],
+                'speed' => $cu['speed'],
+            ];
+        }
+
+        $targetGalaxy = $request->has('galaxy') ? (int)$request->input('galaxy') : null;
+        $targetSystem = $request->has('system') ? (int)$request->input('system') : null;
+        $targetPosition = $request->has('position') ? (int)$request->input('position') : null;
+        $targetType = $request->has('type') ? (int)$request->input('type') : null;
+        $targetMission = $request->has('mission') ? (int)$request->input('mission') : null;
+
+        $targetPlanetName = null;
+        $targetPlayerId = null;
+        $targetPlayerName = null;
+
+        if ($targetGalaxy !== null && $targetSystem !== null && $targetPosition !== null) {
+            try {
+                $planetServiceFactory = resolve(PlanetServiceFactory::class);
+                $targetCoordinate = new Coordinate($targetGalaxy, $targetSystem, $targetPosition);
+                $planetTypeEnum = $targetType !== null ? (PlanetType::tryFrom($targetType) ?? PlanetType::Planet) : PlanetType::Planet;
+                $targetPlanet = $planetServiceFactory->makeForCoordinate($targetCoordinate, true, $planetTypeEnum);
+                if ($targetPlanet !== null) {
+                    $targetPlanetName = $targetPlanet->getPlanetName();
+                    $targetPlayer = $targetPlanet->getPlayer();
+                    if ($targetPlayer !== null) {
+                        $targetPlayerId = $targetPlayer->getId();
+                        $targetPlayerName = $targetPlayer->getUsername(false);
+                    }
+                } elseif (app()->bound(OrionAnomalyService::class)) {
+                    $targetAnomaly = app(OrionAnomalyService::class)->getActiveAnomalyAtCoordinate($targetGalaxy, $targetSystem, $targetPosition, $player->getId());
+                    if ($targetAnomaly !== null) {
+                        $targetPlanetName = __('projectorion::t_orion.anomalies.archetypes.' . $targetAnomaly->mission_archetype);
+                    }
+                }
+            } catch (Exception) {
+                // Ignore coordinate lookup errors and fallback to null
+            }
+        }
+
+        $shipsToSend = [];
+        foreach ($request->query() as $queryKey => $queryVal) {
+            if (is_string($queryKey) && preg_match('/^am(\d+)$/', $queryKey, $matches)) {
+                $shipId = (int)$matches[1];
+                $requestedAmount = is_numeric($queryVal) ? (int)$queryVal : 0;
+                if ($requestedAmount > 0) {
+                    try {
+                        $shipObject = ObjectService::getUnitObjectById($shipId);
+                        $availableAmount = $planet->getObjectAmount($shipObject->machine_name);
+                        $numberToSend = min($requestedAmount, $availableAmount);
+                        if ($numberToSend > 0) {
+                            $shipsToSend[] = [
+                                'id' => $shipId,
+                                'number' => $numberToSend,
+                            ];
+                        }
+                    } catch (Exception) {
+                        // Ignore invalid ship ID
+                    }
+                }
+            }
+        }
+
         return view('ingame.fleet.index')->with([
             'player' => $player,
             'planet' => $planet,
             'units' => $units,
+            'custom_units' => $custom_units,
+            'ships_data' => $ships_data,
             'objects' => ObjectService::getShipObjects(),
             'shipAmount' => $planet->getFlightShipAmount(),
-            'galaxy' => $request->input('galaxy'),
-            'system' => $request->input('system'),
-            'position' => $request->input('position'),
-            'type' => $request->input('type'),
-            'mission' => $request->input('mission'),
+            'galaxy' => $targetGalaxy,
+            'system' => $targetSystem,
+            'position' => $targetPosition,
+            'type' => $targetType,
+            'mission' => $targetMission,
+            'targetPlanetName' => $targetPlanetName,
+            'targetPlayerId' => $targetPlayerId,
+            'targetPlayerName' => $targetPlayerName,
+            'shipsToSend' => $shipsToSend,
             'settings' => $settings,
             'fleetSlotsInUse' => $player->getFleetSlotsInUse(),
             'fleetSlotsMax' => $player->getFleetSlotsMax(),
@@ -127,8 +251,12 @@ class FleetController extends OGameController
      * @param PlanetServiceFactory $planetServiceFactory
      * @return View|RedirectResponse
      */
-    public function movement(PlayerService $player, FleetMissionService $fleetMissionService, PlanetServiceFactory $planetServiceFactory): View|RedirectResponse
-    {
+    public function movement(
+        PlayerService $player,
+        FleetMissionService $fleetMissionService,
+        PlanetServiceFactory $planetServiceFactory,
+        IncomingFleetIntelService $incomingFleetIntelService
+    ): View|RedirectResponse {
         // Get all the fleet movements for the current user.
         $friendlyMissionRows = $fleetMissionService->getActiveFleetMissionsForCurrentPlayer();
 
@@ -207,11 +335,16 @@ class FleetController extends OGameController
                 }
             }
 
-            $eventRowViewModel->fleet_unit_count = $fleetMissionService->getFleetUnitCount($row);
-            $eventRowViewModel->fleet_units = $fleetMissionService->getFleetUnits($row);
-            $eventRowViewModel->resources = $fleetMissionService->getResources($row);
+            $incomingIntel = $incomingFleetIntelService->shapeIncomingFleetIntel($row, $player, $fleetMissionService);
+            $eventRowViewModel->fleet_unit_count = $incomingIntel['ship_count'];
+            $eventRowViewModel->fleet_units = $incomingIntel['units'];
+            $eventRowViewModel->resources = $incomingIntel['resources'];
+            $eventRowViewModel->fleet_intel_level = $incomingIntel['intel_level'];
+            $eventRowViewModel->show_shipment = $incomingIntel['show_shipment'];
 
             $eventRowViewModel->active_recall_time = time() + (time() - $row->time_departure);
+            $eventRowViewModel->user_id = $row->user_id;
+            $eventRowViewModel->is_own_fleet = ($row->user_id === $player->getId());
 
             // Determine friendly status based on mission type for styling
             $mission = GameMissionFactory::getMissionById($row->mission_type, []);
@@ -300,8 +433,9 @@ class FleetController extends OGameController
     {
         $currentPlanet = $currentPlayer->planets->current();
 
-        // Pre-multiply fuel by character class modifier so JS and PHP use the same values.
-        $fuelMultiplier = $characterClassService->getDeuteriumConsumptionMultiplier($currentPlayer->getUser());
+        // Pre-multiply fuel by character class + universe modifiers so JS and PHP use the same values.
+        $fuelMultiplier = $characterClassService->getDeuteriumConsumptionMultiplier($currentPlayer->getUser())
+            * $settingsService->deuteriumConsumption();
 
         // Return ships data for this planet taking into account the current planet's properties and research levels.
         $shipsData = [];
@@ -316,6 +450,26 @@ class FleetController extends OGameController
             ];
         }
 
+        if (class_exists(CustomShipProductionService::class)) {
+            $customShipService = app(CustomShipProductionService::class);
+            $planetCustomShips = $customShipService->getPlanetCustomShips($currentPlanet);
+            foreach ($planetCustomShips as $pcs) {
+                if ($pcs->amount <= 0 || !$pcs->blueprint) {
+                    continue;
+                }
+                $bp = $pcs->blueprint;
+                $syntheticId = 10000 + $bp->id;
+                $shipsData[$syntheticId] = [
+                    'id' => $syntheticId,
+                    'name' => $bp->name,
+                    'baseFuelCapacity' => $bp->capacity,
+                    'baseCargoCapacity' => $bp->capacity,
+                    'fuelConsumption' => $bp->fuel_consumption * $fuelMultiplier,
+                    'speed' => $bp->speed,
+                ];
+            }
+        }
+
         // Get target coordinates
         $galaxy = (int)request()->input('galaxy');
         $system = (int)request()->input('system');
@@ -323,7 +477,7 @@ class FleetController extends OGameController
         $targetType = (int)request()->input('type');
 
         // Validate coordinates against universe bounds
-        $coordinateError = $this->validateCoordinates($galaxy, $system, $position, $settingsService->numberOfGalaxies());
+        $coordinateError = $this->validateCoordinates($galaxy, $system, $position, $settingsService->numberOfGalaxies(), $settingsService->numberOfSystems());
         if ($coordinateError !== null) {
             return response()->json([
                 'status' => 'failure',
@@ -337,6 +491,7 @@ class FleetController extends OGameController
         $targetCoordinates = new Coordinate($galaxy, $system, $position);
         $targetPlanet = $planetServiceFactory->makeForCoordinate($targetCoordinates, true, $planetType);
         $targetInhabited = true;
+        $targetPlayer = null;
         if ($targetPlanet !== null && $targetPlanet->isDestroyed()) {
             // Destroyed bodies show as "space" for manual fleet dispatch (no galaxy click-actions).
             $targetPlayerId = 99999;
@@ -358,6 +513,12 @@ class FleetController extends OGameController
             $targetPlayerName = 'Deep space';
             $targetCoordinates = new Coordinate($galaxy, $system, $position);
             $targetInhabited = false;
+            if (app()->bound(OrionAnomalyService::class)) {
+                $targetAnomaly = app(OrionAnomalyService::class)->getActiveAnomalyAtCoordinate($galaxy, $system, $position, $currentPlayer->getId());
+                if ($targetAnomaly !== null) {
+                    $targetPlanetName = __('projectorion::t_orion.anomalies.archetypes.' . $targetAnomaly->mission_archetype);
+                }
+            }
         }
 
         // Determine enabled/available missions based on the current user, planet and target planet's properties.
@@ -407,7 +568,7 @@ class FleetController extends OGameController
         }
 
         $orders = [];
-        $possible_mission_types = [1, 2, 3, 4, 5, 6, 7, 8, 9, 15];
+        $possible_mission_types = [1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 19];
         foreach ($possible_mission_types as $mission) {
             if (in_array($mission, $enabledMissions, true)) {
                 $orders[$mission] = true;
@@ -428,20 +589,68 @@ class FleetController extends OGameController
         $emptySystems = $coordinateDistanceCalculator->getNumEmptySystems($currentCoordinates, $targetCoordinates);
         $inactiveSystems = $coordinateDistanceCalculator->getNumInactiveSystems($currentCoordinates, $targetCoordinates);
 
+        // Calculate target player status and honor ranks
+        $isForeignPlayer = $targetPlayer !== null && $targetPlayer->getId() !== $currentPlayer->getId();
+        $targetIsStrong = $isForeignPlayer && $targetPlayer->isStrong($currentPlayer);
+        $targetIsNewbie = $isForeignPlayer && $targetPlayer->isNewbie($currentPlayer);
+        $targetIsOutlaw = $targetPlayer !== null && $targetPlayer->isOutlaw();
+        $playerIsOutlaw = $currentPlayer->isOutlaw();
+
+        if ($targetIsNewbie) {
+            $errors[] = ['message' => __('t_ingame.err_newbie_protection'), 'error' => 0];
+        }
+
+        $targetIsBuddyOrAllyMember = false;
+        if ($targetPlayer !== null) {
+            if (!$isForeignPlayer) {
+                $targetIsBuddyOrAllyMember = true;
+            } else {
+                $currentUser = $currentPlayer->getUser();
+                $targetUser = $targetPlayer->getUser();
+                $isAllianceMember = $currentUser->alliance_id !== null && $currentUser->alliance_id === $targetUser->alliance_id;
+                $isBuddy = resolve(BuddyService::class)->areBuddies($currentUser->id, $targetUser->id);
+                $targetIsBuddyOrAllyMember = $isAllianceMember || $isBuddy;
+            }
+        }
+
+        $targetPlayerColorClass = 'active';
+        if ($targetPlayer !== null) {
+            $targetPlayerColorClass = match (true) {
+                $targetPlayer->isAdmin() => 'admin',
+                $targetPlayer->isBanned() => 'banned',
+                $targetPlayer->isInVacationMode() => 'vacation',
+                $targetPlayer->isLongInactive() => 'longinactive',
+                $targetPlayer->isInactive() => 'inactive',
+                $targetPlayer->isOutlaw() => 'outlaw',
+                $isForeignPlayer && $targetPlayer->isNewbie($currentPlayer) => 'noob',
+                $isForeignPlayer && $targetPlayer->isStrong($currentPlayer) => 'strong',
+                $isForeignPlayer && $targetPlayer->isHonorableTarget($currentPlayer) => 'honorableTarget',
+                default => 'active',
+            };
+        }
+
+        $targetPlayerRankIcon = '';
+        if ($targetPlayer !== null && $targetPlayer->getHonorRankCssClass() !== null) {
+            $rankClass = $targetPlayer->getHonorRankCssClass();
+            $rankTitle = $targetPlayer->getHonorRankTitle() ?? '';
+            $targetPlayerRankIcon = '<span class="honorRank ' . $rankClass . ' tooltip js_hideTipOnMobile" title="' . e($rankTitle) . '"></span>';
+        }
+
         return response()->json([
             'shipsData' => $shipsData,
             'status' => $status,
             'errors' => $errors,
             'additionalFlightSpeedinfo' => '',
             'targetInhabited' => $targetInhabited,
-            'targetIsStrong' => false,
-            'targetIsOutlaw' => false,
-            'targetIsBuddyOrAllyMember' => true,
+            'targetIsStrong' => $targetIsStrong,
+            'targetIsNewbie' => $targetIsNewbie,
+            'targetIsOutlaw' => $targetIsOutlaw,
+            'targetIsBuddyOrAllyMember' => $targetIsBuddyOrAllyMember,
             'targetPlayerId' => $targetPlayerId,
             'targetPlayerName' => $targetPlayerName,
-            'targetPlayerColorClass' => 'active',
-            'targetPlayerRankIcon' => '',
-            'playerIsOutlaw' => false,
+            'targetPlayerColorClass' => $targetPlayerColorClass,
+            'targetPlayerRankIcon' => $targetPlayerRankIcon,
+            'playerIsOutlaw' => $playerIsOutlaw,
             'targetPlanet' => [
                 'galaxy' => $targetCoordinates->galaxy,
                 'system' => $targetCoordinates->system,
@@ -537,7 +746,7 @@ class FleetController extends OGameController
             return $this->validationErrorResponse(__('Fleet speed must be between 10% and 100% in 5% increments.'));
         }
 
-        $coordinateError = $this->validateCoordinates($galaxy, $system, $position, $settingsService->numberOfGalaxies());
+        $coordinateError = $this->validateCoordinates($galaxy, $system, $position, $settingsService->numberOfGalaxies(), $settingsService->numberOfSystems());
         if ($coordinateError !== null) {
             return $this->validationErrorResponse($coordinateError);
         }
@@ -603,7 +812,7 @@ class FleetController extends OGameController
 
         try {
             $retreatAfterDefenderRetreat = (bool)request()->input('retreatAfterDefenderRetreat');
-            $fleetMission = $fleetMissionService->createNewFromPlanet(
+            $fleetMission = DB::transaction(function () use (
                 $planet,
                 $target_coordinate,
                 $planetType,
@@ -612,23 +821,66 @@ class FleetController extends OGameController
                 $resources,
                 $speed_percent,
                 $holding_hours,
-                0,
-                $retreatAfterDefenderRetreat
-            );
+                $retreatAfterDefenderRetreat,
+                $fleetMissionService
+            ) {
+                // Pessimistic lock on planet row to guarantee concurrency safety
+                Planet::where('id', $planet->getPlanetId())->lockForUpdate()->firstOrFail();
+                $planet->reloadPlanet();
+
+                // Double check unit availability under lock
+                foreach ($units->units as $unit) {
+                    $available = $planet->getObjectAmount($unit->unitObject->machine_name);
+                    if ($available < $unit->amount) {
+                        throw new Exception(__('Not enough ships available on planet.'));
+                    }
+                }
+
+                return $fleetMissionService->createNewFromPlanet(
+                    $planet,
+                    $target_coordinate,
+                    $planetType,
+                    $mission_type,
+                    $units,
+                    $resources,
+                    $speed_percent,
+                    $holding_hours,
+                    0,
+                    $retreatAfterDefenderRetreat
+                );
+            }, 5);
 
             // Join the fleet union if requested
             if ($union !== null) {
                 $fleetUnionService->joinUnion($union, $fleetMission);
             }
 
+            $user = $player->getUser();
+            $dailyTaskService = app()->bound(DailyTaskService::class) ? app(DailyTaskService::class) : null;
+            $achievementService = app(AchievementService::class);
+
+            if ($mission_type === 15) {
+                $dailyTaskService?->incrementProgress($user, 'launch_expeditions', 1);
+                $achievementService->incrementProgress($user, 'deep_space_explorer', 1);
+            } elseif ($mission_type === 6) {
+                $dailyTaskService?->incrementProgress($user, 'spy_planets', 1);
+            } elseif ($mission_type === 8) {
+                $dailyTaskService?->incrementProgress($user, 'recycle_debris', 1);
+            }
+
+            $fuel = (int) ($fleetMission->deuterium_consumption ?? 0);
+            if ($fuel > 0) {
+                $dailyTaskService?->incrementProgress($user, 'spend_deuterium', $fuel);
+            }
+
             return response()->json([
                 'success' => true,
-                'message' => 'Your fleet has been successfully sent.',
+                'message' => __('t_ingame.fleet.fleet_send_success'),
                 'components' => [],
                 'newAjaxToken' => csrf_token(),
                 'redirectUrl' => route('fleet.index'),
             ]);
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             // Failure, e.g. because of insufficient free fleet slots or other reasons.
             return response()->json([
                 'success' => false,
@@ -703,12 +955,20 @@ class FleetController extends OGameController
                 return response()->json([
                     'response' => [
                         'message' => __('Invalid mission type'),
+                        'coordinates' => [
+                            'galaxy' => $galaxy,
+                            'system' => $system,
+                            'position' => $position,
+                        ],
+                        'success' => false,
                     ],
+                    'newAjaxToken' => csrf_token(),
+                    'components' => [],
                 ]);
         }
 
         // Validate coordinates against universe bounds
-        $coordinateError = $this->validateCoordinates($galaxy, $system, $position, $settingsService->numberOfGalaxies());
+        $coordinateError = $this->validateCoordinates($galaxy, $system, $position, $settingsService->numberOfGalaxies(), $settingsService->numberOfSystems());
         if ($coordinateError !== null) {
             return response()->json([
                 'response' => [
@@ -750,13 +1010,63 @@ class FleetController extends OGameController
         }
 
         // Create a new fleet mission
-        $planetType = PlanetType::from($targetType);
+        $planetType = PlanetType::tryFrom($targetType);
+        if ($planetType === null) {
+            return response()->json([
+                'response' => [
+                    'message' => __('Invalid planet type'),
+                    'coordinates' => [
+                        'galaxy' => $galaxy,
+                        'system' => $system,
+                        'position' => $position,
+                    ],
+                    'success' => false,
+                ],
+                'newAjaxToken' => csrf_token(),
+                'components' => [],
+            ]);
+        }
 
         try {
-            $fleetMission = $fleetMissionService->createNewFromPlanet($planet, $targetCoordinate, $planetType, $mission_type, $units, $resources, 10);
+            $fleetMission = DB::transaction(function () use (
+                $planet,
+                $targetCoordinate,
+                $planetType,
+                $mission_type,
+                $units,
+                $resources,
+                $fleetMissionService
+            ) {
+                Planet::where('id', $planet->getPlanetId())->lockForUpdate()->firstOrFail();
+                $planet->reloadPlanet();
+
+                foreach ($units->units as $unit) {
+                    $available = $planet->getObjectAmount($unit->unitObject->machine_name);
+                    if ($available < $unit->amount) {
+                        throw new Exception(__('Not enough ships available on planet.'));
+                    }
+                }
+
+                return $fleetMissionService->createNewFromPlanet($planet, $targetCoordinate, $planetType, $mission_type, $units, $resources, 10);
+            }, 5);
 
             // Calculate the actual amount of units sent.
             $fleetUnitCount = $fleetMissionService->getFleetUnitCount($fleetMission);
+
+            $user = $player->getUser();
+            $dailyTaskService = app()->bound(DailyTaskService::class) ? app(DailyTaskService::class) : null;
+            $achievementService = app(AchievementService::class);
+
+            if ($mission_type === 6) {
+                $dailyTaskService?->incrementProgress($user, 'spy_planets', 1);
+            } elseif ($mission_type === 8) {
+                $dailyTaskService?->incrementProgress($user, 'recycle_debris', 1);
+            }
+
+            $fuel = (int) ($fleetMission->deuterium_consumption ?? 0);
+            if ($fuel > 0) {
+                $dailyTaskService?->incrementProgress($user, 'spend_deuterium', $fuel);
+            }
 
             return response()->json([
                 'response' => [
@@ -779,7 +1089,7 @@ class FleetController extends OGameController
                 'newAjaxToken' => csrf_token(),
                 'components' => [],
             ]);
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             return response()->json([
                 'response' => [
                     'message' => $e->getMessage(),
@@ -794,6 +1104,207 @@ class FleetController extends OGameController
                 'components' => [],
             ]);
         }
+    }
+
+    /**
+     * Dispatches recyclers to all debris fields in the specified solar system.
+     *
+     * @param Request $request
+     * @param PlayerService $player
+     * @param FleetMissionService $fleetMissionService
+     * @param SettingsService $settingsService
+     * @param AchievementService $achievementService
+     * @param CharacterClassService $characterClassService
+     * @return JsonResponse
+     */
+    public function recycleAllDebris(
+        Request $request,
+        PlayerService $player,
+        FleetMissionService $fleetMissionService,
+        SettingsService $settingsService,
+        AchievementService $achievementService,
+        CharacterClassService $characterClassService
+    ): JsonResponse {
+        $galaxy = (int)$request->input('galaxy');
+        $system = (int)$request->input('system');
+
+        $dailyTaskService = app()->bound(DailyTaskService::class) ? app(DailyTaskService::class) : null;
+
+        if ($settingsService->missionBlockedByAttackBlock(8)) {
+            return response()->json([
+                'success' => false,
+                'message' => __('The attack block is active. In that time only friendly fleets can be started.'),
+                'newAjaxToken' => csrf_token(),
+            ]);
+        }
+
+        // Validate coordinates against universe bounds
+        $coordinateError = $this->validateCoordinates($galaxy, $system, 1, $settingsService->numberOfGalaxies(), $settingsService->numberOfSystems());
+        if ($coordinateError !== null) {
+            return response()->json([
+                'success' => false,
+                'message' => __('Invalid coordinates'),
+                'newAjaxToken' => csrf_token(),
+            ]);
+        }
+
+        $planet = $player->planets->current();
+
+        // Find all debris fields in this galaxy and system with non-zero resources
+        $debrisFields = DebrisField::where('galaxy', $galaxy)
+            ->where('system', $system)
+            ->where(function ($query) {
+                $query->where('metal', '>', 0)
+                    ->orWhere('crystal', '>', 0)
+                    ->orWhere('deuterium', '>', 0);
+            })
+            ->orderBy('planet')
+            ->get();
+
+        if ($debrisFields->isEmpty()) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.galaxy.no_debris_in_system'),
+                'newAjaxToken' => csrf_token(),
+            ]);
+        }
+
+        $availableRecyclers = $planet->getObjectAmount('recycler');
+        $availablePathfinders = $planet->getObjectAmount('pathfinder');
+        $hasDiscoverer = $characterClassService->hasExpeditionDebrisFieldsVisible($player->getUser());
+
+        $recycledCount = 0;
+        $totalFuelSpent = 0;
+        $targetedPositions = [];
+        $user = $player->getUser();
+
+        foreach ($debrisFields as $debris) {
+            $position = (int)$debris->planet;
+
+            // Check if player has available fleet slots
+            if ($player->getFleetSlotsInUse() >= $player->getFleetSlotsMax()) {
+                break;
+            }
+
+            $units = new UnitCollection();
+            $toSend = 0;
+            if ($position === UniverseConstants::EXPEDITION_POSITION) {
+                // Position 16 (expedition position) uses pathfinders
+                if (!$hasDiscoverer || $availablePathfinders < 1) {
+                    continue;
+                }
+                $pathfinderObj = ObjectService::getUnitObjectByMachineName('pathfinder');
+                $pathfinderCapacity = $pathfinderObj->properties->capacity->calculate($player)->totalValue;
+                $totalDebris = (int)$debris->metal + (int)$debris->crystal + (int)$debris->deuterium;
+                $required = (int)ceil($totalDebris / max(1, $pathfinderCapacity));
+                if ($required < 1) {
+                    $required = 1;
+                }
+                $toSend = min($availablePathfinders, $required);
+                if ($toSend < 1) {
+                    continue;
+                }
+                $units->addUnit($pathfinderObj, $toSend);
+            } else {
+                // Positions 1-15 use recyclers
+                if ($availableRecyclers < 1) {
+                    continue;
+                }
+                $debrisService = app(DebrisFieldService::class);
+                $debrisService->loadFromModel($debris);
+                $required = $debrisService->calculateRequiredRecyclers();
+                if ($required < 1) {
+                    $required = 1;
+                }
+                $toSend = min($availableRecyclers, $required);
+                if ($toSend < 1) {
+                    continue;
+                }
+                $recyclerObj = ObjectService::getUnitObjectByMachineName('recycler');
+                $units->addUnit($recyclerObj, $toSend);
+            }
+
+            if (!$planet->hasUnits($units)) {
+                continue;
+            }
+
+            $targetCoordinate = new Coordinate($galaxy, $system, $position);
+            $resources = new Resources(0, 0, 0, 0);
+
+            try {
+                $fleetMission = $fleetMissionService->createNewFromPlanet(
+                    $planet,
+                    $targetCoordinate,
+                    PlanetType::DebrisField,
+                    8,
+                    $units,
+                    $resources,
+                    10
+                );
+
+                if ($position === UniverseConstants::EXPEDITION_POSITION) {
+                    $availablePathfinders -= $toSend;
+                } else {
+                    $availableRecyclers -= $toSend;
+                }
+
+                $fuel = (int)($fleetMission->deuterium_consumption ?? 0);
+                if ($fuel > 0) {
+                    $totalFuelSpent += $fuel;
+                }
+
+                $recycledCount++;
+                $targetedPositions[] = $position;
+            } catch (Throwable $e) {
+                // Continue with next debris field if one fails
+            }
+        }
+
+        if ($recycledCount > 0) {
+            try {
+                $dailyTaskService?->incrementProgress($user, 'recycle_debris', 1);
+                if ($totalFuelSpent > 0) {
+                    $dailyTaskService?->incrementProgress($user, 'spend_deuterium', $totalFuelSpent);
+                }
+            } catch (Throwable) {
+                // Non-critical background task tracking
+            }
+        }
+
+        if ($recycledCount === 0) {
+            if ($availableRecyclers === 0 && ($availablePathfinders === 0 || !$hasDiscoverer)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => __('Error, no ships available'),
+                    'newAjaxToken' => csrf_token(),
+                ]);
+            }
+            if ($player->getFleetSlotsInUse() >= $player->getFleetSlotsMax()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => __('t_ingame.fleet.no_free_slots'),
+                    'newAjaxToken' => csrf_token(),
+                ]);
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => __('Error sending fleet'),
+                'newAjaxToken' => csrf_token(),
+            ]);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => __('t_ingame.galaxy.recycle_all_success', ['count' => $recycledCount]),
+            'missionsCount' => $recycledCount,
+            'positions' => $targetedPositions,
+            'slots' => $player->getFleetSlotsInUse(),
+            'maxSlots' => $player->getFleetSlotsMax(),
+            'recyclers' => $planet->getObjectAmount('recycler'),
+            'pathfinders' => $planet->getObjectAmount('pathfinder'),
+            'newAjaxToken' => csrf_token(),
+        ]);
     }
 
     /**
@@ -1101,9 +1612,10 @@ class FleetController extends OGameController
      */
     public function getAvailableUnions(PlayerService $player, FleetUnionService $fleetUnionService): JsonResponse
     {
+        $settingsService = resolve(SettingsService::class);
         $validated = request()->validate([
-            'galaxy' => 'required|integer|min:1|max:9',
-            'system' => 'required|integer|min:1|max:499',
+            'galaxy' => 'required|integer|min:1|max:' . $settingsService->numberOfGalaxies(),
+            'system' => 'required|integer|min:1|max:' . $settingsService->numberOfSystems(),
             'position' => 'required|integer|min:1|max:15',
             'planet_type' => 'required|integer|in:1,2',
         ]);
@@ -1239,9 +1751,10 @@ class FleetController extends OGameController
      * @param int $system
      * @param int $position
      * @param int $maxGalaxies
+     * @param int $maxSystems
      * @return string|null Error message if invalid, null if valid
      */
-    private function validateCoordinates(int $galaxy, int $system, int $position, int $maxGalaxies): string|null
+    private function validateCoordinates(int $galaxy, int $system, int $position, int $maxGalaxies, int $maxSystems): string|null
     {
         if ($galaxy < UniverseConstants::MIN_GALAXY || $galaxy > $maxGalaxies) {
             return __('Invalid galaxy coordinate. Must be between :min and :max.', [
@@ -1250,10 +1763,10 @@ class FleetController extends OGameController
             ]);
         }
 
-        if ($system < UniverseConstants::MIN_SYSTEM || $system > UniverseConstants::MAX_SYSTEM_COUNT) {
+        if ($system < UniverseConstants::MIN_SYSTEM || $system > $maxSystems) {
             return __('Invalid system coordinate. Must be between :min and :max.', [
                 'min' => UniverseConstants::MIN_SYSTEM,
-                'max' => UniverseConstants::MAX_SYSTEM_COUNT,
+                'max' => $maxSystems,
             ]);
         }
 
@@ -1328,7 +1841,7 @@ class FleetController extends OGameController
         if (empty($name)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Template name is required.',
+                'message' => __('t_ingame.fleet.tpl_name_required'),
             ]);
         }
 
@@ -1347,7 +1860,7 @@ class FleetController extends OGameController
         if (array_sum($validatedShips) === 0) {
             return response()->json([
                 'success' => false,
-                'message' => 'Template must contain at least one ship.',
+                'message' => __('t_ingame.fleet.tpl_min_ships'),
             ]);
         }
 
@@ -1360,7 +1873,7 @@ class FleetController extends OGameController
             if ($template === null) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Template not found.',
+                    'message' => __('t_ingame.fleet.tpl_not_found'),
                 ]);
             }
 
@@ -1373,7 +1886,7 @@ class FleetController extends OGameController
             if ($templateCount >= 10) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Maximum number of templates reached (10).',
+                    'message' => __('t_ingame.fleet.tpl_max_reached'),
                 ]);
             }
 
@@ -1386,7 +1899,7 @@ class FleetController extends OGameController
 
         return response()->json([
             'success' => true,
-            'message' => 'Template saved successfully.',
+            'message' => __('t_ingame.fleet.tpl_saved'),
             'template' => [
                 'id' => $template->id,
                 'name' => $template->name,
@@ -1411,7 +1924,7 @@ class FleetController extends OGameController
         if ($template === null) {
             return response()->json([
                 'success' => false,
-                'message' => 'Template not found.',
+                'message' => __('t_ingame.fleet.tpl_not_found'),
             ]);
         }
 
@@ -1419,7 +1932,7 @@ class FleetController extends OGameController
 
         return response()->json([
             'success' => true,
-            'message' => 'Template deleted successfully.',
+            'message' => __('t_ingame.fleet.tpl_deleted'),
         ]);
     }
 
@@ -1433,14 +1946,14 @@ class FleetController extends OGameController
         if (!in_array($ratio, [0, 3, 5], true)) {
             return response()->json([
                 'success' => false,
-                'message' => 'Invalid tactical retreat setting.',
+                'message' => __('t_ingame.fleet.err_invalid_retreat'),
             ], 422);
         }
 
         if ($ratio === 3 && !$player->hasAdmiral()) {
             return response()->json([
                 'success' => false,
-                'message' => 'Admiral is required for the 3:1 tactical retreat setting.',
+                'message' => __('t_ingame.fleet.err_admiral_required'),
             ], 422);
         }
 

@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
 
 /**
@@ -58,6 +59,8 @@ use Illuminate\Support\Carbon;
  * @property int $alliance_depot
  * @property int $missile_silo
  * @property int $space_dock
+ * @property int $ship_architect
+ * @property int $interstellar_anomaly_scanner
  * @property int $light_fighter
  * @property int $heavy_fighter
  * @property int $cruiser
@@ -182,5 +185,25 @@ class Planet extends Model
     public function planet(): BelongsTo
     {
         return $this->belongsTo('OGame\Models\Planet');
+    }
+
+    /**
+     * Get the user that owns the planet.
+     *
+     * @return BelongsTo<User, $this>
+     */
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
+    }
+
+    /**
+     * Get the lifeform record for the planet.
+     *
+     * @return HasOne<PlanetLifeform, $this>
+     */
+    public function lifeform(): HasOne
+    {
+        return $this->hasOne(PlanetLifeform::class);
     }
 }

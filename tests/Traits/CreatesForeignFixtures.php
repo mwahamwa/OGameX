@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Date;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\Models\Planet;
+use OGame\Models\Planet\Coordinate;
 use OGame\Models\User;
 use OGame\Services\PlanetService;
 
@@ -13,7 +14,7 @@ use OGame\Services\PlanetService;
  * Helpers for creating foreign players, planets and moons at collision-safe coordinates
  * (replacing the order-dependent getNearbyForeignPlanet()/getNearbyForeignMoon() probes).
  *
- * @method \OGame\Models\Planet\Coordinate getNearbyEmptyCoordinate(int $minPosition = 4, int $maxPosition = 12, int $minSystemDistance = 0)
+ * @method Coordinate getNearbyEmptyCoordinate(int $minPosition = 4, int $maxPosition = 12, int $minSystemDistance = 0)
  */
 trait CreatesForeignFixtures
 {
@@ -78,5 +79,44 @@ trait CreatesForeignFixtures
         $planetServiceFactory = resolve(PlanetServiceFactory::class);
 
         return $planetServiceFactory->createMoonForPlanet($foreignPlanet, 2000000, 20);
+    }
+
+    /**
+     * Create a foreign player with multiple planets and return a clean, unpopulated planet.
+     * Ensures the returned planet is not the user's only planet (safe for abandonment/destruction tests).
+     */
+    protected function getNearbyForeignCleanPlanet(): PlanetService
+    {
+        $foreignUser = User::factory()->create();
+        $playerService = resolve(PlayerServiceFactory::class)->make($foreignUser->id);
+        $planetServiceFactory = resolve(PlanetServiceFactory::class);
+
+        // Create first planet (home planet)
+        $coord1 = $this->getNearbyEmptyCoordinate(13, 15);
+        $planetServiceFactory->createAdditionalPlanetForPlayer($playerService, $coord1);
+
+        // Create second planet (clean target planet)
+        $coord2 = $this->getNearbyEmptyCoordinate(13, 15);
+        $cleanPlanet = $planetServiceFactory->createAdditionalPlanetForPlayer($playerService, $coord2);
+
+        $playerService->load($foreignUser->id);
+
+        return $cleanPlanet;
+    }
+
+    /**
+     * Backward-compatible wrapper delegating to createForeignPlanet().
+     */
+    protected function getNearbyForeignPlanet(): PlanetService
+    {
+        return $this->createForeignPlanet();
+    }
+
+    /**
+     * Backward-compatible wrapper delegating to createForeignMoon().
+     */
+    protected function getNearbyForeignMoon(): PlanetService
+    {
+        return $this->createForeignMoon();
     }
 }

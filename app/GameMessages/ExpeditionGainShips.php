@@ -72,6 +72,10 @@ class ExpeditionGainShips extends ExpeditionGameMessage
             }
         }
 
+        if (!empty($params['depletion_logbook'])) {
+            $translatedBody .= '<br /><br />' . $params['depletion_logbook'];
+        }
+
         return $translatedBody;
     }
 }

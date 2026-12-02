@@ -1,0 +1,10 @@
+{
+    "name": "ogamex/galactic-events",
+    "description": "Universe-wide galactic events, multipliers, and space anomalies module for OGameX.",
+    "type": "library",
+    "autoload": {
+        "psr-4": {
+            "Modules\\GalacticEvents\\": "app/"
+        }
+    }
+}

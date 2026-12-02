@@ -4,6 +4,7 @@ namespace OGame\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Date;
 use Illuminate\View\View;
 use OGame\Models\Alliance;
 use OGame\Models\ChatMessage;
@@ -13,6 +14,7 @@ use OGame\Models\Planet;
 use OGame\Models\User;
 use OGame\Services\BuddyService;
 use OGame\Services\ChatService;
+use OGame\Services\SettingsService;
 
 class ChatController extends OGameController
 {
@@ -366,5 +368,86 @@ class ChatController extends OGameController
         // Chat visibility is handled client-side via cookies.
         // This endpoint exists for compatibility with the frontend.
         return response()->json(['success' => true]);
+    }
+
+    /**
+     * Report an inappropriate chat message to server administrators (#1374).
+     */
+    public function reportMessage(Request $request, SettingsService $settingsService): JsonResponse
+    {
+        $validated = $request->validate([
+            'message_id' => ['required', 'integer', 'min:1'],
+        ]);
+
+        $chatMessage = ChatMessage::find((int) $validated['message_id']);
+        if (!$chatMessage) {
+            return response()->json([
+                'status' => 'NOT_FOUND',
+                'message' => 'Message not found.',
+            ], 404);
+        }
+
+        $userId = (int) auth()->id();
+        $user = User::find($userId);
+        if (!$user) {
+            return response()->json([
+                'status' => 'NOT_AUTHORIZED',
+                'message' => 'Unauthorized.',
+            ], 403);
+        }
+
+        if ((int) $chatMessage->sender_id === $userId) {
+            return response()->json([
+                'status' => 'CANNOT_REPORT_OWN',
+                'message' => 'You cannot report your own message.',
+            ], 422);
+        }
+
+        $isDirectRecipient = $chatMessage->recipient_id !== null && (int) $chatMessage->recipient_id === $userId;
+        $isAllianceMember = $chatMessage->alliance_id !== null
+            && $user->alliance_id !== null
+            && (int) $chatMessage->alliance_id === (int) $user->alliance_id;
+
+        if (!$isDirectRecipient && !$isAllianceMember) {
+            return response()->json([
+                'status' => 'NOT_AUTHORIZED',
+                'message' => 'Not authorized to report this message.',
+            ], 403);
+        }
+
+        /** @var mixed $decodedReports */
+        $decodedReports = json_decode((string) $settingsService->get('reported_chat_messages', '[]'), true);
+        /** @var array<int, array<string, mixed>> $reports */
+        $reports = is_array($decodedReports) ? $decodedReports : [];
+
+        foreach ($reports as $existing) {
+            if (
+                is_array($existing)
+                && (int) ($existing['message_id'] ?? 0) === $chatMessage->id
+                && (int) ($existing['reporter_id'] ?? 0) === $userId
+            ) {
+                return response()->json([
+                    'status' => 'ALREADY_REPORTED',
+                    'message' => __('t_ingame.chat.already_reported'),
+                ]);
+            }
+        }
+
+        $reports[] = [
+            'message_id' => $chatMessage->id,
+            'sender_id' => (int) $chatMessage->sender_id,
+            'reporter_id' => $userId,
+            'alliance_id' => $chatMessage->alliance_id !== null ? (int) $chatMessage->alliance_id : null,
+            'message' => (string) $chatMessage->message,
+            'sent_at' => $chatMessage->created_at?->toIso8601String(),
+            'reported_at' => Date::now()->toIso8601String(),
+        ];
+
+        $settingsService->set('reported_chat_messages', json_encode(array_values($reports), JSON_THROW_ON_ERROR));
+
+        return response()->json([
+            'status' => 'OK',
+            'message' => __('t_ingame.chat.report_success'),
+        ]);
     }
 }

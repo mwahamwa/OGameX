@@ -10,7 +10,7 @@
 
     <script type="text/javascript">
         highscoreContentUrl = '{{ route('highscore.ajax') }}';
-        var userWantsFocus = true;
+        var userWantsFocus = {{ (auth()->user()->activate_autofocus ?? true) ? 'true' : 'false' }};
         var highscoreLoca = {!! json_encode([
             'playerHighscore'  => __('t_ingame.highscore.player_highscore'),
             'allianceHighscore'=> __('t_ingame.highscore.alliance_highscore'),
@@ -25,62 +25,87 @@
             <div class="content">
                 <form id="send" name="send" action="#highscore">
                     <div id="scrollToTop" style="left: 760.336px;"><a href="javascript:void(0);" title="{{ __('t_ingame.layout.back_to_top') }}" class="scrollToTop tooltip js_hideTipOnMobile"></a></div>
-                    <div id="row">
 
-                        <div class="buttons leftCol" id="categoryButtons">
-                            <a id="player" class="active navButton" href="javascript:void(0);" rel="1" onclick="">
-                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54">
-                                <span class="marker"></span>
-                                <span class="textlabel">{{ __('t_ingame.highscore.player_highscore') }}</span>
+                    <div id="row" class="lifeform-enabled">
+                        <div id="categoryButtons" class="buttons leftCol">
+                            <a id="player" class="active navButton" href="javascript:void(0);" rel="1">
+                                {{ __('t_ingame.highscore.player') }}
                             </a>
-                            <a id="alliance" class="navButton" href="javascript:void(0);" rel="2" onclick="">
-                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54">
-                                <span class="marker"></span>
-                                <span class="textlabel">{{ __('t_ingame.highscore.alliance_highscore') }}</span>
+                            <a id="alliance" class="navButton" href="javascript:void(0);" rel="2">
+                                {{ __('t_ingame.highscore.alliance') }}
                             </a>
                         </div>
 
                         <div class="buttons rightCol" id="typeButtons">
 
                             <a id="points" class="stat_filter active navButton fleft" href="javascript:void(0);" rel="0">
-                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54">
+                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54" alt="">
                                 <span class="marker"></span>
                                 <span class="textlabel">{{ __('t_ingame.highscore.points') }}</span>
                             </a>
 
                             <a id="economy" class="stat_filter navButton fleft" href="javascript:void(0);" rel="1">
-                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54">
+                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54" alt="">
                                 <span class="marker"></span>
                                 <span class="textlabel">{{ __('t_ingame.highscore.economy') }}</span>
                             </a>
 
                             <a id="research" class="stat_filter navButton fleft" href="javascript:void(0);" rel="2">
-                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54">
+                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54" alt="">
                                 <span class="marker"></span>
                                 <span class="textlabel">{{ __('t_ingame.highscore.research') }}</span>
                             </a>
 
                             <a id="fleet" class="stat_filter navButton fleft" href="javascript:void(0);" rel="3">
-                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54">
+                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54" alt="">
                                 <span class="marker"></span>
                                 <span class="textlabel">{{ __('t_ingame.highscore.military') }}</span>
                             </a>
 
-                            <div id="subnav_fleet" class="fleft subnav">
-                                <a href="javascript:void(0);" rel="5" class="subnavButton subnavButton_built tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.military_built') }}">
+                            <a id="lifeform" class="stat_filter navButton fleft" href="javascript:void(0);" rel="8">
+                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54" alt="">
+                                <span class="marker"></span>
+                                <span class="textlabel">{{ __('t_ingame.highscore.lifeform_short') }}</span>
+                            </a>
+
+                            <a id="honor" class="stat_filter navButton fleft" href="javascript:void(0);" rel="20">
+                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif" height="54" width="54" alt="">
+                                <span class="marker"></span>
+                                <span class="textlabel">{{ __('t_ingame.highscore.trophies') }}</span>
+                            </a>
+
+                            {{-- Military subnav (4 red icons) --}}
+                            <div id="subnav_fleet" class="subnav fleft" style="display: none;">
+                                <a href="javascript:void(0);" rel="5" class="subnavButton subnavButton_built active tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.military_built') }}">
                                     <span class="small-marker"></span>
                                 </a>
-
-
                                 <a href="javascript:void(0);" rel="6" class="subnavButton subnavButton_destroyed tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.military_destroyed') }}">
                                     <span class="small-marker"></span>
                                 </a>
-
                                 <a href="javascript:void(0);" rel="4" class="subnavButton subnavButton_lost tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.military_lost') }}">
                                     <span class="small-marker"></span>
                                 </a>
-
                                 <a href="javascript:void(0);" rel="7" class="subnavButton subnavButton_honor tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.honour_points') }}">
+                                    <span class="small-marker"></span>
+                                </a>
+                            </div>
+
+                            {{-- Lifeforms subnav (3 purple icons) --}}
+                            <div id="subnav_lifeform" class="subnav fleft" style="display: none;">
+                                <a href="javascript:void(0);" rel="8" class="subnavButton subnavButton_lf_xp active tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.lifeform_xp') }}">
+                                    <span class="small-marker"></span>
+                                </a>
+                                <a href="javascript:void(0);" rel="8" class="subnavButton subnavButton_lf_buildings tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.lifeform_buildings') }}">
+                                    <span class="small-marker"></span>
+                                </a>
+                                <a href="javascript:void(0);" rel="8" class="subnavButton subnavButton_lf_tech tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.lifeform_tech') }}">
+                                    <span class="small-marker"></span>
+                                </a>
+                            </div>
+
+                            {{-- Trophies subnav (1 teal icon) --}}
+                            <div id="subnav_trophies" class="subnav fleft" style="display: none;">
+                                <a href="javascript:void(0);" rel="21" class="subnavButton subnavButton_trophies active tooltip js_hideTipOnMobile" title="{{ __('t_ingame.highscore.trophies') }}">
                                     <span class="small-marker"></span>
                                 </a>
                             </div>
@@ -100,4 +125,14 @@
         </div>
     </div>
 
+    <script type="text/javascript">
+        $(document).ready(function() {
+            if (typeof initHighscore === 'function') {
+                initHighscore();
+            }
+            if (typeof initHighscoreContent === 'function') {
+                initHighscoreContent();
+            }
+        });
+    </script>
 @endsection

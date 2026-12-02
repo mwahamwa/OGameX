@@ -125,7 +125,7 @@ class ShipyardController extends AbstractUnitsController
                 $player->planets->current()
             );
 
-            session()->flash('success', __('You have successfully accelerated the order.'));
+            session()->flash('success', __('t_ingame.production.order_accelerated'));
 
             return response()->json([
                 'success' => true,
@@ -141,8 +141,7 @@ class ShipyardController extends AbstractUnitsController
                 'success' => false,
                 'error' => true,
                 'message' => $e->getMessage(),
-                'newAjaxToken' => csrf_token(),
-            ]);
+            ], 400);
         }
     }
 
@@ -174,7 +173,7 @@ class ShipyardController extends AbstractUnitsController
                 $player->planets->current()
             );
 
-            session()->flash('success', __('You have successfully accelerated the order.'));
+            session()->flash('success', __('t_ingame.production.order_accelerated'));
 
             return response()->json([
                 'success' => true,

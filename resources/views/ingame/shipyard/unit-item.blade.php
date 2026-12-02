@@ -33,7 +33,7 @@
     title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.' . $wrongClassKey) }}"
     @elseif (!$building->enough_resources)
         data-status="disabled"
-    title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.not_enough_resources') }}"
+    title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.not_enough_resources') }}@if (!empty($building->time_until_resources_formatted))<br/>{{ __('t_ingame.buildings.construction_possible_in', ['time' => $building->time_until_resources_formatted]) }}@endif"
     @elseif (!$building->max_build_amount)
         data-status="disabled"
     title="{{ $building->object->title }}<br/>{{ __('t_ingame.buildings.max_amount_reached') }}"

@@ -7,8 +7,12 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 use OGame\Models\Resources;
+use OGame\Services\AuctioneerService;
 use OGame\Services\DarkMatterService;
+use OGame\Services\ImportExportService;
+use OGame\Services\ItemService;
 use OGame\Services\MerchantService;
+use OGame\Services\MilitaryStatisticsService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlayerService;
 
@@ -49,12 +53,46 @@ class MerchantController extends OGameController
 
         // Check if a merchant is already active for this user (check cache for persistence)
         $activeMerchant = cache()->get('active_merchant_' . $player->getId());
+        $productionPackages = MerchantService::getDailyProductionPackages($player);
 
         return view('ingame.merchant.resource-market', [
             'darkMatter' => $darkMatter,
             'merchantCost' => $merchantCost,
             'activeMerchant' => $activeMerchant,
+            'productionPackages' => $productionPackages,
         ]);
+    }
+
+    /**
+     * Purchase a daily production resource pack with Dark Matter.
+     */
+    public function buyResources(Request $request, PlayerService $player): JsonResponse
+    {
+        $itemUuid = (string) $request->input('itemUuid', '');
+        $userInputAmounts = $request->input('userInputAmounts', []);
+        if (!is_array($userInputAmounts)) {
+            $userInputAmounts = [];
+        }
+
+        try {
+            $result = MerchantService::buyDailyProductionPackage($player, $itemUuid, $userInputAmounts);
+
+            return response()->json([
+                'status' => 'success',
+                'message' => $result['message'],
+                'cost' => $result['cost'],
+                'added' => $result['added'],
+                'newAjaxToken' => csrf_token(),
+            ]);
+        } catch (Exception $e) {
+            return response()->json([
+                'status' => 'failure',
+                'errors' => [
+                    ['message' => $e->getMessage()],
+                ],
+                'newAjaxToken' => csrf_token(),
+            ]);
+        }
     }
 
     /**
@@ -141,8 +179,8 @@ class MerchantController extends OGameController
     {
         $giveResource = $request->input('give_resource');
         $receiveResources = $request->input('receive_resources', []);
-        // Remove commas and spaces from input before converting to int
-        $giveAmount = (int)str_replace([',', ' '], '', $request->input('give_amount'));
+        // Remove commas, periods, and whitespace from input before converting to int
+        $giveAmount = (int)preg_replace('/[^0-9]/', '', (string)$request->input('give_amount'));
 
         // Sanitize receive_resources: ensure all amounts are positive integers
         if (!is_array($receiveResources)) {
@@ -150,7 +188,7 @@ class MerchantController extends OGameController
         }
         $sanitizedReceiveResources = [];
         foreach ($receiveResources as $resource => $amount) {
-            $sanitizedAmount = (int)str_replace([',', ' '], '', (string)$amount);
+            $sanitizedAmount = (int)preg_replace('/[^0-9]/', '', (string)$amount);
             if ($sanitizedAmount > 0) {
                 $sanitizedReceiveResources[(string)$resource] = $sanitizedAmount;
             }
@@ -286,28 +324,6 @@ class MerchantController extends OGameController
                 ],
             ];
         }
-
-        // TODO: Future-proofing for premium ships (Reaper: 218, Pathfinder: 219)
-        // These might require special handling or restrictions in the scrap merchant
-        // Uncomment and implement when premium ship scrap rules are defined:
-        /*
-        // Remove or mark Reaper and Pathfinder if they shouldn't be scrappable
-        if (isset($ships[218])) {
-            // Option 1: Remove from scrap list entirely
-            // unset($ships[218]);
-
-            // Option 2: Mark as non-scrappable but show them
-            // $ships[218]['scrappable'] = false;
-        }
-
-        if (isset($ships[219])) {
-            // Option 1: Remove from scrap list entirely
-            // unset($ships[219]);
-
-            // Option 2: Mark as non-scrappable but show them
-            // $ships[219]['scrappable'] = false;
-        }
-        */
 
         // Get storage capacity
         $storageCapacity = [
@@ -454,8 +470,8 @@ class MerchantController extends OGameController
         $hasReductions = false;
 
         foreach ($items as $itemId => $amount) {
-            // Remove commas and spaces from input before converting to int
-            $amount = (int)str_replace([',', ' '], '', $amount);
+            // Remove commas, periods, and whitespace from input before converting to int
+            $amount = (int)preg_replace('/[^0-9]/', '', (string)$amount);
             if ($amount <= 0) {
                 continue;
             }
@@ -566,6 +582,10 @@ class MerchantController extends OGameController
         $returnDeuterium = (int)floor($totalDeuterium * ($offerPercentage / 100));
 
         // Execute the trade: remove adjusted items and add resources
+        // Also track military statistics for scrapped units
+        $militaryStatisticsService = resolve(MilitaryStatisticsService::class);
+        $totalLostPoints = 0;
+
         foreach ($adjustedItems as $itemId => $amount) {
             if ($amount <= 0) {
                 continue;
@@ -573,8 +593,18 @@ class MerchantController extends OGameController
 
             $object = $objectService->getObjectById((int)$itemId);
             if ($object) {
+                // Calculate military points for scrapped units
+                $lostPoints = $militaryStatisticsService->calculateMilitaryPointsFromMachineName($object->machine_name, $amount);
+                $totalLostPoints += $lostPoints;
+
                 $planet->removeUnit($object->machine_name, $amount);
             }
+        }
+
+        // Update player's lost military statistics
+        if ($totalLostPoints > 0) {
+            $user = $player->getUser();
+            $militaryStatisticsService->addLostPoints($user, $totalLostPoints);
         }
 
         // Add resources
@@ -601,5 +631,131 @@ class MerchantController extends OGameController
                 'deuterium' => $returnDeuterium,
             ],
         ]);
+    }
+
+    /**
+     * Show the Auctioneer (Commissaire-priseur) page
+     *
+     * @param PlayerService $player
+     * @param AuctioneerService $auctioneerService
+     * @param ItemService $itemService
+     * @return View
+     */
+    public function auctioneer(PlayerService $player, AuctioneerService $auctioneerService, ItemService $itemService): View
+    {
+        $this->setBodyId('traderOverview');
+
+        $auction = $auctioneerService->getCurrentAuction();
+        $item = $itemService->getItemByRef($auction->item_ref);
+        if ($item !== null) {
+            $item = array_merge($item, [
+                'title' => $itemService->getItemTitle($item),
+                'description' => $itemService->getItemDescription($item),
+                'effect' => $itemService->getItemEffect($item),
+                'image_url' => $itemService->getItemImageUrl($item),
+            ]);
+        }
+        $timeRemainingDesc = $auctioneerService->getTimeRemainingDescription($auction);
+        $bidHistory = $auctioneerService->getBidHistory($auction->id);
+        $planet = $player->planets->current();
+        $planetResources = $planet->getResources();
+
+        $currentBid = $auction->current_bid;
+        $minBid = ($currentBid === 0) ? AuctioneerService::MINIMUM_INITIAL_BID : ($currentBid + AuctioneerService::MINIMUM_INCREMENT);
+
+        return view('ingame.merchant.auctioneer', [
+            'auction' => $auction,
+            'item' => $item,
+            'timeRemainingDesc' => $timeRemainingDesc,
+            'bidHistory' => $bidHistory,
+            'planet' => $planet,
+            'planetResources' => $planetResources,
+            'minBid' => $minBid,
+        ]);
+    }
+
+    /**
+     * Place a bid in the Auctioneer
+     *
+     * @param Request $request
+     * @param PlayerService $player
+     * @param AuctioneerService $auctioneerService
+     * @return JsonResponse
+     */
+    public function bidAuctioneer(Request $request, PlayerService $player, AuctioneerService $auctioneerService): JsonResponse
+    {
+        $metal = (int)$request->input('metal', 0);
+        $crystal = (int)$request->input('crystal', 0);
+        $deuterium = (int)$request->input('deuterium', 0);
+
+        $result = $auctioneerService->placeBid($player, $metal, $crystal, $deuterium);
+
+        return response()->json($result, $result['success'] ? 200 : 400);
+    }
+
+    /**
+     * Show the Import / Export page
+     *
+     * @param PlayerService $player
+     * @param ImportExportService $importExportService
+     * @param ItemService $itemService
+     * @return View
+     */
+    public function importExport(PlayerService $player, ImportExportService $importExportService, ItemService $itemService): View
+    {
+        $this->setBodyId('traderOverview');
+
+        $crate = $importExportService->getDailyCrate($player);
+        $item = $itemService->getItemByRef($crate->item_ref);
+        if ($item !== null) {
+            $item = array_merge($item, [
+                'title' => $itemService->getItemTitle($item),
+                'description' => $itemService->getItemDescription($item),
+                'effect' => $itemService->getItemEffect($item),
+                'image_url' => $itemService->getItemImageUrl($item),
+            ]);
+        }
+        $planet = $player->planets->current();
+        $planetResources = $planet->getResources();
+        $user = $player->getUser();
+        $nextRerollCost = $importExportService->getNextRerollCost($crate);
+
+        return view('ingame.merchant.import-export', [
+            'crate' => $crate,
+            'item' => $item,
+            'planet' => $planet,
+            'planetResources' => $planetResources,
+            'user' => $user,
+            'nextRerollCost' => $nextRerollCost,
+            'maxRerolls' => ImportExportService::MAX_REROLLS,
+        ]);
+    }
+
+    /**
+     * Buy the daily Import / Export container
+     *
+     * @param PlayerService $player
+     * @param ImportExportService $importExportService
+     * @return JsonResponse
+     */
+    public function buyImportExport(PlayerService $player, ImportExportService $importExportService): JsonResponse
+    {
+        $result = $importExportService->buyDailyCrate($player);
+
+        return response()->json($result, $result['success'] ? 200 : 400);
+    }
+
+    /**
+     * Reroll the item in the daily Import / Export container
+     *
+     * @param PlayerService $player
+     * @param ImportExportService $importExportService
+     * @return JsonResponse
+     */
+    public function rerollImportExport(PlayerService $player, ImportExportService $importExportService): JsonResponse
+    {
+        $result = $importExportService->rerollDailyCrate($player);
+
+        return response()->json($result, $result['success'] ? 200 : 400);
     }
 }

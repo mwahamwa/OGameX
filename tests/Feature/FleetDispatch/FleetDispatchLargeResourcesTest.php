@@ -27,8 +27,8 @@ class FleetDispatchLargeResourcesTest extends FleetDispatchTestCase
         $this->planetAddUnit('large_cargo', 10000);
 
         // Add large resources to the planet (75M of each + buffer for fuel consumption)
-        // Fuel consumption for 10k Large Cargo ships can be ~50k-100k depending on distance
-        $this->planetAddResources(new Resources(75000000, 75000000, 75100000, 0));
+        // Fuel consumption for 10k Large Cargo ships can be ~500k depending on distance
+        $this->planetAddResources(new Resources(75000000, 75000000, 80000000, 0));
     }
 
     /**
@@ -80,11 +80,6 @@ class FleetDispatchLargeResourcesTest extends FleetDispatchTestCase
         $metalOnPlanet = $this->planetService->metal()->get();
         $crystalOnPlanet = $this->planetService->crystal()->get();
         $deuteriumOnPlanet = $this->planetService->deuterium()->get();
-
-        echo PHP_EOL . 'Planet resources:' . PHP_EOL;
-        echo 'Metal: ' . $metalOnPlanet . PHP_EOL;
-        echo 'Crystal: ' . $crystalOnPlanet . PHP_EOL;
-        echo 'Deuterium: ' . $deuteriumOnPlanet . PHP_EOL;
 
         // Check that hasResources returns true for exactly the amount we have
         $resources = new Resources(75000000, 75000000, 75000000, 0);

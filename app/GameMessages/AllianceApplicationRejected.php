@@ -10,7 +10,7 @@ class AllianceApplicationRejected extends GameMessage
     {
         $this->key = 'alliance_application_rejected';
         $this->params = ['alliance_name', 'alliance_tag'];
-        $this->tab = 'alliance';
-        $this->subtab = 'membership';
+        $this->tab = 'communication';
+        $this->subtab = 'information';
     }
 }

@@ -14,9 +14,9 @@ enum CharacterClass: int
     public function getName(): string
     {
         return match($this) {
-            self::COLLECTOR => 'Collector',
-            self::GENERAL => 'General',
-            self::DISCOVERER => 'Discoverer',
+            self::COLLECTOR => (string) __('t_ingame.characterclass.collector'),
+            self::GENERAL => (string) __('t_ingame.characterclass.general'),
+            self::DISCOVERER => (string) __('t_ingame.characterclass.discoverer'),
         };
     }
 
@@ -50,9 +50,9 @@ enum CharacterClass: int
     public function getClassShipName(): string
     {
         return match($this) {
-            self::COLLECTOR => 'Crawler',
-            self::GENERAL => 'Reaper',
-            self::DISCOVERER => 'Pathfinder',
+            self::COLLECTOR => (string) __('t_ingame.characterclass.ship_crawler'),
+            self::GENERAL => (string) __('t_ingame.characterclass.ship_reaper'),
+            self::DISCOVERER => (string) __('t_ingame.characterclass.ship_pathfinder'),
         };
     }
 
@@ -72,40 +72,9 @@ enum CharacterClass: int
     public function getBonuses(): array
     {
         return match($this) {
-            self::COLLECTOR => [
-                '+25% mine production',
-                '+10% energy production',
-                '+100% speed for Transporters',
-                '+25% cargo bay for Transporters',
-                '+50% Crawler bonus',
-                '+10% more usable Crawlers with Geologist',
-                'Overload the Crawlers up to 150%',
-                '+10% discount on acceleration (building)',
-            ],
-            self::GENERAL => [
-                '+100% speed for combat ships',
-                '+100% speed for Recyclers',
-                '-50% deuterium consumption for all ships',
-                '+20% cargo bay for Recyclers and Pathfinders',
-                'A small chance to immediately destroy a Deathstar once in a battle using a light fighter.',
-                'Wreckage at attack (transport to starting planet)',
-                '+2 combat research levels',
-                '+2 fleet slots',
-                '+5 additional Moon Fields',
-                'Detailed fleet speed settings',
-                '+10% discount on acceleration (shipyard)',
-            ],
-            self::DISCOVERER => [
-                '-25% research time',
-                'Increased gain on successful expeditions',
-                '+10% larger planets on colonisation',
-                'Debris fields created on expeditions will be visible in the Galaxy view.',
-                '+2 expeditions',
-                '-50% chance of expedition enemies',
-                '+20% phalanx range',
-                '75% loot from inactive players',
-                '+10% discount on acceleration (research)',
-            ],
+            self::COLLECTOR => (array) __('t_ingame.characterclass.collector_bonuses'),
+            self::GENERAL => (array) __('t_ingame.characterclass.general_bonuses'),
+            self::DISCOVERER => (array) __('t_ingame.characterclass.discoverer_bonuses'),
         };
     }
 
@@ -115,9 +84,9 @@ enum CharacterClass: int
     public function getShipDescription(): string
     {
         return match($this) {
-            self::COLLECTOR => 'The Crawler is a large trench vehicle that increases the production of mines and synthesizers. It is more agile than it looks but it is not particularly robust. Each Crawler increases metal production by 0.02%, crystal production by 0.02% and Deuterium production by 0.02%. As a collector, production also increases. The maximum total bonus depends on the overall level of your mines.',
-            self::GENERAL => "There's hardly anything more destructive than a ship of the Reaper class. These vessels combine fire power, strong shields, speed and capacity along with the unique ability to mine a portion of the created debris field directly after a battle. However this ability doesn't apply to combat against pirates or aliens.",
-            self::DISCOVERER => 'Pathfinders are fast and spacious. Their construction method is optimised for pushing into unknown territory. They are capable of discovering and mining debris fields during expeditions. Additionally they can find items out on expeditions. Total yield also increases.',
+            self::COLLECTOR => (string) __('t_ingame.characterclass.crawler_desc'),
+            self::GENERAL => (string) __('t_ingame.characterclass.reaper_desc'),
+            self::DISCOVERER => (string) __('t_ingame.characterclass.pathfinder_desc'),
         };
     }
 }

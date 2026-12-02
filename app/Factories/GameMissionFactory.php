@@ -9,8 +9,10 @@ use OGame\GameMissions\ColonisationMission;
 use OGame\GameMissions\DeploymentMission;
 use OGame\GameMissions\EspionageMission;
 use OGame\GameMissions\ExpeditionMission;
+use OGame\GameMissions\LifeformDiscoveryMission;
 use OGame\GameMissions\MissileMission;
 use OGame\GameMissions\MoonDestructionMission;
+use OGame\GameMissions\OrionVisitAnomalyMission;
 use OGame\GameMissions\RecycleMission;
 use OGame\GameMissions\TransportMission;
 use RuntimeException;
@@ -33,7 +35,8 @@ class GameMissionFactory
           "7": "Colonisation",
           "8": "Recycle Debris Field",
           "9": "Moon Destruction",
-          "15": "Expedition"
+          "15": "Expedition",
+          "18": "Lifeform Discovery"
         }
         */
         return [
@@ -48,6 +51,8 @@ class GameMissionFactory
             9 => resolve(MoonDestructionMission::class),
             10 => resolve(MissileMission::class),
             15 => resolve(ExpeditionMission::class),
+            18 => resolve(LifeformDiscoveryMission::class),
+            19 => resolve(OrionVisitAnomalyMission::class),
         ];
     }
 
@@ -70,6 +75,8 @@ class GameMissionFactory
             9 => resolve(MoonDestructionMission::class, $dependencies),
             10 => resolve(MissileMission::class, $dependencies),
             15 => resolve(ExpeditionMission::class, $dependencies),
+            18 => resolve(LifeformDiscoveryMission::class, $dependencies),
+            19 => resolve(OrionVisitAnomalyMission::class, $dependencies),
             default => throw new RuntimeException('Mission not found: ' . $missionId),
         };
     }

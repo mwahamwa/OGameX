@@ -8,8 +8,17 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 use Log;
+use OGame\Enums\AllianceClass;
+use OGame\Enums\DarkMatterTransactionType;
+use OGame\Models\Alliance;
+use OGame\Models\AllianceHighscore;
+use OGame\Models\AlliancePact;
 use OGame\Models\AllianceRank;
+use OGame\Models\AllianceWar;
+use OGame\Services\AllianceJumpBeaconService;
 use OGame\Services\AllianceService;
+use OGame\Services\AllianceWarService;
+use OGame\Services\DarkMatterService;
 use OGame\Services\HighscoreService;
 use OGame\Services\PlayerService;
 
@@ -42,12 +51,23 @@ class AllianceController extends OGameController
             $targetAllianceId = (int)$request->input('alliance_id');
         }
 
+        $activeWars = collect();
+        $activePacts = collect();
+        $jumpBeacons = collect();
+
         // If user is in an alliance, load alliance data
         if ($userAllianceId) {
             $alliance = $allianceService->getAllianceById($userAllianceId);
             $member = $allianceService->getAllianceMember($userAllianceId, $userId);
             $members = $allianceService->getAllianceMembers($userAllianceId);
             $ranks = $alliance !== null ? $alliance->ranks : collect();
+
+            if ($alliance !== null) {
+                $warService = resolve(AllianceWarService::class);
+                $activeWars = $warService->getActiveWarsForAlliance($userAllianceId);
+                $activePacts = $warService->getActivePactsForAlliance($userAllianceId);
+                $jumpBeacons = $alliance->jumpBeacons()->with('planet')->get();
+            }
 
             // Only load applications if user has permission
             if ($member && $member->hasPermission(AllianceRank::PERMISSION_SEE_APPLICATIONS)) {
@@ -62,6 +82,9 @@ class AllianceController extends OGameController
             'ranks' => $ranks,
             'applications' => $applications,
             'targetAllianceId' => $targetAllianceId,
+            'activeWars' => $activeWars,
+            'activePacts' => $activePacts,
+            'jumpBeacons' => $jumpBeacons,
         ]);
     }
 
@@ -156,9 +179,20 @@ class AllianceController extends OGameController
         }
 
         $alliance = $allianceService->getAllianceById($userAllianceId);
+        if ($alliance === null) {
+            return response()->json([
+                'status' => 'failure',
+                'message' => __('t_ingame.alliance.msg_not_in_alliance'),
+                'newAjaxToken' => csrf_token(),
+            ], 400);
+        }
+
         $member = $allianceService->getAllianceMember($userAllianceId, $userId);
         $members = $allianceService->getAllianceMembers($userAllianceId);
-        $ranks = $alliance !== null ? $alliance->ranks : collect();
+        $ranks = $alliance->ranks;
+        $warService = resolve(AllianceWarService::class);
+        $activeWars = $warService->getActiveWarsForAlliance($userAllianceId);
+        $jumpBeacons = $alliance->jumpBeacons()->with('planet')->get();
 
         return response()->json([
             'content' => [
@@ -167,6 +201,8 @@ class AllianceController extends OGameController
                     'member' => $member,
                     'members' => $members,
                     'ranks' => $ranks,
+                    'activeWars' => $activeWars,
+                    'jumpBeacons' => $jumpBeacons,
                 ])->render(),
             ],
             'files' => [
@@ -208,8 +244,16 @@ class AllianceController extends OGameController
         }
 
         $alliance = $allianceService->getAllianceById($userAllianceId);
+        if ($alliance === null) {
+            return response()->json([
+                'status' => 'failure',
+                'message' => __('t_ingame.alliance.msg_not_in_alliance'),
+                'newAjaxToken' => csrf_token(),
+            ], 400);
+        }
+
         $member = $allianceService->getAllianceMember($userAllianceId, $userId);
-        $ranks = $alliance !== null ? $alliance->ranks : collect();
+        $ranks = $alliance->ranks;
 
         return response()->json([
             'content' => [
@@ -323,6 +367,14 @@ class AllianceController extends OGameController
         }
 
         $alliance = $allianceService->getAllianceById($userAllianceId);
+        if ($alliance === null) {
+            return response()->json([
+                'status' => 'failure',
+                'message' => __('t_ingame.alliance.msg_not_in_alliance'),
+                'newAjaxToken' => csrf_token(),
+            ], 400);
+        }
+
         $member = $allianceService->getAllianceMember($userAllianceId, $userId);
         $applications = collect();
 
@@ -378,13 +430,26 @@ class AllianceController extends OGameController
         }
 
         $alliance = $allianceService->getAllianceById($userAllianceId);
+        if ($alliance === null) {
+            return response()->json([
+                'status' => 'failure',
+                'message' => __('t_ingame.alliance.msg_not_in_alliance'),
+                'newAjaxToken' => csrf_token(),
+            ], 400);
+        }
+
         $member = $allianceService->getAllianceMember($userAllianceId, $userId);
+        $canManageClasses = $member && ($member->isFounder() || $member->hasPermission(AllianceRank::PERMISSION_MANAGE_CLASSES));
+        $isFreeSelection = ($alliance->alliance_class === null || $alliance->alliance_class === AllianceClass::NONE);
 
         return response()->json([
             'content' => [
                 'alliance/alliance_classes' => view('ingame.alliance.classes')->with([
                     'alliance' => $alliance,
                     'member' => $member,
+                    'darkMatter' => $player->getDarkMatter(),
+                    'canManageClasses' => $canManageClasses,
+                    'isFreeSelection' => $isFreeSelection,
                 ])->render(),
             ],
             'files' => [
@@ -399,6 +464,101 @@ class AllianceController extends OGameController
             ],
             'serverTime' => time(),
             'target' => 'alliance/alliance_classes',
+        ]);
+    }
+
+    /**
+     * AJAX endpoint to select/change alliance class
+     *
+     * @param Request $request
+     * @param AllianceService $allianceService
+     * @param PlayerService $player
+     * @param DarkMatterService $darkMatterService
+     * @return JsonResponse
+     */
+    public function selectClass(
+        Request $request,
+        AllianceService $allianceService,
+        PlayerService $player,
+        DarkMatterService $darkMatterService
+    ): JsonResponse {
+        $userId = $player->getId();
+        $userAllianceId = $player->getUser()->alliance_id;
+
+        if (!$userAllianceId) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.alliance.msg_not_in_alliance'),
+                'newAjaxToken' => csrf_token(),
+            ], 400);
+        }
+
+        $alliance = $allianceService->getAllianceById($userAllianceId);
+        if ($alliance === null) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.alliance.msg_not_in_alliance'),
+                'newAjaxToken' => csrf_token(),
+            ], 400);
+        }
+
+        $member = $allianceService->getAllianceMember($userAllianceId, $userId);
+        $canManageClasses = $member && ($member->isFounder() || $member->hasPermission(AllianceRank::PERMISSION_MANAGE_CLASSES));
+
+        if (!$canManageClasses) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.alliance.permissions_required_class'),
+                'newAjaxToken' => csrf_token(),
+            ], 403);
+        }
+
+        $classId = (int) $request->input('allianceClassId');
+        $newClass = AllianceClass::tryFrom($classId);
+
+        if ($newClass === null || $newClass === AllianceClass::NONE) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.alliance.class_invalid'),
+                'newAjaxToken' => csrf_token(),
+            ], 422);
+        }
+
+        if ($alliance->alliance_class === $newClass) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.alliance.class_already_active'),
+                'newAjaxToken' => csrf_token(),
+            ], 422);
+        }
+
+        $cost = ($alliance->alliance_class === null || $alliance->alliance_class === AllianceClass::NONE) ? 0 : 400000;
+        $user = $player->getUser();
+
+        if ($cost > 0) {
+            if (!$darkMatterService->canAfford($user, $cost)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => __('t_ingame.alliance.no_dark_matter'),
+                    'newAjaxToken' => csrf_token(),
+                ], 400);
+            }
+            $darkMatterService->debit(
+                $user,
+                $cost,
+                DarkMatterTransactionType::ALLIANCE_CLASS->value,
+                'Changement de classe d\'alliance vers ' . $newClass->getName()
+            );
+        }
+
+        $alliance->alliance_class = $newClass;
+        $alliance->save();
+
+        return response()->json([
+            'success' => true,
+            'message' => __('t_ingame.alliance.class_updated_success'),
+            'newClass' => $newClass->getName(),
+            'newAjaxToken' => csrf_token(),
         ]);
     }
 
@@ -1088,6 +1248,7 @@ class AllianceController extends OGameController
      * @param int $alliance_id
      * @param AllianceService $allianceService
      * @param HighscoreService $highscoreService
+     * @param PlayerService $player
      * @return View
      */
     public function info(int $alliance_id, AllianceService $allianceService, HighscoreService $highscoreService, PlayerService $player): View
@@ -1098,21 +1259,142 @@ class AllianceController extends OGameController
             abort(404, 'Alliance not found');
         }
 
-        // Get member count
-        $memberCount = $allianceService->getAllianceMembers($alliance_id)->count();
+        // Get members
+        $members = $allianceService->getAllianceMembers($alliance_id);
+        $memberCount = $members->count();
+
+        // Get founder user
+        $founder = $alliance->founder;
 
         // Get alliance rank in highscore (default to overall points - type 0)
         $highscoreService->setHighscoreType(0);
         $allianceRank = $highscoreService->getHighscoreAllianceRank($alliance_id);
+
+        // Get detailed highscore points
+        $highscoreEntry = AllianceHighscore::where('alliance_id', $alliance_id)->first();
+        $totalPoints = $highscoreEntry ? (int)$highscoreEntry->general : 0;
+        $economyPoints = $highscoreEntry ? (int)$highscoreEntry->economy : 0;
+        $researchPoints = $highscoreEntry ? (int)$highscoreEntry->research : 0;
+        $militaryPoints = $highscoreEntry ? (int)$highscoreEntry->military : 0;
+        $averagePoints = $memberCount > 0 ? (int)round($totalPoints / $memberCount) : 0;
+
+        if ($highscoreEntry && $highscoreEntry->general_rank > 0) {
+            $allianceRank = $highscoreEntry->general_rank;
+        }
 
         // Check if user can apply
         $canApply = $alliance->is_open && !$player->getUser()->alliance_id;
 
         return view('ingame.alliance.info')->with([
             'alliance' => $alliance,
+            'founder' => $founder,
+            'members' => $members,
             'memberCount' => $memberCount,
             'allianceRank' => $allianceRank > 0 ? $allianceRank : null,
+            'totalPoints' => $totalPoints,
+            'economyPoints' => $economyPoints,
+            'researchPoints' => $researchPoints,
+            'militaryPoints' => $militaryPoints,
+            'averagePoints' => $averagePoints,
             'canApply' => $canApply,
         ]);
+    }
+
+    /**
+     * Declare war against another alliance.
+     */
+    public function declareWar(Request $request, AllianceWarService $warService, PlayerService $player): RedirectResponse
+    {
+        $userAllianceId = $player->getUser()->alliance_id;
+        if (!$userAllianceId) {
+            return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.no_alliance'));
+        }
+
+        $targetAllianceId = (int) $request->input('target_alliance_id');
+        $targetAlliance = Alliance::find($targetAllianceId);
+        $userAlliance = Alliance::find($userAllianceId);
+
+        if ($targetAlliance && $userAlliance && $targetAlliance->id !== $userAlliance->id) {
+            $reason = (string) $request->input('reason', __('t_messages.alliance_diplomacy.official_war_reason'));
+            $warService->declareWar($userAlliance, $targetAlliance, $reason);
+            return redirect()->route('alliance.index')->with('success', __('t_messages.alliance_diplomacy.war_declared_success'));
+        }
+
+        return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.war_declared_error'));
+    }
+
+    /**
+     * Request or accept ceasefire in a war.
+     */
+    public function requestCeasefire(Request $request, AllianceWarService $warService, PlayerService $player): RedirectResponse
+    {
+        $userAllianceId = $player->getUser()->alliance_id;
+        $warId = (int) $request->input('war_id');
+        $war = AllianceWar::find($warId);
+        $userAlliance = Alliance::find($userAllianceId);
+
+        if ($war && $userAlliance) {
+            $warService->requestCeasefire($war, $userAlliance);
+            return redirect()->route('alliance.index')->with('success', __('t_messages.alliance_diplomacy.ceasefire_requested'));
+        }
+
+        return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.invalid_operation'));
+    }
+
+    /**
+     * Propose diplomatic pact.
+     */
+    public function proposePact(Request $request, AllianceWarService $warService, PlayerService $player): RedirectResponse
+    {
+        $userAllianceId = $player->getUser()->alliance_id;
+        if (!$userAllianceId) {
+            return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.no_alliance'));
+        }
+
+        $targetAllianceId = (int) $request->input('target_alliance_id');
+        $type = (string) $request->input('type', 'nap');
+        $targetAlliance = Alliance::find($targetAllianceId);
+        $userAlliance = Alliance::find($userAllianceId);
+
+        if ($targetAlliance && $userAlliance && $targetAlliance->id !== $userAlliance->id) {
+            $warService->proposePact($userAlliance, $targetAlliance, $type);
+            return redirect()->route('alliance.index')->with('success', __('t_messages.alliance_diplomacy.pact_proposed_success'));
+        }
+
+        return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.pact_proposed_error'));
+    }
+
+    /**
+     * Accept diplomatic pact.
+     */
+    public function acceptPact(Request $request, AllianceWarService $warService, PlayerService $player): RedirectResponse
+    {
+        $userAllianceId = $player->getUser()->alliance_id;
+        $pactId = (int) $request->input('pact_id');
+        $pact = AlliancePact::find($pactId);
+        $userAlliance = Alliance::find($userAllianceId);
+
+        if ($pact && $userAlliance) {
+            $warService->acceptPact($pact, $userAlliance);
+            return redirect()->route('alliance.index')->with('success', __('t_messages.alliance_diplomacy.pact_accepted_success'));
+        }
+
+        return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.invalid_operation'));
+    }
+
+    /**
+     * Deploy alliance jump beacon on current planet.
+     */
+    public function deployBeacon(Request $request, AllianceJumpBeaconService $beaconService, PlayerService $player): RedirectResponse
+    {
+        $userAlliance = $player->getAlliance();
+        if (!$userAlliance) {
+            return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.no_alliance'));
+        }
+
+        $currentPlanet = $player->planets->current();
+        $beaconService->deployBeacon($currentPlanet, $userAlliance, 1);
+
+        return redirect()->route('alliance.index')->with('success', __('t_messages.alliance_diplomacy.beacon_deployed_success'));
     }
 }

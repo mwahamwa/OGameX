@@ -2,6 +2,7 @@
 
 namespace OGame\ViewModels;
 
+use OGame\Enums\IncomingFleetIntelLevel;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\Planet\Coordinate;
@@ -23,7 +24,31 @@ class FleetEventRowViewModel
      */
     public bool $is_recallable;
 
-    public string $friendly_status;
+    public string $friendly_status = 'friendly';
+
+    /**
+     * @var bool Whether this fleet belongs to the viewing player.
+     */
+    public bool $is_own_fleet = true;
+
+    /**
+     * Get the human-readable fleet status label for tooltips and descriptions.
+     *
+     * @return string
+     */
+    public function getFleetStatusLabel(): string
+    {
+        if ($this->is_own_fleet) {
+            return __('Own fleet');
+        }
+
+        return match ($this->friendly_status) {
+            'friendly' => __('Friendly fleet'),
+            'hostile' => __('Hostile fleet'),
+            'neutral' => __('Neutral fleet'),
+            default => __('Own fleet'),
+        };
+    }
 
     public bool $has_return_trip = false;
 
@@ -52,6 +77,18 @@ class FleetEventRowViewModel
     public int $fleet_unit_count;
     public UnitCollection $fleet_units;
     public Resources $resources;
+
+    /**
+     * How much fleet composition detail the viewing player may see.
+     * Own fleets remain Full; foreign fleets are set by IncomingFleetIntelService.
+     */
+    public IncomingFleetIntelLevel $fleet_intel_level = IncomingFleetIntelLevel::Full;
+
+    /**
+     * Whether shipment/cargo should be shown in the fleet details tooltip.
+     * Always false for foreign fleets.
+     */
+    public bool $show_shipment = true;
 
     /**
      * @var bool Whether this fleet can open the federation (union) overlay.

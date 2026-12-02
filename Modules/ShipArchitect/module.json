@@ -1,0 +1,12 @@
+{
+    "name": "ShipArchitect",
+    "alias": "shiparchitect",
+    "description": "Ship Architect & Custom Naval Engineering Studio for OGameX.",
+    "keywords": ["ogamex", "ships", "architect", "engineering", "custom-ships"],
+    "priority": 0,
+    "providers": [
+        "Modules\\ShipArchitect\\Providers\\ShipArchitectServiceProvider"
+    ],
+    "files": []
+}
+

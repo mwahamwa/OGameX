@@ -1,0 +1,10 @@
+{
+    "name": "ogamex/project-orion",
+    "description": "Project Orion expansion: Interstellar Anomaly Scanner, Lithium economy, Control Center, and anomaly waves for OGameX.",
+    "type": "library",
+    "autoload": {
+        "psr-4": {
+            "Modules\\ProjectOrion\\": "app/"
+        }
+    }
+}

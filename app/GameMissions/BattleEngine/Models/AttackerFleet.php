@@ -52,6 +52,11 @@ class AttackerFleet
     public ?FleetMission $fleetMission;
 
     /**
+     * @var float Additional combat stat multiplier (e.g. Project Orion Tactical Coordination Hub).
+     */
+    public float $combatBonusMultiplier = 1.0;
+
+    /**
      * Create an AttackerFleet from a fleet mission.
      *
      * @param FleetMission $mission

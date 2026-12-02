@@ -3,8 +3,8 @@
 namespace OGame\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\View\View;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Models\Planet\Coordinate;
 use OGame\Services\BuildingQueueService;
@@ -18,15 +18,9 @@ use OGame\Services\UnitQueueService;
 
 class PlanetMoveController extends OGameController
 {
-    /**
-     * Shows the notes popup page
-     *
-     * @return View
-     */
-    public function overlay(): View
+    public function index(): RedirectResponse
     {
-        // TODO: add correct template for this page.
-        return view('ingame.notes.overlay');
+        return redirect()->route('galaxy.index');
     }
 
     /**
@@ -43,7 +37,7 @@ class PlanetMoveController extends OGameController
         // Validate the target position is empty.
         $existingPlanet = $planetServiceFactory->makePlanetForCoordinate($targetCoordinate, false);
         if ($existingPlanet !== null) {
-            return response()->json(['error' => 'The target position is not empty.']);
+            return response()->json(['error' => __('t_ingame.planet_move.target_not_empty')]);
         }
 
         $planet = $player->planets->current();
@@ -52,42 +46,42 @@ class PlanetMoveController extends OGameController
         // Validate the player doesn't already have an active move for this planet.
         $activeMove = $planetMoveService->getActiveMoveForPlanet($planet);
         if ($activeMove !== null) {
-            return response()->json(['error' => 'A planet relocation is already in progress.']);
+            return response()->json(['error' => __('t_ingame.planet_move.relocation_in_progress')]);
         }
 
         // Validate the planet is not on cooldown from a recent relocation.
         if ($planetMoveService->getCooldownSecondsForPlanet($planet) > 0) {
-            return response()->json(['error' => 'Relocation is on cooldown. Please wait before relocating again.']);
+            return response()->json(['error' => __('t_ingame.planet_move.relocation_cooldown')]);
         }
 
         // Validate the player can afford the relocation cost (check only, don't deduct yet).
         $cost = (int) $settingsService->get('planet_relocation_cost', 240000);
         if (!$darkMatterService->canAfford($user, $cost)) {
-            return response()->json(['error' => 'Insufficient Dark Matter. You need ' . number_format($cost) . ' DM.']);
+            return response()->json(['error' => __('t_ingame.planet_move.insufficient_dm', ['amount' => number_format($cost)])]);
         }
 
         // Validate no active building queue on the current planet.
         $buildingQueue = $buildingQueueService->retrieveQueueItems($planet);
         if ($buildingQueue->isNotEmpty()) {
-            return response()->json(['error' => 'Cannot relocate while buildings are being constructed.']);
+            return response()->json(['error' => __('t_ingame.planet_move.cannot_relocate_building')]);
         }
 
         // Validate no active research queue on the current planet.
         $researchQueue = $researchQueueService->retrieveQueueForPlanet($planet);
         if (count($researchQueue->queue) > 0) {
-            return response()->json(['error' => 'Cannot relocate while research is in progress.']);
+            return response()->json(['error' => __('t_ingame.planet_move.cannot_relocate_research')]);
         }
 
         // Validate no active unit queue on the current planet.
         $unitQueue = $unitQueueService->retrieveQueue($planet);
         if (count($unitQueue->queue) > 0) {
-            return response()->json(['error' => 'Cannot relocate while units are being built.']);
+            return response()->json(['error' => __('t_ingame.planet_move.cannot_relocate_units')]);
         }
 
         // Validate no active fleet missions from/to the current planet.
         $activeMissions = $fleetMissionService->getActiveMissionsByPlanetIds([$planet->getPlanetId()]);
         if ($activeMissions->isNotEmpty()) {
-            return response()->json(['error' => 'Cannot relocate while fleet missions are active.']);
+            return response()->json(['error' => __('t_ingame.planet_move.cannot_relocate_fleets')]);
         }
 
         // Schedule the move (DM will be deducted when the countdown expires).
@@ -105,7 +99,7 @@ class PlanetMoveController extends OGameController
         $activeMove = $planetMoveService->getActiveMoveForPlanet($planet);
 
         if ($activeMove === null) {
-            return response()->json(['error' => 'No active planet relocation found.']);
+            return response()->json(['error' => __('t_ingame.planet_move.no_active_relocation')]);
         }
 
         $planetMoveService->cancelMove($activeMove);

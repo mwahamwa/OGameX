@@ -2,6 +2,8 @@
 
 namespace OGame\ViewModels\Queue\Abstracts;
 
+use OGame\GameConstants\UniverseConstants;
+
 class QueueListViewModel
 {
     /**
@@ -34,9 +36,6 @@ class QueueListViewModel
      */
     public function isQueueFull(): bool
     {
-        // Max items is 1 currently building + 4 in queue = 5.
-        // TODO: refactor into global/constant setting configurable by admin.
-        $maxItemsInQueue = 5;
-        return count($this->queue) >= $maxItemsInQueue;
+        return count($this->queue) >= UniverseConstants::MAX_BUILD_QUEUE_TOTAL_ITEMS;
     }
 }

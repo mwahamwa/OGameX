@@ -66,7 +66,13 @@ class HighscoreController extends OGameController
         // 0 = points
         // 1 = economy
         // 2 = research
-        // 3 = military
+        // 3 = military (defaults to military_built)
+        // 4 = military lost
+        // 5 = military built
+        // 6 = military destroyed
+        // 7 = honour points
+        // 8 = lifeforms
+        // 20, 21 = trophies / global achievements
         $type = $request->input('type', '0');
         if (!empty($type)) {
             $type = (int)$type;
@@ -74,33 +80,41 @@ class HighscoreController extends OGameController
             $type = 0;
         }
 
-        $highscoreService->setHighscoreType($type);
+        // Map frontend type values to backend type and subcategory
+        $militarySubcategory = null;
+        if ($type >= 3 && $type <= 6) {
+            $militarySubcategory = match ($type) {
+                3, 5 => 0, // built (default and explicit)
+                6 => 1,    // destroyed
+                4 => 2,    // lost
+            };
+            $highscoreService->setHighscoreType(3, $militarySubcategory);
+        } else {
+            $highscoreService->setHighscoreType($type);
+        }
+
+        $autofocusEnabled = (bool) ($player->getUser()->activate_autofocus ?? true);
+        $currentPlayerRank = $highscoreService->getHighscorePlayerRank($player);
+        $currentPlayerPage = $this->calculateRankPage($currentPlayerRank);
 
         // Check if we're searching for a specific player's rank
         $searchRelId = $request->input('searchRelId', null);
-        if ($searchRelId) {
+        if ($searchRelId && ((int) $searchRelId !== $player->getId() || $autofocusEnabled)) {
             // Get the rank of the searched player
             $searchedPlayer = resolve(PlayerService::class, ['player_id' => (int)$searchRelId]);
             $searchedPlayerRank = $highscoreService->getHighscorePlayerRank($searchedPlayer);
-            $page = (int) (floor($searchedPlayerRank / 100) + 1);
+            $page = $this->calculateRankPage($searchedPlayerRank);
         } else {
-            // Current player rank.
-            $currentPlayerRank = $highscoreService->getHighscorePlayerRank($player);
-            $currentPlayerPage = floor($currentPlayerRank / 100) + 1;
-
             // Check if we received a page number, if so, use it instead of the current player rank.
             $page = $request->input('page', null);
             if (!empty($page)) {
                 $page = (int)$page;
             } else {
-                // Initial page based on current player rank (round to the nearest 100 floored).
-                $page = (int)$currentPlayerPage;
+                // Initial page based on autofocus setting:
+                // If autofocus is disabled, open at page 1. Otherwise open at current player page.
+                $page = $autofocusEnabled ? $currentPlayerPage : 1;
             }
         }
-
-        // Current player rank (for highlighting purposes)
-        $currentPlayerRank = $highscoreService->getHighscorePlayerRank($player);
-        $currentPlayerPage = floor($currentPlayerRank / 100) + 1;
 
         // Get highscore players content view statically to insert into page.
         return view('ingame.highscore.players_points')->with([
@@ -130,7 +144,14 @@ class HighscoreController extends OGameController
         // 0 = points
         // 1 = economy
         // 2 = research
-        // 3 = military
+        // 3 = military (defaults to military_built)
+        // 4 = military lost
+        // 5 = military built
+        // 6 = military destroyed
+        // 7 = honour points
+        // 8 = lifeforms
+        // 20, 21 = trophies / global achievements
+        // Note: Alliance military subcategories default to 'military'
         $type = $request->input('type', '0');
         if (!empty($type)) {
             $type = (int)$type;
@@ -138,36 +159,13 @@ class HighscoreController extends OGameController
             $type = 0;
         }
 
-        $highscoreService->setHighscoreType($type);
-
-        // Check if we're searching for a specific alliance's rank
-        $searchRelId = $request->input('searchRelId', null);
-        if ($searchRelId) {
-            // Get the rank of the searched alliance
-            $searchedAllianceRank = $highscoreService->getHighscoreAllianceRank((int)$searchRelId);
-            $page = $searchedAllianceRank > 0 ? (int) (floor($searchedAllianceRank / 100) + 1) : 1;
-        } else {
-            // Current player's alliance rank
-            $currentAllianceRank = 0;
-            $currentAlliancePage = 1;
-
-            $userAllianceId = $player->getUser()->alliance_id;
-            if ($userAllianceId) {
-                $currentAllianceRank = $highscoreService->getHighscoreAllianceRank($userAllianceId);
-                if ($currentAllianceRank > 0) {
-                    $currentAlliancePage = (int) floor($currentAllianceRank / 100) + 1;
-                }
-            }
-
-            // Check if we received a page number, if so, use it instead of the current alliance rank.
-            $page = $request->input('page', null);
-            if (!empty($page)) {
-                $page = (int)$page;
-            } else {
-                // Initial page based on current alliance rank (round to the nearest 100 floored).
-                $page = (int)$currentAlliancePage;
-            }
+        if ($type >= 3 && $type <= 6) {
+            $type = 3;
+        } elseif (in_array($type, [7, 20, 21], true)) {
+            $type = 0;
         }
+
+        $highscoreService->setHighscoreType($type, null);
 
         // Current alliance rank (for highlighting purposes)
         $currentAllianceRank = 0;
@@ -176,8 +174,23 @@ class HighscoreController extends OGameController
         $userAllianceId = $player->getUser()->alliance_id;
         if ($userAllianceId) {
             $currentAllianceRank = $highscoreService->getHighscoreAllianceRank($userAllianceId);
-            if ($currentAllianceRank > 0) {
-                $currentAlliancePage = (int) floor($currentAllianceRank / 100) + 1;
+            $currentAlliancePage = $this->calculateRankPage($currentAllianceRank);
+        }
+
+        // Check if we're searching for a specific alliance's rank
+        $searchRelId = $request->input('searchRelId', null);
+        if ($searchRelId) {
+            // Get the rank of the searched alliance
+            $searchedAllianceRank = $highscoreService->getHighscoreAllianceRank((int)$searchRelId);
+            $page = $this->calculateRankPage($searchedAllianceRank);
+        } else {
+            // Check if we received a page number, if so, use it instead of the current alliance rank.
+            $page = $request->input('page', null);
+            if (!empty($page)) {
+                $page = (int)$page;
+            } else {
+                // Initial page based on current alliance rank (round to the nearest 100 floored).
+                $page = $currentAlliancePage;
             }
         }
 
@@ -192,5 +205,13 @@ class HighscoreController extends OGameController
             'currentUserAllianceId' => $userAllianceId,
             'player' => $player,
         ]);
+    }
+
+    /**
+     * Calculate 1-based highscore page number for a given 1-based rank.
+     */
+    private function calculateRankPage(int $rank): int
+    {
+        return $rank > 0 ? (int) floor(($rank - 1) / 100) + 1 : 1;
     }
 }

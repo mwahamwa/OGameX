@@ -39,12 +39,13 @@
             <td colspan="2">
                 @php
                     $halvingService = app(\OGame\Services\HalvingService::class);
-                    $halvingCost = $halvingService->calculateHalvingCost($build_active->time_countdown, 'unit');
+                    $halvingCost = $halvingService->calculateHalvingCost($build_active->time_countdown, 'unit', auth()->user());
                     $wouldComplete = $build_active->dm_halved;
                 @endphp
                 @if ($wouldComplete)
                     <a class="build-faster dark_highlight tooltipLeft js_hideTipOnMobile ship tpd-hideOnClickOutside"
                        title="{{ __('t_ingame.buildqueue.complete_tooltip') }}"
+                       data-dm-cost="{{ $halvingCost }}"
                        href="javascript:void(0);"
                        rel="{{ route('shipyard.completeunit') }}?queue_item_id={{ $build_active->id }}">
                         <div class="build-finish-img" alt="{{ __('t_ingame.buildqueue.complete') }}"></div>
@@ -54,6 +55,7 @@
                 @else
                     <a class="build-faster dark_highlight tooltipLeft js_hideTipOnMobile ship tpd-hideOnClickOutside"
                        title="{{ __('t_ingame.buildqueue.halve_tooltip_building') }}"
+                       data-dm-cost="{{ $halvingCost }}"
                        href="javascript:void(0);"
                        rel="{{ route('shipyard.halveunit') }}?queue_item_id={{ $build_active->id }}">
                         <div class="build-faster-img" alt="{{ __('t_ingame.buildqueue.halve_time') }}"></div>
@@ -68,14 +70,16 @@
 
     <script type="text/javascript">
         @if ($wouldComplete)
-        var questionship = '{!! __('t_ingame.buildqueue.question_complete_unit', ['dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>']) !!}';
+        var questionship = {!! json_encode(__('t_ingame.buildqueue.question_complete_unit', ['dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
         @else
-        var questionship = '{!! __('t_ingame.buildqueue.question_halve_unit', ['time_reduction' => \OGame\Facades\AppUtil::formatTimeDuration(intdiv($build_active->time_total, 2)), 'dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>']) !!}';
+        var questionship = {!! json_encode(__('t_ingame.buildqueue.question_halve_unit', ['time_reduction' => \OGame\Facades\AppUtil::formatTimeDuration(intdiv($build_active->time_total, 2)), 'dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
         @endif
-        var priceship = {{ $halvingCost }};
-        var referrerPage = $.deparam.querystring().page;
-        new CountdownTimer('unitCountdown', {{ $build_active->time_countdown }}, '{{ url()->current() }}', null, true, 3)
-        new CountdownTimerUnit('shipyardCountdownUnit', {{ $build_active->time_countdown_object_next }}, {{ $build_active->object_amount_remaining }}, {{ $build_active->object->id }}, {{ $build_active->time_countdown_per_object }}, null, 3)
+        var priceship = {{ (int) $halvingCost }};
+        window.questionship = questionship;
+        window.priceship = priceship;
+        var referrerPage = (typeof $ !== 'undefined' && $.deparam && $.deparam.querystring) ? $.deparam.querystring().page : '';
+        new CountdownTimer('unitCountdown', {{ $build_active->time_countdown }}, '{{ url()->current() }}', null, true, 3);
+        new CountdownTimerUnit('shipyardCountdownUnit', {{ $build_active->time_countdown_object_next }}, {{ $build_active->object_amount_remaining }}, {{ $build_active->object->id }}, {{ $build_active->time_countdown_per_object }}, null, 3);
     </script>
 @else
     <table cellspacing="0" cellpadding="0" class="construction active">
@@ -84,8 +88,6 @@
             <td colspan="2" class="idle">
                 <a class="tooltip js_hideTipOnMobile " title="{{ __('t_ingame.shipyard_page.no_units_idle_tooltip') }}" href="{{ route('shipyard.index') }}">
                     {{ __('t_ingame.shipyard_page.no_units_idle') }}
-                    <br>
-                    {{ __('t_ingame.shipyard_page.to_shipyard') }}
                 </a>
             </td>
         </tr>

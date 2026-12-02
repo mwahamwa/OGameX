@@ -509,4 +509,28 @@ class AllianceTest extends IsolatedAccountTestCase
         $this->assertFalse($allianceMember->hasPermission(AllianceRank::PERMISSION_KICK_USER));
         $this->assertFalse($allianceMember->hasPermission(AllianceRank::PERMISSION_MANAGE_ALLY));
     }
+
+    /**
+     * Test that the alliance info popup page loads and renders rich information.
+     */
+    public function testAllianceInfoPageLoads(): void
+    {
+        $allianceService = resolve(AllianceService::class);
+        $alliance = $allianceService->createAlliance($this->currentUserId, $this->uniqueTag(), 'Elite Vanguard');
+
+        $allianceService->updateTexts(
+            $alliance->id,
+            $this->currentUserId,
+            'Internal message',
+            'Welcome to our alliance presentation!',
+            'Apply with coords'
+        );
+
+        $response = $this->get('/alliance/info/' . $alliance->id);
+        $response->assertStatus(200);
+        $response->assertSee('Elite Vanguard');
+        $response->assertSee($alliance->alliance_tag);
+        $response->assertSee('Welcome to our alliance presentation!');
+        $response->assertSee($this->currentUsername);
+    }
 }

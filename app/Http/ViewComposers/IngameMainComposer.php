@@ -7,14 +7,13 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use OGame\Facades\AppUtil;
-use OGame\Models\Alliance;
-use OGame\Models\AllianceMember;
-use OGame\Models\User;
 use OGame\Services\BuddyService;
 use OGame\Services\ChatService;
 use OGame\Services\FleetMissionService;
 use OGame\Services\HighscoreService;
+use OGame\Services\LifeformService;
 use OGame\Services\MessageService;
 use OGame\Services\PlayerService;
 use OGame\Services\SettingsService;
@@ -41,8 +40,10 @@ class IngameMainComposer
      * @param FleetMissionService $fleetMissionService
      * @param HighscoreService $highscoreService
      * @param BuddyService $buddyService
+     * @param ChatService $chatService
+     * @param LifeformService $lifeformService
      */
-    public function __construct(private Request $request, private PlayerService $player, private MessageService $messageService, private SettingsService $settingsService, private FleetMissionService $fleetMissionService, private HighscoreService $highscoreService, private BuddyService $buddyService, private ChatService $chatService)
+    public function __construct(private Request $request, private PlayerService $player, private MessageService $messageService, private SettingsService $settingsService, private FleetMissionService $fleetMissionService, private HighscoreService $highscoreService, private BuddyService $buddyService, private ChatService $chatService, private LifeformService $lifeformService)
     {
     }
 
@@ -54,10 +55,16 @@ class IngameMainComposer
     public function compose(View $view): void
     {
         $current_planet = $this->player->planets->current();
+        $demographics = $this->lifeformService->getPlanetDemographics($current_planet->getPlanet());
+
+        $economySpeed = max(1, $this->settingsService->economySpeed());
+        $isPlanet = $current_planet->isPlanet();
+
         $resources = [
             'metal' => [
                 'amount' => $current_planet->metal()->get(),
                 'amount_formatted' => $current_planet->metal()->getFormattedLong(),
+                'base_production' => $isPlanet ? 30 * $economySpeed : 0,
                 'production_hour' => $current_planet->getMetalProductionPerHour(),
                 'production_hour_formatted' => AppUtil::formatNumber($current_planet->getMetalProductionPerHour()),
                 'production_second' => $current_planet->getMetalProductionPerSecond(),
@@ -68,6 +75,7 @@ class IngameMainComposer
             'crystal' => [
                 'amount' => $current_planet->crystal()->get(),
                 'amount_formatted' => $current_planet->crystal()->getFormattedLong(),
+                'base_production' => $isPlanet ? 15 * $economySpeed : 0,
                 'production_hour' => $current_planet->getCrystalProductionPerHour(),
                 'production_hour_formatted' => AppUtil::formatNumber($current_planet->getCrystalProductionPerHour()),
                 'production_second' => $current_planet->getCrystalProductionPerSecond(),
@@ -78,6 +86,7 @@ class IngameMainComposer
             'deuterium' => [
                 'amount' => $current_planet->deuterium()->get(),
                 'amount_formatted' => $current_planet->deuterium()->getFormattedLong(),
+                'base_production' => 0,
                 'production_hour' => $current_planet->getDeuteriumProductionPerHour(),
                 'production_hour_formatted' => AppUtil::formatNumber($current_planet->getDeuteriumProductionPerHour()),
                 'production_second' => $current_planet->getDeuteriumProductionPerSecond(),
@@ -92,6 +101,41 @@ class IngameMainComposer
                 'production_formatted' => $current_planet->energyProduction()->getFormattedLong(),
                 'consumption' => $current_planet->energyConsumption()->get(),
                 'consumption_formatted' => $current_planet->energyConsumption()->getFormattedLong(),
+            ],
+            'population' => [
+                'amount' => $demographics['population'],
+                'amount_formatted' => $demographics['population_formatted'],
+                'living_space' => $demographics['living_space'],
+                'living_space_formatted' => $demographics['living_space_formatted'],
+                'sustainable_pop' => $demographics['sustainable_pop'],
+                'sustainable_pop_formatted' => $demographics['sustainable_pop_formatted'],
+                'capable_to_feed' => $demographics['sustainable_pop'],
+                'satisfied' => $demographics['satisfied'],
+                'satisfied_formatted' => $demographics['satisfied_formatted'],
+                'hungry' => $demographics['hungry'],
+                'hungry_formatted' => $demographics['hungry_formatted'],
+                'growth' => $demographics['growth_hour'],
+                'growth_formatted' => $demographics['growth_formatted'],
+                'growth_second' => $demographics['growth_second'],
+                'single_food_consumption' => $demographics['single_food_consumption'],
+                'bunker' => $demographics['bunker_space'],
+                'bunker_formatted' => $demographics['bunker_formatted'],
+            ],
+            'food' => [
+                'amount' => $demographics['food_amount'],
+                'amount_formatted' => $demographics['food_amount_formatted'],
+                'storage' => $demographics['food_storage'],
+                'storage_formatted' => $demographics['food_storage_formatted'],
+                'capable_to_feed' => $demographics['sustainable_pop'],
+                'production_hour' => $demographics['food_production_hour'],
+                'production_hour_formatted' => $demographics['food_production_hour_formatted'],
+                'production_second' => $demographics['food_production_second'],
+                'consumption_hour' => $demographics['food_consumption_hour'],
+                'consumption_hour_formatted' => $demographics['food_consumption_hour_formatted'],
+                'consumption_second' => $demographics['food_consumption_second'],
+                'balance_hour' => $demographics['food_balance_hour'],
+                'time_left_formatted' => $demographics['time_left_formatted'],
+                'time_left_seconds' => $demographics['time_left_seconds'],
             ],
             'darkmatter' => [
                 'amount' => $this->player->getDarkMatter(),
@@ -140,6 +184,7 @@ class IngameMainComposer
             'impersonateLeaveUrl' => $isImpersonating ? route('impersonate.leave') : null,
             'attackBlockActive' => $attackBlockActive,
             'attackBlockUntil' => $attackBlockUntil,
+            'currentLifeform' => $this->lifeformService->getLifeform($current_planet->getPlanet()),
             'attackBlockTooltip' => $attackBlockActive
                 ? __('The attack block is active till :until. In that time only friendly fleets can be started.', [
                     'until' => Date::createFromTimestamp($attackBlockUntil)->format('d.m.Y H:i:s'),
@@ -149,37 +194,49 @@ class IngameMainComposer
     }
 
     /**
+     * Request-scoped cache for online contacts count.
+     */
+    private int|null $cachedOnlineContactsCount = null;
+
+    /**
      * Get the total number of online contacts (buddies + alliance members).
      */
     private function getOnlineContactsCount(): int
     {
-        $userId = (int) auth()->id();
-
-        // Count online buddies
-        $onlineBuddies = $this->buddyService->getOnlineBuddiesCount($userId);
-
-        // Count online alliance members (excluding self and buddies)
-        $onlineAllianceMembers = 0;
-        $user = User::find($userId);
-        if ($user && $user->alliance_id && $user->alliance) {
-            /** @var Alliance $alliance */
-            $alliance = $user->alliance;
-            $buddyUserIds = $this->buddyService->getBuddies($userId)->map(function ($req) use ($userId) {
-                return $req->sender_user_id === $userId ? $req->receiver_user_id : $req->sender_user_id;
-            })->toArray();
-
-            $onlineAllianceMembers = $alliance->members()
-                ->where('user_id', '!=', $userId)
-                ->whereNotIn('user_id', $buddyUserIds)
-                ->with('user')
-                ->get()
-                ->filter(function ($member) {
-                    /** @var AllianceMember $member */
-                    return $member->user && $member->user->isOnline();
-                })
-                ->count();
+        if ($this->cachedOnlineContactsCount !== null) {
+            return $this->cachedOnlineContactsCount;
         }
 
-        return $onlineBuddies + $onlineAllianceMembers;
+        $userId = (int) auth()->id();
+        if ($userId === 0) {
+            return 0;
+        }
+
+        // Count online buddies using optimized count query
+        $onlineBuddies = $this->buddyService->getOnlineBuddiesCount($userId);
+
+        // Count online alliance members (excluding self and buddies) via single fast SQL query
+        $onlineAllianceMembers = 0;
+        $user = $this->player->getUser();
+        if ($user->alliance_id) {
+            $buddyUserIds = $this->buddyService->getBuddyUserIds($userId);
+
+            $cutoff = time() - 900;
+            $query = DB::table('alliance_members')
+                ->join('users', 'alliance_members.user_id', '=', 'users.id')
+                ->where('alliance_members.alliance_id', $user->alliance_id)
+                ->where('alliance_members.user_id', '!=', $userId)
+                ->where('users.time', '>=', $cutoff);
+
+            if (!empty($buddyUserIds)) {
+                $query->whereNotIn('alliance_members.user_id', $buddyUserIds);
+            }
+
+            $onlineAllianceMembers = $query->count();
+        }
+
+        $this->cachedOnlineContactsCount = $onlineBuddies + $onlineAllianceMembers;
+
+        return $this->cachedOnlineContactsCount;
     }
 }

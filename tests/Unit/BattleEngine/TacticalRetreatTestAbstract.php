@@ -45,6 +45,17 @@ abstract class TacticalRetreatTestAbstract extends IsolatedAccountTestCase
     {
         parent::setUp();
         $this->service = new TacticalRetreatService();
+
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 1);
+    }
+
+    protected function tearDown(): void
+    {
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 8);
+
+        parent::tearDown();
     }
 
     public function testCombatShipsCountFullPointsAndCivilShipsQuarter(): void
@@ -258,11 +269,15 @@ abstract class TacticalRetreatTestAbstract extends IsolatedAccountTestCase
                 'general' => 500000,
                 'economy' => 0,
                 'research' => 0,
-                'military' => 0,
+                'military_built' => 0,
+                'military_destroyed' => 0,
+                'military_lost' => 0,
                 'general_rank' => 1,
                 'economy_rank' => 1,
                 'research_rank' => 1,
-                'military_rank' => 1,
+                'military_built_rank' => 1,
+                'military_destroyed_rank' => 1,
+                'military_lost_rank' => 1,
             ]
         );
 
@@ -468,6 +483,80 @@ abstract class TacticalRetreatTestAbstract extends IsolatedAccountTestCase
                 'Fleed ships must not be padded into round unit lists'
             );
         }
+    }
+
+    public function testBanditDefenderCannotTacticallyRetreat(): void
+    {
+        $defenderPlanet = $this->prepareDefenderPlanet([
+            'light_fighter' => 5,
+            'deuterium' => 100000,
+        ]);
+
+        $attackerFleet = new UnitCollection();
+        $attackerFleet->addUnit(ObjectService::getUnitObjectByMachineName('light_fighter'), 100);
+
+        // Set defender user honor points to bandit level
+        $defenderPlayer = $defenderPlanet->getPlayer();
+        $this->assertNotNull($defenderPlayer);
+        $user = $defenderPlayer->getUser();
+        $user->honor_points = -1000;
+        $user->save();
+
+        $decision = $this->evaluateRetreat($defenderPlanet, $attackerFleet);
+
+        $this->assertFalse($decision->defenderFled);
+        $this->assertEquals('bandit', $decision->blockedReason);
+
+        // Reset honor points
+        $user->honor_points = 0;
+        $user->save();
+    }
+
+    public function testHonorableCombatBlocksTacticalRetreat(): void
+    {
+        $defenderPlanet = $this->prepareDefenderPlanet([
+            'light_fighter' => 5,
+            'deuterium' => 100000,
+        ]);
+
+        $attackerFleet = new UnitCollection();
+        $attackerFleet->addUnit(ObjectService::getUnitObjectByMachineName('light_fighter'), 100);
+
+        $defenderPlayer = $defenderPlanet->getPlayer();
+        $this->assertNotNull($defenderPlayer);
+
+        // Create an attacker user with a different ID
+        $attackerUser = new \OGame\Models\User();
+        $attackerUser->id = 88888;
+        $attackerUser->alliance_id = null;
+
+        $mockAttackerPlayer = $this->createMock(PlayerService::class);
+        $mockAttackerPlayer->method('getId')->willReturn(88888);
+        $mockAttackerPlayer->method('getUser')->willReturn($attackerUser);
+        $mockAttackerPlayer->method('getMilitaryScore')->willReturn(100);
+
+        // Defender has military score >= 50% of attacker, so combat is honorable
+        $mockDefenderPlayer = $this->createMock(PlayerService::class);
+        $mockDefenderPlayer->method('getId')->willReturn($defenderPlayer->getId());
+        $mockDefenderPlayer->method('getUser')->willReturn($defenderPlayer->getUser());
+        $mockDefenderPlayer->method('isInactive')->willReturn(false);
+        $mockDefenderPlayer->method('isOutlaw')->willReturn(false);
+        $mockDefenderPlayer->method('getMilitaryRank')->willReturn(150);
+        $mockDefenderPlayer->method('getMilitaryScore')->willReturn(60);
+
+        $mockDefenderPlanet = $this->createMock(PlanetService::class);
+        $mockDefenderPlanet->method('getPlayer')->willReturn($mockDefenderPlayer);
+        $mockDefenderPlanet->method('getPlanetCoordinates')->willReturn($defenderPlanet->getPlanetCoordinates());
+
+        $decision = $this->service->evaluate(
+            $mockDefenderPlanet,
+            [$this->makeAttackerFleet($attackerFleet, $mockAttackerPlayer)],
+            [DefenderFleet::fromPlanet($defenderPlanet)],
+            false
+        );
+
+        $this->assertFalse($decision->defenderFled);
+        $this->assertEquals('honorable_combat', $decision->blockedReason);
     }
 
     /**

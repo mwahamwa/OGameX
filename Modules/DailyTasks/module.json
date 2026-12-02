@@ -1,0 +1,16 @@
+{
+    "name": "DailyTasks",
+    "alias": "dailytasks",
+    "description": "Daily tasks and milestone rewards module for OGameX.",
+    "keywords": [
+        "ogamex",
+        "dailytasks",
+        "quests",
+        "rewards"
+    ],
+    "priority": 0,
+    "providers": [
+        "Modules\\DailyTasks\\Providers\\DailyTasksServiceProvider"
+    ],
+    "files": []
+}

@@ -21,9 +21,16 @@
     -->
     <!-- CSRF Token -->
     <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0"/>
+    <meta name="robots" content="noindex,nofollow,noarchive,nosnippet"/>
     <link rel="apple-touch-icon" href="/img/icons/20da7e6c416e6cd5f8544a73f588e5.png"/>
+    <link rel="manifest" href="/manifest.webmanifest"/>
+    <meta name="mobile-web-app-capable" content="yes"/>
+    <meta name="apple-mobile-web-app-capable" content="yes"/>
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+    <meta name="theme-color" content="#0d1014"/>
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
-    <meta http-equiv="Language" content="en"/>
+    <meta http-equiv="Language" content="{{ app()->getLocale() }}"/>
     <meta name="ogame-session" content="3c442273a6de4c8f79549e78f4c3ca50e7ea7580"/>
     <meta name="ogame-version" content="{{ \OGame\Facades\GitInfoUtil::getAppVersion() }}"/>
     <meta name="ogame-timestamp" content="1513426692"/>
@@ -31,21 +38,43 @@
     <meta name="ogame-universe-name" content="Home"/>
     <meta name="ogame-universe-speed" content="{{ $settings->economySpeed() }}"/>
     <meta name="ogame-universe-speed-fleet" content="{{ $settings->fleetSpeed() }}"/>
-    <meta name="ogame-language" content="en"/>
+    <meta name="ogame-language" content="{{ app()->getLocale() }}"/>
     <meta name="ogame-donut-galaxy" content="1"/>
     <meta name="ogame-donut-system" content="1"/>
     <meta name="ogame-player-id" content="{{ $currentPlayer->getId() }}"/>
     <meta name="ogame-player-name" content="{{ $currentPlayer->getUsername(false) }}"/>
-    <meta name="ogame-alliance-id" content=""/>
-    <meta name="ogame-alliance-name" content=""/>
-    <meta name="ogame-alliance-tag" content=""/>
-    <!-- TODO: update with current planet details -->
+    @php
+        $currentAlliance = $currentPlayer->getAlliance();
+    @endphp
+    <meta name="ogame-alliance-id" content="{{ $currentAlliance?->id ?? '' }}"/>
+    <meta name="ogame-alliance-name" content="{{ $currentAlliance?->alliance_name ?? '' }}"/>
+    <meta name="ogame-alliance-tag" content="{{ $currentAlliance?->alliance_tag ?? '' }}"/>
     <meta name="ogame-planet-id" content="{{ $currentPlanet->getPlanetId() }}"/>
     <meta name="ogame-planet-name" content="{{ $currentPlanet->getPlanetName() }}"/>
     <meta name="ogame-planet-coordinates" content="{{ $currentPlanet->getPlanetCoordinates()->asString() }}"/>
-    <meta name="ogame-planet-type" content="planet"/>
+    <meta name="ogame-planet-type" content="{{ $currentPlanet->isMoon() ? 'moon' : 'planet' }}"/>
 
     <title>{{ config('app.name', 'Laravel') }}</title>
+
+    <script type="text/javascript">
+        var isMobile = false;
+        var isMobileApp = false;
+        var isMobileOnly = false;
+        var mobile = false;
+        window.isMobile = false;
+        window.isMobileApp = false;
+        window.isMobileOnly = false;
+        window.mobile = false;
+        var constants = {
+            "espionage": 6,
+            "missleattack": 10,
+            "discover": 18,
+            "lifeformEnabled": true,
+            "language": "{{ app()->getLocale() }}",
+            "name": "144"
+        };
+        window.constants = constants;
+    </script>
 
     @vite(['resources/css/ingame.css', 'resources/js/ingame.js'])
 
@@ -66,6 +95,15 @@
                 },
                 appendCallback: function(callback) {
                     this.callbacks.push(callback);
+                    return this.callbacks.length - 1;
+                },
+                removeCallback: function(index) {
+                    if (typeof index === 'number' && index >= 0 && index < this.callbacks.length) {
+                        this.callbacks[index] = null;
+                    } else if (typeof index === 'function') {
+                        var i = this.callbacks.indexOf(index);
+                        if (i > -1) this.callbacks[i] = null;
+                    }
                 },
                 init: function() {
                     // Initialize timer handler
@@ -81,49 +119,88 @@
             window.LocalizationStrings = {
                 timeunits: {
                     short: {
-                        day: 'd',
-                        hour: 'h',
-                        minute: 'm',
-                        second: 's'
+                        day: '{{ __('t_ingame.time.short_day') }}',
+                        hour: '{{ __('t_ingame.time.short_hour') }}',
+                        minute: '{{ __('t_ingame.time.short_minute') }}',
+                        second: '{{ __('t_ingame.time.short_second') }}'
                     },
                     long: {
-                        day: 'day',
-                        hour: 'hour',
-                        minute: 'minute',
-                        second: 'second'
+                        day: '{{ __('t_ingame.time.day') }}',
+                        hour: '{{ __('t_ingame.time.hour') }}',
+                        minute: '{{ __('t_ingame.time.minute') }}',
+                        second: '{{ __('t_ingame.time.second') }}'
                     }
                 }
             };
         }
+        window.LocalizationStrings.close = @json(__('t_ingame.layout.close'));
+        window.LocalizationStrings.menu = @json(__('t_ingame.layout.menu'));
+        window.LocalizationStrings.attention = @json(__('t_ingame.shared.caution'));
+        window.LocalizationStrings.yes = @json(__('t_ingame.shared.yes'));
+        window.LocalizationStrings.no = @json(__('t_ingame.shared.no'));
+        window.LocalizationStrings.ok = @json(__('t_ingame.layout.js_ok'));
+        window.LocalizationStrings.error = @json(__('t_ingame.shared.error'));
+        window.LocalizationStrings.confirm_demolish = @json(__('t_ingame.layout.demolish_confirm'));
 
-        window.token = "{{ csrf_token() }}";
+        var token = "{{ csrf_token() }}";
+        window.token = token;
+        var darkMatter = {{ (int) ($resources['darkmatter']['amount'] ?? 0) }};
+        window.darkMatter = darkMatter;
+        var planetMoveInProgress = {{ !empty($planet_move_in_progress) ? 'true' : 'false' }};
+        window.planetMoveInProgress = planetMoveInProgress;
         var inventoryObj;
-        $.holdReady(true);
-
-        var s = setInterval(function () {
-            if (typeof initEmpireEquipment === "function") {
-                $.holdReady(false);
-                clearInterval(s);
-            }
-        }, 1);
+        if (typeof initEmpireEquipment !== "function") {
+            $.holdReady(true);
+            var s = setInterval(function () {
+                if (typeof initEmpireEquipment === "function") {
+                    $.holdReady(false);
+                    clearInterval(s);
+                }
+            }, 50);
+        }
     </script>
 
-    <!-- Removed all custom close button CSS to restore normal jQuery UI behavior -->
+    <script type="text/javascript">
+        // Auto-detect client hardware & display profile
+        (function () {
+            try {
+                var isMobile = (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) ||
+                               ('ontouchstart' in window) ||
+                               (navigator.maxTouchPoints > 0);
+                var isLowEnd = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
+                if (isMobile || isLowEnd) {
+                    document.documentElement.classList.add('device-eco');
+                    document.addEventListener('DOMContentLoaded', function () {
+                        if (document.body) {
+                            document.body.classList.add('device-eco');
+                        }
+                    });
+                }
+            } catch (e) {}
+        })();
+    </script>
 </head>
-<body id="{{ !empty($body_id) ? $body_id : 'ingamepage' }}" class="ogame lang-en default no-touch">
-<div id="initial_welcome_dialog" title="Welcome to OGame!" style="display: none;">
-    To help your game start get moving quickly, we've assigned you the name Commodore Nebula. You can change this at any
-    time by clicking on the username.<br/>
-    Fleet Command has left you information on your first steps in your inbox, to help you be well-equipped for your
-    start.<br/>
-    <br/>
-    Have fun playing!
+<body id="{{ !empty($body_id) ? $body_id : 'ingamepage' }}" class="ogame lang-{{ app()->getLocale() }} default no-touch">
+<div id="initial_welcome_dialog" title="{{ __('t_ingame.welcome_dialog.title') }}" style="display: none;">
+    {!! __('t_ingame.welcome_dialog.body') !!}
 </div>
 @if ($currentPlayer->isAdmin() || !empty($isImpersonating))
     @include ('ingame.layouts.admin-menu', ['currentPlayer' => $currentPlayer, 'isImpersonating' => $isImpersonating ?? false, 'impersonateLeaveUrl' => $impersonateLeaveUrl ?? null])
 @endif
-<div id="siteHeader"></div>
 <div id="pageContent">
+    <div id="mobileDrawerBackdrop"></div>
+    <div id="mobileHeaderBar">
+        <button type="button" id="mobileNavToggle" class="mobile-nav-btn" aria-label="Toggle Navigation Menu">
+            <span>&equiv; {{ __('t_ingame.layout.menu') }}</span>
+        </button>
+        <div class="mobile-planet-summary">
+            <span class="planet-name">{!! $currentPlanet->getPlanetName() !!}</span>
+            <span class="planet-coords">[{!! $currentPlanet->getPlanetCoordinates()->asString() !!}]</span>
+        </div>
+        <button type="button" id="mobilePlanetsToggle" class="mobile-nav-btn" aria-label="Toggle Planet List">
+            <span>{{ $currentPlayer->planets->planetCount() }}/{{ $currentPlayer->getMaxPlanetAmount() }}</span>
+        </button>
+    </div>
     <div id="top">
         <div id="pageReloader" onclick="javascript: redirectOverview();"></div>
         <div id="headerbarcomponent" class="">
@@ -134,9 +211,13 @@
                         <selected-language-icon
                                 style="background-image: url('/img/flags/a176fcd6f3e3de2bed6a73a8b1d5e7.png');"></selected-language-icon>
 
+                        @if($currentPlayer->getHonorRankCssClass() !== null)
+                            <span class="honorRank {{ $currentPlayer->getHonorRankCssClass() }} tooltip js_hideTipOnMobile" title="{{ $currentPlayer->getHonorRankTitle() }}"></span>
+                        @endif
+
                         <span class="textBeefy">
                                 <a href="{{ route('changenick.overlay') }}"
-                                   class="overlay textBeefy"
+                                   class="overlay textBeefy{{ $currentPlayer->isOutlaw() ? ' status_abbr_outlaw' : '' }}"
                                    data-overlay-title="{{ __('t_ingame.layout.change_player_name') }}"
                                    data-overlay-popup-width="400"
                                    data-overlay-popup-height="200"
@@ -146,8 +227,16 @@
                             </span>
                     </li>
                     <li>
-                        <a href="{{ route('highscore.index') }}" accesskey="">{{ __('t_ingame.layout.highscore') }}</a>
-                        ({{ $highscoreRank }})
+                        <a href="{{ route('highscore.index') }}" accesskey="h">{{ __('t_ingame.layout.highscore') }} ({{ $highscoreRank }})</a>
+                    </li>
+                    <li>
+                        <a href="{{ route('profile.index') }}" accesskey="">{{ __('t_ingame.layout.profile') }}</a>
+                    </li>
+                    <li>
+                        <a href="{{ Route::has('dailytasks.index') ? route('dailytasks.index') : route('quests.index') }}" accesskey="">{{ __('t_ingame.layout.quests') }}</a>
+                    </li>
+                    <li>
+                        <a href="{{ route('halloffame.index') }}" accesskey="">{{ __('t_ingame.layout.hall_of_fame') }}</a>
                     </li>
                     <li>
                         <a href="{{ route('notes.overlay') }}"
@@ -192,8 +281,8 @@
 
                 <div class="resource_tile metal">
                     <div id="metal_box" class="metal tooltipHTML resource ipiHintable tpd-hideOnClickOutside"
-                         title="{{ __('t_ingame.layout.res_metal') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_ingame.layout.res_available') }}:</th><td><span class=&quot;&quot;>{!! $resources['metal']['amount_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}</th><td><span class=&quot;&quot;>{!! $resources['metal']['storage_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:</th><td><span class=&quot;undermark&quot;>+{!! $resources['metal']['production_hour'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:</th><td><span class=&quot;middlemark&quot;>0</span></td></tr></table>"
-                         data-shop-url="#TODO_shop#category=d8d49c315fa620d9c7f1f19963970dea59a0e3be&amp;item=859d82d316b83848f7365d21949b3e1e63c7841f&amp;page=shop&amp;panel1-1="
+                         title="{{ __('t_ingame.layout.res_metal') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_ingame.layout.res_available') }}:</th><td><span class=&quot;&quot;>{!! $resources['metal']['amount_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}</th><td><span class=&quot;&quot;>{!! $resources['metal']['storage_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:</th><td><span class=&quot;undermark&quot;>+{!! $resources['metal']['production_hour_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:</th><td><span class=&quot;middlemark&quot;>0</span></td></tr></table>"
+                         data-shop-url="{{ route('shop.index') }}"
                          data-ipi-hint="ipiResourcemetal">
                         <div class="resourceIcon metal"></div>
                         <span class="value">
@@ -205,8 +294,8 @@
                 </div>
                 <div class="resource_tile crystal">
                     <div id="crystal_box" class="crystal tooltipHTML resource ipiHintable tpd-hideOnClickOutside"
-                         title="{{ __('t_ingame.layout.res_crystal') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_ingame.layout.res_available') }}:</th><td><span class=&quot;&quot;>{!! $resources['crystal']['amount_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}</th><td><span class=&quot;&quot;>{!! $resources['crystal']['storage_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:</th><td><span class=&quot;undermark&quot;>+{!! $resources['crystal']['production_hour'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:</th><td><span class=&quot;middlemark&quot;>0</span></td></tr></table>"
-                         data-shop-url="#TODO_shop#category=d8d49c315fa620d9c7f1f19963970dea59a0e3be&amp;item=859d82d316b83848f7365d21949b3e1e63c7841f&amp;page=shop&amp;panel1-1="
+                         title="{{ __('t_ingame.layout.res_crystal') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_ingame.layout.res_available') }}:</th><td><span class=&quot;&quot;>{!! $resources['crystal']['amount_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}</th><td><span class=&quot;&quot;>{!! $resources['crystal']['storage_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:</th><td><span class=&quot;undermark&quot;>+{!! $resources['crystal']['production_hour_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:</th><td><span class=&quot;middlemark&quot;>0</span></td></tr></table>"
+                         data-shop-url="{{ route('shop.index') }}"
                          data-ipi-hint="ipiResourcecrystal">
                         <div class="resourceIcon crystal"></div>
                         <span class="value">
@@ -218,8 +307,8 @@
                 </div>
                 <div class="resource_tile deuterium">
                     <div id="deuterium_box" class="deuterium tooltipHTML resource ipiHintable tpd-hideOnClickOutside"
-                         title="{{ __('t_ingame.layout.res_deuterium') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_ingame.layout.res_available') }}:</th><td><span class=&quot;&quot;>{!! $resources['deuterium']['amount_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}</th><td><span class=&quot;&quot;>{!! $resources['deuterium']['storage_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:</th><td><span class=&quot;undermark&quot;>+{!! $resources['deuterium']['production_hour'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:</th><td><span class=&quot;middlemark&quot;>0</span></td></tr></table>"
-                         data-shop-url="#TODO_shop#category=d8d49c315fa620d9c7f1f19963970dea59a0e3be&amp;item=859d82d316b83848f7365d21949b3e1e63c7841f&amp;page=shop&amp;panel1-1="
+                         title="{{ __('t_ingame.layout.res_deuterium') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_ingame.layout.res_available') }}:</th><td><span class=&quot;&quot;>{!! $resources['deuterium']['amount_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}</th><td><span class=&quot;&quot;>{!! $resources['deuterium']['storage_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:</th><td><span class=&quot;undermark&quot;>+{!! $resources['deuterium']['production_hour_formatted'] !!}</span></td></tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:</th><td><span class=&quot;middlemark&quot;>0</span></td></tr></table>"
+                         data-shop-url="{{ route('shop.index') }}"
                          data-ipi-hint="ipiResourcedeuterium">
                         <div class="resourceIcon deuterium"></div>
                         <span class="value">
@@ -240,50 +329,54 @@
                     </span>
                     </div>
                 </div>
-                <!-- <div class="resource_tile population">
+                <div class="resource_tile population">
                     <div id="population_box" class="population tooltipHTML resource ipiHintable tpd-hideOnClickOutside"
-                         title="Population|<table class=&quot;resourceTooltip&quot;><tr><th>Available:</th><td><span class=&quot;overmark&quot;>100</span></td></tr><tr><th>Living Space
-</th><td><span class=&quot;overmark&quot;>0</span></td></tr><tr><th>Satisfied</th><td><span class=&quot;undermark&quot;>0</span></td></tr><tr><th>Hungry</th><td><span class=&quot;overmark&quot;>0</span></td></tr><tr><th>Growth rate</th><td><span class=&quot;&quot;>±0</span></td></tr><tr><th>Bunker Space
-</th><td><span class=&quot;middlemark&quot;>100</span></td></tr></table>" data-ipi-hint="ipiResourcepopulation">
+                         title="{{ __('t_lifeforms.resources.population') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_lifeforms.resources.available') }}:</th><td><span class=&quot;{{ $resources['population']['hungry'] > 0 ? 'overmark' : 'undermark' }}&quot;>{!! $resources['population']['amount_formatted'] !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.living_space') }}:</th><td><span class=&quot;&quot;>{!! $resources['population']['living_space_formatted'] !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.satisfied') }}:</th><td><span class=&quot;undermark&quot;>{!! $resources['population']['satisfied_formatted'] !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.hungry') }}:</th><td><span class=&quot;overmark&quot;>{!! $resources['population']['hungry_formatted'] !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.growth_rate') }}:</th><td><span class=&quot;&quot;>{!! $resources['population']['growth'] > 0 ? ('+' . $resources['population']['growth_formatted'] . '/h') : '&plusmn;0/h' !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.bunker_space') }}:</th><td><span class=&quot;middlemark&quot;>{!! $resources['population']['bunker_formatted'] !!}</span></td></tr></table>"
+                         data-ipi-hint="ipiResourcepopulation">
                         <div class="resourceIcon population"></div>
                         <span class="value">
-                        <span id="resources_population" data-raw="100" class="overmark">100</span>
+                        <span id="resources_population" data-raw="{!! $resources['population']['amount'] !!}" class="{{ $resources['population']['hungry'] > 0 ? 'overmark' : '' }}">{!! $resources['population']['amount_formatted'] !!}</span>
                     </span>
                     </div>
                 </div>
                 <div class="resource_tile food">
                     <div id="food_box" class="food tooltipHTML resource ipiHintable tpd-hideOnClickOutside"
-                         title="Food|<table class=&quot;resourceTooltip&quot;><tr><th>Available:</th><td><span class=&quot;overmark&quot;>0</span></td></tr><tr><th>Storage capacity</th><td><span class=&quot;overmark&quot;>0</span></td></tr><tr><th>Overproduction</th><td><span class=&quot;undermark&quot;>0</span></td></tr><tr><th>Consumption</th><td><span class=&quot;overmark&quot;>0</span></td></tr><tr><th>Consumed in</th><td><span class=&quot;overmark timeTillFoodRunsOut&quot;>~</span></td></tr></table>"
+                         title="{{ __('t_lifeforms.resources.food') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_lifeforms.resources.available') }}:</th><td><span class=&quot;&quot;>{!! $resources['food']['amount_formatted'] !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.storage_capacity') }}:</th><td><span class=&quot;&quot;>{!! $resources['food']['storage_formatted'] !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.overproduction') }}:</th><td><span class=&quot;undermark&quot;>{!! $resources['food']['production_hour'] > 0 ? ('+' . $resources['food']['production_hour_formatted']) : '0' !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.consumption') }}:</th><td><span class=&quot;overmark&quot;>-{!! $resources['food']['consumption_hour_formatted'] !!}</span></td></tr><tr><th>{{ __('t_lifeforms.resources.consumed_in') }}:</th><td><span class=&quot;overmark timeTillFoodRunsOut&quot;>{!! $resources['food']['time_left_formatted'] !!}</span></td></tr></table>"
                          data-ipi-hint="ipiResourcefood">
                         <div class="resourceIcon food"></div>
                         <span class="value">
-                        <span id="resources_food" data-raw="0" class="overmark">0</span>
+                        <span id="resources_food" data-raw="{!! $resources['food']['amount'] !!}" class="{{ $resources['food']['amount'] <= 0 ? 'overmark' : '' }}">{!! $resources['food']['amount_formatted'] !!}</span>
                     </span>
                     </div>
-                </div> -->
+                </div>
+                @moduleSlot('header.resources')
                 <div class="resource_tile darkmatter">
                     <div id="darkmatter_box" class="darkmatter tooltipHTML resource ipiHintable tpd-hideOnClickOutside"
                          title="{{ __('t_ingame.layout.res_dark_matter') }}|<table class=&quot;resourceTooltip&quot;><tr><th>{{ __('t_ingame.layout.res_available') }}:</th><td><span class=&quot;&quot;>{!! $resources['darkmatter']['amount_formatted'] !!}</span></td></tr></table>"
-                         data-tooltip-button="{{ __('t_ingame.layout.res_purchase_dm') }}" data-ipi-hint="ipiResourcedarkmatter">
-                        <a href="#TODO_page=payment" class="overlay">
+                         data-tooltip-button="{{ __('t_ingame.layout.res_purchase_dm') }}" data-ipi-hint="ipiResourcedarkmatter"
+                         onclick="window.location.href='{{ Route::has('darkmatter.index') ? route('darkmatter.index') : route('premium.index') }}';" style="cursor: pointer;">
+                        <a href="{{ Route::has('darkmatter.index') ? route('darkmatter.index') : route('premium.index') }}" class="overlay">
                             <img src="/img/icons/401d1a91ff40dc7c8acfa4377d3d65.gif">
                             <div class="resourceIcon darkmatter"></div>
                         </a>
                         <span class="value">
-                        <span id="resources_darkmatter" data-raw="{!! $resources['darkmatter']['amount'] !!}" class="overlay">{!! $resources['darkmatter']['amount_formatted'] !!}</span>
-                    </span>
+                            <span id="resources_darkmatter" data-raw="{!! $resources['darkmatter']['amount'] !!}" class="overlay">{!! $resources['darkmatter']['amount_formatted'] !!}</span>
+                        </span>
                     </div>
                 </div>
             </div>
         </div>
         <div id="commandercomponent" class="">
-            <!-- <div id="lifeform" class="fleft">
-                <a href="#TODO_page=ingame&amp;component=lfsettings" class="tooltipHTML js_hideTipOnMobile ipiHintable"
-                   title="Lifeform|No lifeforms
-" data-ipi-hint="ipiLifeformSettings">
-                    <div class="resourceIcon population"></div>
+            <div id="lifeform" class="fleft">
+                @php
+                    $lifeformId = isset($currentLifeform) && $currentLifeform->lifeform_type->value > 0 ? $currentLifeform->lifeform_type->value : 0;
+                    $lifeformName = isset($currentLifeform) && $currentLifeform->lifeform_type->value > 0 ? $currentLifeform->lifeform_type->getName() : __('t_lifeforms.title');
+                @endphp
+                <a href="{{ route('lifeforms.index') }}" class="tooltipHTML js_hideTipOnMobile ipiHintable"
+                   title="{{ $lifeformName }}|{{ __('t_ingame.layout.lifeform_manager') }}" data-ipi-hint="ipiLifeformSettings">
+                    <div class="lifeform-item-icon small lifeform{{ $lifeformId }}"></div>
                 </a>
-            </div> -->
+            </div>
             <div id="characterclass" class="fleft">
                 @php
                     $userClass = $currentPlayer->getUser()->getCharacterClassEnum();
@@ -304,57 +397,76 @@
                     <div class="sprite characterclass medium {{ $classIcon }}"></div>
                 </a>
             </div>
-            <div id="officers" class="  fright">
-                <a href="#TODO_=premium&amp;openDetail=2" class="tooltipHTML   commander js_hideTipOnMobile "
+            @php
+                $activeOfficersCount = ($currentPlayer->hasCommander() ? 1 : 0)
+                    + ($currentPlayer->hasAdmiral() ? 1 : 0)
+                    + ($currentPlayer->hasEngineer() ? 1 : 0)
+                    + ($currentPlayer->hasGeologist() ? 1 : 0)
+                    + ($currentPlayer->hasTechnocrat() ? 1 : 0);
+            @endphp
+            <div id="officers" class="{{ $activeOfficersCount === 5 ? 'all' : ($activeOfficersCount > 0 ? 'one' : '') }} fright">
+                <a href="{{ route('premium.index', ['openDetail' => 2]) }}"
+                   onclick="if (typeof showOfficerDetail === 'function') { showOfficerDetail('2'); return false; }"
+                   class="tooltipHTML commander js_hideTipOnMobile {{ $currentPlayer->hasCommander() ? 'on' : '' }}"
                    title="{!! __('t_ingame.premium.hire_commander_tooltip') !!}">
                     <img src="/img/layout/pixel.gif" width="30" height="30">
                 </a>
-                <a href="#TODO_page=premium&amp;openDetail=3" class="tooltipHTML    admiral js_hideTipOnMobile "
+                <a href="{{ route('premium.index', ['openDetail' => 3]) }}"
+                   onclick="if (typeof showOfficerDetail === 'function') { showOfficerDetail('3'); return false; }"
+                   class="tooltipHTML admiral js_hideTipOnMobile {{ $currentPlayer->hasAdmiral() ? 'on' : '' }}"
                    title="{!! __('t_ingame.premium.hire_admiral_tooltip') !!}">
                     <img src="/img/layout/pixel.gif" width="30" height="30">
                 </a>
-                <a href="#TODO_page=premium&amp;openDetail=4" class="tooltipHTML    engineer js_hideTipOnMobile "
+                <a href="{{ route('premium.index', ['openDetail' => 4]) }}"
+                   onclick="if (typeof showOfficerDetail === 'function') { showOfficerDetail('4'); return false; }"
+                   class="tooltipHTML engineer js_hideTipOnMobile {{ $currentPlayer->hasEngineer() ? 'on' : '' }}"
                    title="{!! __('t_ingame.premium.hire_engineer_tooltip') !!}">
                     <img src="/img/layout/pixel.gif" width="30" height="30">
                 </a>
-                <a href="#TODO_page=premium&amp;openDetail=5" class="tooltipHTML    geologist js_hideTipOnMobile "
+                <a href="{{ route('premium.index', ['openDetail' => 5]) }}"
+                   onclick="if (typeof showOfficerDetail === 'function') { showOfficerDetail('5'); return false; }"
+                   class="tooltipHTML geologist js_hideTipOnMobile {{ $currentPlayer->hasGeologist() ? 'on' : '' }}"
                    title="{!! __('t_ingame.premium.hire_geologist_tooltip') !!}">
                     <img src="/img/layout/pixel.gif" width="30" height="30">
                 </a>
-                <a href="#TODO_page=premium&amp;openDetail=6" class="tooltipHTML    technocrat js_hideTipOnMobile "
+                <a href="{{ route('premium.index', ['openDetail' => 6]) }}"
+                   onclick="if (typeof showOfficerDetail === 'function') { showOfficerDetail('6'); return false; }"
+                   class="tooltipHTML technocrat js_hideTipOnMobile {{ $currentPlayer->hasTechnocrat() ? 'on' : '' }}"
                    title="{!! __('t_ingame.premium.hire_technocrat_tooltip') !!}">
                     <img src="/img/layout/pixel.gif" width="30" height="30">
                 </a>
             </div>
         </div>
+        <div id="newmessagesindicatorcomponent" class="">
+            <a class="messagesIndicator tooltipBottom @if($unreadMessagesCount > 0) new @endif js_hideTipOnMobile"
+               href="{{ route('messages.index') }}"
+               title="{{ $unreadMessagesCount }} {{ __('t_ingame.layout.unread_messages') }}"
+               data-new-messages="{{ $unreadMessagesCount }}"
+               style="display: block; text-decoration: none;">
+                <span class="newCount new_msg_count totalMessages news @if($unreadMessagesCount === 0) noMessage @endif"
+                      @if($unreadMessagesCount === 0) style="display: none;" @endif
+                      data-new-messages="{{ $unreadMessagesCount }}">{{ $unreadMessagesCount }}</span>
+            </a>
+            <a class="chatIndicator tooltipBottom @if($unreadChatCount > 0) new @endif js_hideTipOnMobile"
+               href="{{ route('chat.index') }}"
+               title="{{ $unreadChatCount }} {{ __('t_ingame.layout.unread_messages') }}"
+               data-new-messages="{{ $unreadChatCount }}"
+               style="display: block; text-decoration: none;">
+                <span class="newCount new_msg_count totalChatMessages @if($unreadChatCount === 0) noMessage @endif"
+                      @if($unreadChatCount === 0) style="display: none;" @endif
+                      data-new-messages="{{ $unreadChatCount }}">{{ $unreadChatCount }}</span>
+            </a>
+        </div>
         <div id="notificationbarcomponent" class="">
             <div id="message-wrapper">
-                <a class=" comm_menu messages tooltip js_hideTipOnMobile"
-                   href="{{ route('messages.index') }}"
-                   title="{{ $unreadMessagesCount }} {{ __('t_ingame.layout.unread_messages') }}">
-                    @if ($unreadMessagesCount > 0)
-                        <span class="new_msg_count totalMessages  news"
-                              data-new-messages="{{ $unreadMessagesCount }}">
-                                {{ $unreadMessagesCount }}
-                            </span>
-                    @endif
-                </a>
-                <!-- Neue Chatnachrichten-Zähler -->
-                <a class="comm_menu chat tooltip js_hideTipOnMobile"
-                   href="{{ route('chat.index') }}"
-                   title="{{ $unreadChatCount }} unread message(s)">
-                    <!-- js modification !-->
-                    <span class="new_msg_count totalChatMessages @if($unreadChatCount === 0) noMessage @endif" data-new-messages="{{ $unreadChatCount }}">
-                    {{ $unreadChatCount }}                </span>
-                </a>
                 <div id="messages_collapsed">
                     <div id="eventboxFilled" class="eventToggle" style="display: none;">
                         <a id="js_eventDetailsClosed" class="tooltipRight js_hideTipOnMobile"
                            href="javascript:void(0);"
-                           title="More details"></a>
+                           title="{{ __('t_ingame.layout.js_more_details') }}"></a>
                         <a id="js_eventDetailsOpen" class="tooltipRight open js_hideTipOnMobile"
                            href="javascript:void(0);"
-                           title="Less detail"></a>
+                           title="{{ __('t_ingame.layout.js_less_details') }}"></a>
 
 
                     </div>
@@ -394,7 +506,7 @@
                 <div id="attack_alert" class="@if ($underAttack) soon @elseif (!empty($playerWreckFields) && !$underAttack) wreckField @else noAttack @endif"
                      @if ($underAttack) title="{{ __('t_ingame.layout.under_attack') }}" @endif>
                     @if ($underAttack)
-                        <a href="#TODO_componentOnly&amp;component=eventList" class=" tooltipHTML js_hideTipOnMobile"></a>
+                        <a href="{{ route('fleet.movement') }}" class=" tooltipHTML js_hideTipOnMobile"></a>
                     @elseif (!empty($playerWreckFields))
                         @php
                             // Fix time calculation - use proper timezone
@@ -494,13 +606,30 @@
 
 
     <div id="left">
+        <div class="drawer-close-btn js-close-drawer">
+            <span>&equiv; {{ __('t_ingame.layout.menu') }}</span>
+            <span>&times;</span>
+        </div>
         <div id="ipimenucomponent" class="">
             <div id="ipiMenuWrapper" class="ipiMenuTrackedAction ipiHintable " title="" data-ipi-hint="ipiMenu">
                 <div id="ipimenucontent"><a
-                            href="#TODO_page=ajax&amp;component=ipioverview&amp;action=overviewLayer&amp;ajax=1"
-                            class="overlay textBeefy" data-overlay-title="" id="ipiInnerMenuContentHolder">
-                        <div class="ipiMenuHead">
-                            {{ __('t_ingame.layout.menu_directives') }}
+                            href="{{ route('directives.layer', ['chapterId' => 4001]) }}"
+                            class="overlay textBeefy"
+                            data-overlay-title="{{ __('t_ingame.layout.menu_directives') }}"
+                            data-overlay-class="ipioverviewlayer"
+                            data-overlay-width="950"
+                            data-overlay-popup-width="950"
+                            data-overlay-popup-height="750"
+                            id="ipiInnerMenuContentHolder">
+                        @php
+                            $unclaimedCount = app(\OGame\Http\Controllers\DirectivesController::class)->countUnclaimedTasks(app(\OGame\Services\PlayerService::class, ['player_id' => auth()->id()]));
+                        @endphp
+                        <div class="ipiMenuHead{{ $unclaimedCount > 0 ? ' hasBadge' : '' }}">
+                            <span class="menuImage rewarding ipiMenuIcon" style="display: inline-block; width: 20px; height: 20px; background-size: 432px 81px; background-position: -280px 0;"></span>
+                            <span class="ipiMenuTitle" title="{{ __('t_ingame.layout.menu_directives') }}">{{ __('t_ingame.layout.menu_directives') }}</span>
+                            @if ($unclaimedCount > 0)
+                                <span class="ipiHintCollect">{{ $unclaimedCount }}</span>
+                            @endif
                         </div>
 
                         <div class="ipiMenuBody hidden"></div>
@@ -515,16 +644,16 @@
 
                     <li>
                         <span class="menu_icon">
-                            <a href="{{ route('rewards.index') }}"
+                            <a href="{{ route('productionqueue.index') }}"
                                class="tooltipRight js_hideTipOnMobile "
                                target="_self"
-                               title="{{ __('t_ingame.layout.menu_rewards_title') }}">
-                                <div class="menuImage overview {{(Request::is('rewards') || Request::is('overview') ? 'highlighted' : '') }}"></div>
+                               title="{{ __('t_ingame.layout.production_queue') }}">
+                                <div class="menuImage overview {{(Request::is('productionqueue') || Request::is('rewards') || Request::is('overview') ? 'highlighted' : '') }}"></div>
                             </a>
                         </span>
                         <a class="menubutton {{(Request::is('overview') ? 'selected' : '') }}"
                            href="{{ route('overview.index') }}"
-                           accesskey=""
+                           accesskey="o"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_overview') }}</span>
@@ -542,7 +671,7 @@
                         </span>
                         <a class="menubutton {{(Request::is('resources*') ? 'selected' : '') }}"
                            href="{{ route('resources.index') }}"
-                           accesskey=""
+                           accesskey="r"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_resources') }}</span>
@@ -551,9 +680,37 @@
 
                     <li>
                         <span class="menu_icon">
+                            <a href="{{ route('lifeforms.research') }}" class="tooltipRight js_hideTipOnMobile" target="_self" title="{{ __('t_ingame.layout.lifeform_evolution') }}">
+                                <div class="menuImage lifeform {{ (Request::is('lifeforms/research*') ? 'highlighted active' : '') }} ipiHintable" data-ipi-hint="ipiToolbarLifeformresearch"></div>
+                            </a>
+                        </span>
+                        <a class="menubutton {{ (Request::is('lifeforms*') && !Request::is('lifeforms/research*') && !Request::is('artifact-shop*')) ? 'selected' : '' }} ipiHintable"
+                           href="{{ route('lifeforms.buildings') }}"
+                           accesskey="l"
+                           target="_self"
+                           data-ipi-hint="ipiToolbarLifeformbuildings"
+                        >
+                            <span class="textlabel">{{ __('t_ingame.layout.menu_lifeforms') }}</span>
+                        </a>
+                    </li>
+
+                    <li>
+                        <span class="menu_icon">
                             @if ($currentPlanet->isMoon() && $currentPlanet->getObjectLevel('jump_gate') > 0)
-                                <a href="{{ route('jumpgate.index') }}" class="overlay tooltipRight js_hideTipOnMobile" target="_self" data-overlay-title="{{ __('t_ingame.layout.menu_jump_gate') }}" title="{{ __('t_ingame.layout.menu_jump_gate') }}">
-                                    <div class="menuImage station highlighted ipiHintable" data-ipi-hint="ipiToolbarJumpgate"></div>
+                                <a href="{{ route('jumpgate.index') }}"
+                                class="overlay tooltipRight js_hideTipOnMobile"
+                                target="_self"
+                                data-overlay-title="{{ __('t_ingame.layout.menu_jump_gate') }}"
+                                title="{{ __('t_ingame.layout.menu_jump_gate') }}">
+                                    <div class="menuImage station highlighted ipiHintable"
+                                        data-ipi-hint="ipiToolbarJumpgate"></div>
+                                </a>
+                            @elseif ($currentPlanet->isPlanet())
+                                <a href="{{ route('facilities.index') }}?openSpaceDock=1"
+                                class="tooltipRight js_hideTipOnMobile"
+                                target="_self"
+                                title="{{ __('t_resources.space_dock.title') }}">
+                                    <div class="menuImage station"></div>
                                 </a>
                             @else
                                 <div class="menuImage station"></div>
@@ -561,12 +718,14 @@
                         </span>
                         <a class="menubutton {{(Request::is('facilities') ? 'selected' : '') }}"
                            href="{{ route('facilities.index') }}"
-                           accesskey=""
+                           accesskey="f"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_facilities') }}</span>
                         </a>
                     </li>
+
+                    @moduleSlot('menu.after_facilities')
 
                     <li>
                         <span class="menu_icon">
@@ -580,7 +739,7 @@
                         </span>
                         <a class="menubutton premiumHighligt {{(Request::is('merchant*') ? 'selected' : '') }}"
                            href="{{ route('merchant.index') }}"
-                           accesskey=""
+                           accesskey="m"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_merchant') }}</span>
@@ -599,7 +758,7 @@
                         </span>
                         <a class="menubutton {{(Request::is('research') ? 'selected' : '') }}"
                            href="{{ route('research.index') }}"
-                           accesskey=""
+                           accesskey="t"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_research') }}</span>
@@ -612,12 +771,14 @@
                         </span>
                         <a class="menubutton {{(Request::is('shipyard') ? 'selected' : '') }}"
                            href="{{ route('shipyard.index') }}"
-                           accesskey=""
+                           accesskey="s"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_shipyard') }}</span>
                         </a>
                     </li>
+
+                    @moduleSlot('menu.after_shipyard')
 
                     <li>
                         <span class="menu_icon">
@@ -625,7 +786,7 @@
                         </span>
                         <a class="menubutton {{(Request::is('defense') ? 'selected' : '') }}"
                            href="{{ route('defense.index') }}"
-                           accesskey=""
+                           accesskey="d"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_defense') }}</span>
@@ -644,7 +805,7 @@
                         </span>
                         <a class="menubutton {{(Request::is('fleet*') ? 'selected' : '') }}"
                            href="{{ route('fleet.index') }}"
-                           accesskey=""
+                           accesskey="v"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_fleet') }}</span>
@@ -657,10 +818,30 @@
                         </span>
                         <a class="menubutton {{(Request::is('galaxy') ? 'selected' : '') }}"
                            href="{{ route('galaxy.index') }}"
-                           accesskey=""
+                           accesskey="g"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_galaxy') }}</span>
+                        </a>
+                    </li>
+
+                    @moduleSlot('menu.after_galaxy')
+
+                    <li>
+                        <span class="menu_icon">
+                            <a href="{{ route('empire.index') }}"
+                               class="tooltipRight js_hideTipOnMobile"
+                               target="_self"
+                               title="{{ __('t_ingame.layout.menu_empire') }}">
+                                <div class="menuImage empire {{(Request::is('empire*') ? 'highlighted' : '') }}"></div>
+                            </a>
+                        </span>
+                        <a class="menubutton {{(Request::is('empire*') ? 'selected' : '') }}"
+                           href="{{ route('empire.index') }}"
+                           accesskey="e"
+                           target="_self"
+                        >
+                            <span class="textlabel">{{ __('t_ingame.layout.menu_empire') }}</span>
                         </a>
                     </li>
 
@@ -670,7 +851,7 @@
                         </span>
                         <a class="menubutton {{(Request::is('alliance') ? 'selected' : '') }}"
                            href="{{ route('alliance.index') }}"
-                           accesskey=""
+                           accesskey="a"
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_alliance') }}</span>
@@ -694,7 +875,8 @@
                             <a href="{{ route('shop.index') }}#page=inventory"
                                class="tooltipRight js_hideTipOnMobile "
                                target="_self"
-                               title="{{ __('t_ingame.layout.menu_inventory_title') }}">
+                               title="{{ __('t_ingame.layout.menu_inventory_title') }}"
+                               data-tooltip-title="{{ __('t_ingame.layout.menu_inventory_title') }}">
                                 <div class="menuImage shop {{(Request::is('shop') ? 'highlighted' : '') }}">
                                 </div>
                             </a>
@@ -705,6 +887,42 @@
                            target="_self"
                         >
                             <span class="textlabel">{{ __('t_ingame.layout.menu_shop') }}</span>
+                        </a>
+                    </li>
+                    <li>
+                        <span class="menu_icon">
+                            <a href="{{ route('artifactshop.index') }}"
+                               class="tooltipRight js_hideTipOnMobile"
+                               target="_self"
+                               title="{{ __('t_ingame.layout.artifact_shop') }}"
+                               data-tooltip-title="{{ __('t_ingame.layout.artifact_shop') }}">
+                                <div class="menuImage marketplace {{(Request::is('artifact-shop*') ? 'highlighted' : '') }}">
+                                </div>
+                            </a>
+                        </span>
+                        <a class="menubutton premiumHighligt {{(Request::is('artifact-shop*') ? 'selected' : '') }}"
+                           href="{{ route('artifactshop.index') }}"
+                           accesskey=""
+                           target="_self"
+                        >
+                            <span class="textlabel">{{ __('t_ingame.layout.artifact_shop') }}</span>
+                        </a>
+                    </li>
+                    <li>
+                        <span class="menu_icon">
+                            <a href="{{ Route::has('dailytasks.index') ? route('dailytasks.index') : route('quests.index') }}"
+                               class="tooltipRight js_hideTipOnMobile"
+                               target="_self"
+                               title="{{ __('t_ingame.layout.daily_tasks') }}">
+                                <div class="menuImage rewarding {{ (Request::is('daily-tasks') ? 'highlighted' : '') }}"></div>
+                            </a>
+                        </span>
+                        <a class="menubutton {{(Request::is('daily-tasks') ? 'selected' : '') }}"
+                           href="{{ Route::has('dailytasks.index') ? route('dailytasks.index') : route('quests.index') }}"
+                           accesskey=""
+                           target="_self"
+                        >
+                            <span class="textlabel">{{ __('t_ingame.layout.daily_tasks') }}</span>
                         </a>
                     </li>
                 </ul>
@@ -789,7 +1007,7 @@
                 var timerHandler = new TimerHandler();
 
                 function redirectPremium() {
-                    location.href = "{{ route('premium.index', ['showDarkMatter' => 1]) }}#TODO_premium&showDarkMatter=1";
+                    location.href = "{{ route('premium.index', ['showDarkMatter' => 1]) }}";
                 }
 
                 var playerId = "{{ $currentPlayer->getId() }}";
@@ -820,8 +1038,11 @@
                 ]) !!};
                 var session = "3c442273a6de4c8f79549e78f4c3ca50e7ea7580";
                 var isMobile = false;
+                window.isMobile = false;
                 var isMobileApp = false;
+                window.isMobileApp = false;
                 var isMobileOnly = false;
+                window.isMobileOnly = false;
                 var isFacebookUser = false;
                 var overlayWidth = 770;
                 var overlayHeight = 600;
@@ -835,7 +1056,7 @@
                 var popupWindows = [];
                 var fleetDeutSaveFactor = 1;
                 var honorScore = 0;
-                var darkMatter = 0;
+                var darkMatter = {{ (int) ($resources['darkmatter']['amount'] ?? 0) }};
                 var serverTime = new Date('{{ Carbon\Carbon::now() }}');
                 var localTime = new Date();
                 var timeDiff = serverTime - localTime;
@@ -846,16 +1067,23 @@
                     'status'               => ['ready' => __('t_ingame.layout.js_time_done')],
                     'decimalPoint'         => '.',
                     'thousandSeperator'    => ',',
-                    'unitMega'             => 'M',
-                    'unitKilo'             => 'K',
-                    'unitMilliard'         => 'B',
+                    'unitKilo'             => __('t_ingame.units.thousand'),
+                    'unitMega'             => __('t_ingame.units.million'),
+                    'unitMilliard'         => __('t_ingame.units.milliard'),
+                    'unitBillion'          => __('t_ingame.units.billion'),
+                    'unitBilliard'         => __('t_ingame.units.billiard'),
                     'question'             => __('t_ingame.layout.js_question'),
+                    'notice'               => __('t_ingame.layout.js_question'),
                     'error'                => __('t_ingame.shared.error'),
+                    'errorNotEnoughDM'     => __('t_ingame.alliance.no_dark_matter'),
                     'loading'              => __('t_ingame.layout.loading'),
                     'yes'                  => __('t_ingame.shared.yes'),
                     'no'                   => __('t_ingame.shared.no'),
                     'ok'                   => __('t_ingame.layout.js_ok'),
                     'attention'            => __('t_ingame.shared.caution'),
+                    'LOCA_ALL_NETWORK_ATTENTION' => __('t_ingame.shared.caution'),
+                    'LOCA_ALL_YES'         => __('t_ingame.shared.yes'),
+                    'LOCA_ALL_NO'          => __('t_ingame.shared.no'),
                     'outlawWarning'        => __('t_ingame.layout.js_outlaw_warning'),
                     'lastSlotWarningMoon'  => __('t_ingame.layout.js_last_slot_moon'),
                     'lastSlotWarningPlanet'=> __('t_ingame.layout.js_last_slot_planet'),
@@ -866,29 +1094,57 @@
                     'darkMatter'           => __('t_ingame.layout.res_dark_matter'),
                     'activateItem'         => ['upgradeItemQuestion' => __('t_ingame.layout.js_activate_item_question'), 'upgradeItemQuestionHeader' => __('t_ingame.layout.js_activate_item_header')],
                 ]) !!};
+                window.LocalizationStrings = LocalizationStrings;
                 var constants = {
                     "espionage": 6,
                     "missleattack": 10,
+                    "discover": 18,
+                    "lifeformEnabled": true,
                     "language": "en",
                     "name": "144"
                 };
+                window.constants = constants;
                 var userData = {
                     "id": "108130"
                 };
                 var missleAttackLink = "{{ route('galaxy.missile-attack.overlay') }}?width=669&height=250";
                 var changeNickLink = "{{ route('changenick.overlay') }}";
                 var showOutlawWarning = true;
+                var showDiscoveryWarning = {{ !empty($currentPlayer) && $currentPlayer->getDisableDiscoveryWarning() ? 'false' : 'true' }};
                 var miniFleetLink = "{{ route('fleet.dispatch.sendminifleet') }}";
-                var ogameUrl = "{{ str_replace('/', '\/', URL::to('/')) }}";
-                var startpageUrl = "{{ str_replace('/', '\/', URL::to('/')) }}";
+                var ogameUrl = window.location.origin;
+                var startpageUrl = window.location.origin;
                 // Laravel Reverb / Echo configuration for real-time chat
                 var reverbAppKey = "{{ env('REVERB_APP_KEY', '') }}";
                 var reverbHost = "{{ env('REVERB_HOST', 'localhost') }}";
                 var reverbPort = "{{ env('REVERB_PORT', '8080') }}";
                 var reverbScheme = "{{ env('REVERB_SCHEME', 'http') }}";
+                @php
+                    use Illuminate\Support\Facades\Vite;
+                    $realtimeJsUrl = rescue(fn () => Vite::asset('resources/js/realtime.js'), '/resources/js/realtime.js', false);
+                @endphp
+                var realtimeJsUrl = @json($realtimeJsUrl);
+                if (reverbAppKey) {
+                    var loadRealtimeBundle = function () {
+                        if (window.__ogxRealtimeLoaded) {
+                            return;
+                        }
+                        window.__ogxRealtimeLoaded = true;
+                        var script = document.createElement('script');
+                        script.src = realtimeJsUrl;
+                        script.async = true;
+                        document.head.appendChild(script);
+                    };
+                    if (document.readyState === 'complete') {
+                        loadRealtimeBundle();
+                    } else {
+                        window.addEventListener('load', loadRealtimeBundle);
+                    }
+                }
                 var chatUrl = "{{ route('chat.send') }}";
                 var chatHistoryUrl = "{{ route('chat.history') }}";
                 var chatUrlLoadMoreMessages = "{{ route('chat.more') }}";
+                var chatReportUrl = "{{ route('chat.report') }}";
                 var chatLoca = {!! json_encode([
                     'TEXT_EMPTY'               => __('t_ingame.layout.chat_text_empty'),
                     'TEXT_TOO_LONG'            => __('t_ingame.layout.chat_text_too_long'),
@@ -900,6 +1156,10 @@
                     'LOCA_ALL_ERROR_NOTACTIVATED' => __('t_ingame.layout.chat_not_activated'),
                     'X_NEW_CHATS'              => __('t_ingame.layout.chat_new_chats'),
                     'MORE_USERS'               => __('t_ingame.layout.chat_more_users'),
+                    'REPORT_MESSAGE'           => __('t_ingame.chat.report_message'),
+                    'REPORT_CONFIRM'           => __('t_ingame.chat.report_confirm'),
+                    'REPORT_SUCCESS'           => __('t_ingame.chat.report_success'),
+                    'ALREADY_REPORTED'         => __('t_ingame.chat.already_reported'),
                 ]) !!};
                 var eventboxLoca = {!! json_encode([
                     'mission'      => __('t_ingame.layout.eventbox_mission'),
@@ -915,8 +1175,8 @@
 
                 var ajaxEventboxURI = "{{ route('fleet.eventbox.fetch') }}";
                 var ajaxRecallFleetURI = "{{ route('fleet.dispatch.recallfleet') }}";
-                var currentSpaceObjectId = 33624092;
-                var ajaxReloadComponentURI = "#TODO_index.php?page=standalone&ajax=1";
+                var currentSpaceObjectId = {{ $currentPlanet->getPlanetId() }};
+                var ajaxReloadComponentURI = "";
 
                 function redirectLogout() {
                     location.href = "{{ route('overview.index') }}";
@@ -979,6 +1239,18 @@
                         timeDisplay = `${days}d ${hours}h ${minutes}m ${seconds}s`;
                     }
 
+                    const formatWreckDuration = function(totalSec) {
+                        const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+                        const h = Math.floor(sec / 3600);
+                        const m = Math.floor((sec % 3600) / 60);
+                        const s = sec % 60;
+                        return h > 0 ? `${h}h ${m}m ${s}s` : `${m}m ${s}s`;
+                    };
+                    const estimatedRepairSeconds = wreckFieldData.estimated_repair_time > 0
+                        ? wreckFieldData.estimated_repair_time
+                        : Math.min(43200, Math.max(300, Math.round(Math.sqrt(Math.max(0, shipCount) * 30) * 10)));
+                    const estimatedRepairFormatted = formatWreckDuration(estimatedRepairSeconds);
+
                     // Create proper popup content matching facilities page
                     let shipHtml = '';
                     if (wreckFieldData.ship_data && wreckFieldData.ship_data.length > 0) {
@@ -1038,15 +1310,14 @@
                                     </div>
                                 `;
                             } else {
-                                // Before repairs: show single quantity like "350"
-                                const repairTime = '32m 0s'; // TODO: Calculate based on ship count and dock level
+                                // Before repairs: show calculated repair duration for this wreck field
                                 shipHtml += `
                                     <div class="tooltip fleft ships" id="ship${shipId}" title="${shipName}">
                                         <span class="ecke">
                                             <span class="level">${totalQuantity}</span>
                                         </span>
                                         <div class="repairTime">
-                                            <span style="color: whitesmoke">${repairTime}</span>
+                                            <span style="color: whitesmoke">${estimatedRepairFormatted}</span>
                                         </div>
                                     </div>
                                 `;
@@ -1054,102 +1325,130 @@
                         });
                     }
 
-                    const popupContent = `
-                        <div id="repairlayer">
-                            <div class="repairableShips">
-                                ${wreckFieldData.is_repairing ?
-                                    // During repairs: show minimal content
-                                    `<span>There is no wreckage at this position.</span>` :
-                                    // Before repairs: show full description
-                                    `<div>
-                                        <div class="descriptionText">Electronic charges flicker through defective drive units, atmosphere escapes from the wrecks of destroyed ships and is released into space. Huge gaping holes can be seen in the burned out hulls and empty escape capsules whirl around the room. So many ships have fallen victim to the great battle!
+                    let repairContent = '';
+                    @php
+                        $wreckLocaData = [
+                            'noWreckage' => __('wreck_field.no_wreckage_at_position'),
+                            'burnUp' => __('t_ingame.layout.wreck_burn_up'),
+                            'burnConfirm' => __('t_ingame.layout.wreck_burn_confirm'),
+                            'yes' => __('t_ingame.layout.yes'),
+                            'no' => __('t_ingame.layout.no'),
+                            'description' => __('t_ingame.layout.wreck_description'),
+                            'burnsIn' => __('t_ingame.layout.wreck_burns_in'),
+                            'remainingRepairTime' => __('t_ingame.layout.wreck_remaining_repair_time'),
+                            'autoRecommissionAt' => __('t_ingame.layout.wreck_auto_recommission_at'),
+                            'recommissionRepaired' => __('t_ingame.layout.wreck_recommission_repaired'),
+                            'repairsCompletedCollect' => __('t_ingame.layout.wreck_repairs_completed_collect'),
+                            'repairTime' => __('t_ingame.layout.wreck_repair_time'),
+                            'startRepairs' => __('t_ingame.layout.wreck_start_repairs'),
+                            'repairingShips' => __('t_ingame.layout.wreck_repairing_ships'),
+                            'repairableShips' => __('t_ingame.layout.wreck_repairable_ships'),
+                            'facilitiesUrl' => route('facilities.index'),
+                            'localeTag' => str_replace('_', '-', app()->getLocale()),
+                        ];
+                    @endphp
+                    const wreckLoca = @json($wreckLocaData);
+                    const escWreckAttr = function(val) {
+                        return String(val === null || val === undefined ? '' : val)
+                            .replace(/&/g, '&amp;')
+                            .replace(/"/g, '&quot;')
+                            .replace(/</g, '&lt;')
+                            .replace(/>/g, '&gt;');
+                    };
+                    if (wreckFieldData.is_repairing) {
+                        repairContent = '<span>' + escWreckAttr(wreckLoca.noWreckage) + '</span>';
+                    } else {
+                        let burnUpBtn = '';
+                        if (!wreckFieldData.is_repairing && !wreckFieldData.is_completed && wreckFieldData.can_repair) {
+                            burnUpBtn = '<div class="btn btn_dark fright burnUpButton">' +
+                                '<input type="button" class="overmark burnUpButton" value="' + escWreckAttr(wreckLoca.burnUp) + '" data-loca_box_text="' + escWreckAttr(wreckLoca.burnUp) + '" data-loca_decision_text="' + escWreckAttr(wreckLoca.burnConfirm) + '" data-loca_yes="' + escWreckAttr(wreckLoca.yes) + '" data-loca_no="' + escWreckAttr(wreckLoca.no) + '" onclick="goToSpaceDockAndBurnUp();">' +
+                                '</div>';
+                        }
+                        repairContent = '<div>' +
+                            '<div class="descriptionText">' + escWreckAttr(wreckLoca.description) + '</div>' +
+                            '<div class="rightArea">' +
+                            '<div class="boxed">' +
+                            '<p>' + escWreckAttr(wreckLoca.burnsIn) + '</p>' +
+                            '<p id="burnUpCountDownForRepairOverlay" data-duration="' + escWreckAttr(timeRemaining) + '">' + escWreckAttr(timeDisplay) + '</p>' +
+                            '</div>' +
+                            '<br>' +
+                            burnUpBtn +
+                            '</div>' +
+                            '</div>';
+                    }
 
-However, the Space Dock's engineers think that some of the remains can be salvaged, before the wreckage enters the atmosphere and ultimately burns up. The repair crews are ready.</div>
-                                        <div class="rightArea">
-                                            <div class="boxed">
-                                                <p>Wreckage burns up in: </p>
-                                                <p id="burnUpCountDownForRepairOverlay" data-duration="${timeRemaining}">${timeDisplay}</p>
-                                            </div>
-                                            <br>
-                                            ${!wreckFieldData.is_repairing && !wreckFieldData.is_completed && wreckFieldData.can_repair ?
-                                            `<div class="btn btn_dark fright burnUpButton">
-                                                <input type="button" class="overmark burnUpButton" value="Leave to burn up" data-loca_box_text="Leave to burn up" data-loca_decision_text="The wreckage will descend into the planet's atmosphere and burn up. Once struck, a repair will no longer be possible. Are you sure you want to burn up the wreckage?" data-loca_yes="yes" data-loca_no="No" onclick="goToSpaceDockAndBurnUp();">
-                                            </div>` : ''
-                            }
-                                        </div>
-                                    </div>`
-                                }
-                                <div class="clearfix"></div>
-                                <br>
-                                <hr style="height: 2px; width: 644px; margin: 5.5px 0; background-color: #ffffff; border: none;">
-                                <h3>${wreckFieldData.is_repairing ? 'Ships being repaired:' : 'Repairable ships:'}</h3>
-                                <div class="ships_wrapper clearfix">
-                                    ${shipHtml}
-                                    <div class="clearfix"></div>
-                                    <br>
-                                    ${wreckFieldData.is_repairing ?
-                                        // During repairs: show repair time remaining and collection button
-                                        (() => {
-                                            const remainingTime = wreckFieldData.remaining_repair_time || 0;
+                    let repairFooter = '';
+                    if (wreckFieldData.is_repairing) {
+                        const remainingTime = wreckFieldData.remaining_repair_time || 0;
+                        let timeDisplayVal;
+                        let timeLabel = wreckLoca.remainingRepairTime;
+                        if (remainingTime === 0 && wreckFieldData.repair_started_at && wreckFieldData.total_repair_time > 0) {
+                            const repairStartTime = new Date(wreckFieldData.repair_started_at);
+                            const totalRepairTime = wreckFieldData.total_repair_time;
+                            const repairCompletionTime = new Date(repairStartTime.getTime() + (totalRepairTime * 1000));
+                            const autoReturnTime = new Date(repairCompletionTime.getTime() + (72 * 60 * 60 * 1000));
+                            const options = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+                            timeDisplayVal = autoReturnTime.toLocaleDateString(wreckLoca.localeTag, options);
+                            timeLabel = wreckLoca.autoRecommissionAt;
+                        } else {
+                            const hours = Math.floor(remainingTime / 3600);
+                            const minutes = Math.floor((remainingTime % 3600) / 60);
+                            const seconds = remainingTime % 60;
+                            timeDisplayVal = hours + 'h ' + minutes + 'm ' + seconds + 's';
+                        }
 
-                                            // If repairs are complete (remainingTime === 0), show auto-return date/time
-                                            let timeDisplay;
-                                            let timeLabel = 'Repair time remaining: ';
-                                            if (remainingTime === 0 && wreckFieldData.repair_started_at && wreckFieldData.total_repair_time > 0) {
-                                                // Calculate auto-return time (72 hours after repair completion)
-                                                const repairStartTime = new Date(wreckFieldData.repair_started_at);
-                                                const totalRepairTime = wreckFieldData.total_repair_time;
-                                                const repairCompletionTime = new Date(repairStartTime.getTime() + (totalRepairTime * 1000));
-                                                const autoReturnTime = new Date(repairCompletionTime.getTime() + (72 * 60 * 60 * 1000)); // 72 hours later
+                        let timeSinceRepairStart = 0;
+                        if (wreckFieldData.repair_started_at) {
+                            const repairStartTime = new Date(wreckFieldData.repair_started_at);
+                            timeSinceRepairStart = Math.floor((Date.now() - repairStartTime) / 1000);
+                        }
+                        const minRepairTime = 30 * 60;
+                        const minTimePassed = timeSinceRepairStart >= minRepairTime;
 
-                                                // Format the date/time
-                                                const options = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
-                                                timeDisplay = autoReturnTime.toLocaleDateString('en-US', options);
-                                                timeLabel = 'Ships will be automatically put back into service on: ';
-                                            } else {
-                                                const hours = Math.floor(remainingTime / 3600);
-                                                const minutes = Math.floor((remainingTime % 3600) / 60);
-                                                const seconds = remainingTime % 60;
-                                                timeDisplay = `${hours}h ${minutes}m ${seconds}s`;
-                                            }
+                        const repairedShips = wreckFieldData.ship_data ? wreckFieldData.ship_data.reduce((sum, ship) => {
+                            return sum + Math.floor((ship.quantity * (wreckFieldData.repair_progress || 0)) / 100);
+                        }, 0) : 0;
 
-                                            // Check if at least 30 minutes have passed since repairs started
-                                            let timeSinceRepairStart = 0;
-                                            if (wreckFieldData.repair_started_at) {
-                                                const repairStartTime = new Date(wreckFieldData.repair_started_at);
-                                                timeSinceRepairStart = Math.floor((Date.now() - repairStartTime) / 1000);
-                                            }
-                                            const minRepairTime = 30 * 60; // 30 minutes
-                                            const minTimePassed = timeSinceRepairStart >= minRepairTime;
+                        const canPartialCollect = minTimePassed && repairedShips > 0;
+                        const buttonDisabled = canPartialCollect ? '' : 'disabled="disabled"';
+                        const buttonClass = canPartialCollect ? 'middlemark' : 'disabled';
 
-                                            // Calculate repaired ships count
-                                            const repairedShips = wreckFieldData.ship_data ? wreckFieldData.ship_data.reduce((sum, ship) => {
-                                                return sum + Math.floor((ship.quantity * (wreckFieldData.repair_progress || 0)) / 100);
-                                            }, 0) : 0;
+                        repairFooter = '<p>' + escWreckAttr(timeLabel) + '<span id="repairTimeCountDownForRepairOverlay" data-duration="' + escWreckAttr(remainingTime) + '">' + escWreckAttr(timeDisplayVal) + '</span></p>' +
+                            '<div class="btn btn_dark fright tooltip reCommissionButton" title="">' +
+                            '<input type="button" class="' + buttonClass + ' reCommissionButton tooltip partial-collect-btn" value="' + escWreckAttr(wreckLoca.recommissionRepaired) + '" ' + buttonDisabled + '>' +
+                            '</div>';
+                    } else if (wreckFieldData.is_completed) {
+                        repairFooter = '<div class="btn btn_dark fright">' +
+                            '<input type="button" class="middlemark" value="' + escWreckAttr(wreckLoca.repairsCompletedCollect) + '" onclick="location.href=\'' + escWreckAttr(wreckLoca.facilitiesUrl) + '\';">' +
+                            '</div>';
+                    } else {
+                        const repairTimeSeconds = wreckFieldData.remaining_repair_time > 0
+                            ? wreckFieldData.remaining_repair_time
+                            : estimatedRepairSeconds;
+                        const repairTimeText = formatWreckDuration(repairTimeSeconds);
+                        repairFooter = '<label>' + escWreckAttr(wreckLoca.repairTime) + '</label><span id="repairTime">' + escWreckAttr(repairTimeText) + '</span>' +
+                            '<div class="btn btn_dark fright startRepairsButton">' +
+                            '<input type="button" class="middlemark startRepairsButton" value="' + escWreckAttr(wreckLoca.startRepairs) + '" onclick="goToSpaceDockAndRepair();">' +
+                            '</div>';
+                    }
 
-                                            const canPartialCollect = minTimePassed && repairedShips > 0;
-                                            const buttonDisabled = canPartialCollect ? '' : 'disabled="disabled"';
-                                            const buttonClass = canPartialCollect ? 'middlemark' : 'disabled';
+                    const popupHeading = wreckFieldData.is_repairing ? wreckLoca.repairingShips : wreckLoca.repairableShips;
 
-                                            return `<p>${timeLabel}<span id="repairTimeCountDownForRepairOverlay" data-duration="${remainingTime}">${timeDisplay}</span></p>
-                                        <div class="btn btn_dark fright tooltip reCommissionButton" title="">
-                                            <input type="button" class="${buttonClass} reCommissionButton tooltip partial-collect-btn" value="Put ships that are already repaired back into service" ${buttonDisabled}>
-                                        </div>`;
-                                        })() :
-                                        wreckFieldData.is_completed ?
-                                        `<div class="btn btn_dark fright">
-                                            <input type="button" class="middlemark" value="Repairs completed - Collect ships" onclick="location.href='{{ route('facilities.index') }}';">
-                                        </div>` :
-                                        // Before repairs: show repair time and start button
-                                        `<label>Repair time: </label><span id="repairTime">${wreckFieldData.remaining_repair_time > 0 ? Math.floor(wreckFieldData.remaining_repair_time / 60) + 'm ' + (wreckFieldData.remaining_repair_time % 60) + 's' : '32m 0s'}</span>
-                                        <div class="btn btn_dark fright startRepairsButton">
-                                            <input type="button" class="middlemark startRepairsButton" value="Start repairs" onclick="goToSpaceDockAndRepair();">
-                                        </div>`
-                                    }
-                                </div>
-                            </div>
-                        </div>
-                    `;
+                    const popupContent = '<div id="repairlayer">' +
+                        '<div class="repairableShips">' +
+                        repairContent +
+                        '<div class="clearfix"></div>' +
+                        '<br>' +
+                        '<hr style="height: 2px; width: 644px; margin: 5.5px 0; background-color: #ffffff; border: none;">' +
+                        '<h3>' + escWreckAttr(popupHeading) + '</h3>' +
+                        '<div class="ships_wrapper clearfix">' +
+                        shipHtml +
+                        '<div class="clearfix"></div>' +
+                        '<br>' +
+                        repairFooter +
+                        '</div>' +
+                        '</div>' +
+                        '</div>';
 
                     // Create jQuery UI dialog with proper background styling
                     const $dialog = $('<div>')
@@ -1160,7 +1459,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                             resizable: false,
                             draggable: true,
                             width: 656,
-                            title: 'Space Dock',
+                            title: '{{ __('t_facilities.space_dock.name') }}',
                             dialogClass: 'repairlayer',
                             closeOnEscape: true,
                             close: function() {
@@ -1241,10 +1540,10 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                 function goToSpaceDockAndBurnUp() {
                     // Show confirmation dialog first
                     errorBoxDecision(
-                        "Leave to burn up",
-                        "The wreckage will descend into the planet's atmosphere and burn up. Once struck, a repair will no longer be possible. Are you sure you want to burn up the wreckage?",
-                        "yes",
-                        "No",
+                        @json(__('t_ingame.facilities_page.burn_up_btn')),
+                        @json(__('t_ingame.facilities_page.burn_confirm')),
+                        LocalizationStrings.yes,
+                        LocalizationStrings.no,
                         function() {
                             // User confirmed, proceed with burn up
                             $.ajax({
@@ -1259,11 +1558,11 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                                         // Close the dialog
                                         $('.ui-dialog:has(.repairlayer)').find('.ui-dialog-titlebar-close').click();
                                     } else {
-                                        fadeBox(response.message || 'Error burning up wreck field', true);
+                                        fadeBox(response.message || @json(__('t_ingame.facilities_page.burn_error')), true);
                                     }
                                 },
                                 error: function() {
-                                    fadeBox('Error burning up wreck field', true);
+                                    fadeBox(@json(__('t_ingame.facilities_page.burn_error')), true);
                                 }
                             });
                         },
@@ -1284,7 +1583,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                         success: function(response) {
                             if (response.success) {
                                 // Show success message
-                                fadeBox('Repairs started successfully!');
+                                fadeBox(@json(__('wreck_field.repairs_started')));
                                 // Close the dialog to prevent confusion
                                 $('.ui-dialog:has(.repairlayer)').find('.ui-dialog-titlebar-close').click();
 
@@ -1294,7 +1593,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                                 }, 500);
                             } else {
                                 // Show error message
-                                fadeBox(response.message || 'Error starting repairs', true);
+                                fadeBox(response.message || @json(__('t_ingame.facilities_page.repairs_start_error')), true);
                             }
                         },
                         error: function(xhr) {
@@ -1303,7 +1602,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                             console.error('Response text:', xhr.responseText);
 
                             // Try to parse JSON if we get a 400 response with JSON body
-                            let errorMsg = 'Error starting repairs: ' + xhr.status;
+                            let errorMsg = @json(__('t_ingame.facilities_page.repairs_start_error')) + ': ' + xhr.status;
                             if (xhr.status === 400 && xhr.responseText) {
                                 try {
                                     const jsonResponse = JSON.parse(xhr.responseText);
@@ -1340,18 +1639,18 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                                 $('.ui-dialog:has(.repairlayer)').dialog('destroy').remove();
 
                                 // Show success message
-                                fadeBox(response.message || 'Ships collected successfully!');
+                                fadeBox(response.message || @json(__('wreck_field.all_ships_deployed')));
 
                                 // Redirect immediately to facilities page
                                 setTimeout(function() {
                                     window.location.href = "{{ route('facilities.index') }}?openSpaceDock=1";
                                 }, 100);
                             } else {
-                                fadeBox(response.message || 'Error collecting ships', true);
+                                fadeBox(response.message || @json(__('t_ingame.facilities_page.ships_collect_error')), true);
                             }
                         },
                         error: function(xhr) {
-                            let errorMsg = 'Error collecting ships';
+                            let errorMsg = @json(__('t_ingame.facilities_page.ships_collect_error'));
                             if (xhr.responseJSON && xhr.responseJSON.message) {
                                 errorMsg = xhr.responseJSON.message;
                             }
@@ -1360,56 +1659,60 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                     });
                 }
 
+                @php
+                    use OGame\Facades\AppUtil;
+                    $protectedRes = (isset($currentPlanet) && $currentPlanet !== null) ? $currentPlanet->getProtectedResources() : null;
+                @endphp
                 reloadResources({
                     "resources": {
-                        // "population": {
-                        //     "amount": 100,
-                        //     "storage": 0,
-                        //     "safeCapacity": 0,
-                        //     "growthRate": 0,
-                        //     "capableToFeed": 0,
-                        //     "needFood": 0,
-                        //     "singleFoodConsumption": 0,
-                        //     "tooltip": "@lang('Population')|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"overmark\">100<\/span><\/td><\/tr><tr><th>@lang('Living Space')\n<\/th><td><span class=\"overmark\">0<\/span><\/td><\/tr><tr><th>@lang('Satisfied')<\/th><td><span class=\"undermark\">0<\/span><\/td><\/tr><tr><th>@lang('Hungry')<\/th><td><span class=\"overmark\">0<\/span><\/td><\/tr><tr><th>@lang('Growth rate')<\/th><td><span class=\"\">\u00b10<\/span><\/td><\/tr><tr><th>@lang('Bunker Space')\n<\/th><td><span class=\"middlemark\">100<\/span><\/td><\/tr><\/table>",
-                        //     "classesListItem": ""
-                        // },
-                        // "food": {
-                        //     "amount": 0,
-                        //     "storage": 0,
-                        //     "capableToFeed": 0,
-                        //     "production": 0,
-                        //     "consumption": 0,
-                        //     "timeTillFoodRunsOut": 0,
-                        //     "vacationMode": "",
-                        //     "tooltip": "@lang('Food')|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"overmark\">0<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}<\/th><td><span class=\"overmark\">0<\/span><\/td><\/tr><tr><th>@lang('Overproduction')<\/th><td><span class=\"undermark\">0<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_consumption') }}<\/th><td><span class=\"overmark\">0<\/span><\/td><\/tr><tr><th>@lang('Consumed in')<\/th><td><span class=\"overmark timeTillFoodRunsOut\">~<\/span><\/td><\/tr><\/table>",
-                        //     "classesListItem": ""
-                        // },
+                        "population": {
+                            "amount": {!! $resources['population']['amount'] !!},
+                            "storage": {!! $resources['population']['living_space'] !!},
+                            "safeCapacity": {!! $resources['population']['bunker'] !!},
+                            "growthRate": {!! $resources['population']['growth_second'] !!},
+                            "capableToFeed": {!! $resources['population']['capable_to_feed'] !!},
+                            "needFood": {!! $resources['population']['hungry'] > 0 ? 1 : 0 !!},
+                            "singleFoodConsumption": {!! $resources['population']['single_food_consumption'] !!},
+                            "tooltip": "{{ __('t_lifeforms.resources.population') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_lifeforms.resources.available') }}:<\/th><td><span class=\"{{ $resources['population']['hungry'] > 0 ? 'overmark' : 'undermark' }}\">{!! $resources['population']['amount_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.living_space') }}:<\/th><td><span class=\"\">{!! $resources['population']['living_space_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.satisfied') }}:<\/th><td><span class=\"undermark\">{!! $resources['population']['satisfied_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.hungry') }}:<\/th><td><span class=\"overmark\">{!! $resources['population']['hungry_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.growth_rate') }}:<\/th><td><span class=\"\">{!! $resources['population']['growth'] > 0 ? ('+' . $resources['population']['growth_formatted'] . '/h') : '&plusmn;0/h' !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.bunker_space') }}:<\/th><td><span class=\"middlemark\">{!! $resources['population']['bunker_formatted'] !!}<\/span><\/td><\/tr><\/table>",
+                            "classesListItem": ""
+                        },
+                        "food": {
+                            "amount": {!! $resources['food']['amount'] !!},
+                            "storage": {!! $resources['food']['storage'] !!},
+                            "capableToFeed": {!! $resources['population']['capable_to_feed'] !!},
+                            "production": {!! $resources['food']['production_second'] !!},
+                            "consumption": {!! $resources['food']['consumption_second'] !!},
+                            "timeTillFoodRunsOut": {!! $resources['food']['time_left_seconds'] !!},
+                            "vacationMode": "",
+                            "tooltip": "{{ __('t_lifeforms.resources.food') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_lifeforms.resources.available') }}:<\/th><td><span class=\"\">{!! $resources['food']['amount_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.storage_capacity') }}:<\/th><td><span class=\"\">{!! $resources['food']['storage_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.overproduction') }}:<\/th><td><span class=\"undermark\">{!! $resources['food']['production_hour'] > 0 ? ('+' . $resources['food']['production_hour_formatted']) : '0' !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.consumption') }}:<\/th><td><span class=\"overmark\">-{!! $resources['food']['consumption_hour_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_lifeforms.resources.consumed_in') }}:<\/th><td><span class=\"overmark timeTillFoodRunsOut\">{!! $resources['food']['time_left_formatted'] !!}<\/span><\/td><\/tr><\/table>",
+                            "classesListItem": ""
+                        },
                         "metal": {
                             "amount": {!! $resources['metal']['amount'] !!},
                             "storage": {!! $resources['metal']['storage'] !!},
-                            "baseProduction": 0, // TODO: add base production separately?
+                            "baseProduction": {!! $resources['metal']['base_production'] !!},
                             "production": {!! $resources['metal']['production_second'] !!},
-                            "tooltip": "{{ __('t_ingame.layout.res_metal') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"\">{!! $resources['metal']['amount_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}<\/th><td><span class=\"\">{!! $resources['metal']['storage_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:<\/th><td><span class=\"@if ($resources['metal']['production_hour'] <= 0) overmark @else undermark @endif\">@if ($resources['metal']['production_hour'] > 0)+@endif{!! $resources['metal']['production_hour_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:<\/th><td><span class=\"overermark\">0<\/span><\/td><\/tr><\/table>",
+                            "tooltip": "{{ __('t_ingame.layout.res_metal') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"\">{!! $resources['metal']['amount_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}<\/th><td><span class=\"\">{!! $resources['metal']['storage_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:<\/th><td><span class=\"@if ($resources['metal']['production_hour'] <= 0) overmark @else undermark @endif\">@if ($resources['metal']['production_hour'] > 0)+@endif{!! $resources['metal']['production_hour_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:<\/th><td><span class=\"overmark\">{{ $protectedRes !== null ? AppUtil::formatNumberLong($protectedRes->metal->get()) : '0' }}<\/span><\/td><\/tr><\/table>",
                             "classesListItem": "",
-                            "shopUrl": "#TODO_category=d8d49c315fa620d9c7f1f19963970dea59a0e3be&item=859d82d316b83848f7365d21949b3e1e63c7841f&page=shop&panel1-1="
+                            "shopUrl": "{{ route('shop.index') }}"
                         },
                         "crystal": {
                             "amount": {!! $resources['crystal']['amount'] !!},
                             "storage": {!! $resources['crystal']['storage'] !!},
-                            "baseProduction": 0, // TODO: add base production separately?
+                            "baseProduction": {!! $resources['crystal']['base_production'] !!},
                             "production": {!! $resources['crystal']['production_second'] !!},
-                            "tooltip": "{{ __('t_ingame.layout.res_crystal') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"\">{!! $resources['crystal']['amount_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}<\/th><td><span class=\"\">{!! $resources['crystal']['storage_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:<\/th><td><span class=\"@if ($resources['crystal']['production_hour'] <= 0) overmark @else undermark @endif\">@if ($resources['crystal']['production_hour'] > 0)+@endif{!! $resources['crystal']['production_hour_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:<\/th><td><span class=\"overermark\">0<\/span><\/td><\/tr><\/table>",
+                            "tooltip": "{{ __('t_ingame.layout.res_crystal') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"\">{!! $resources['crystal']['amount_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}<\/th><td><span class=\"\">{!! $resources['crystal']['storage_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:<\/th><td><span class=\"@if ($resources['crystal']['production_hour'] <= 0) overmark @else undermark @endif\">@if ($resources['crystal']['production_hour'] > 0)+@endif{!! $resources['crystal']['production_hour_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:<\/th><td><span class=\"overmark\">{{ $protectedRes !== null ? AppUtil::formatNumberLong($protectedRes->crystal->get()) : '0' }}<\/span><\/td><\/tr><\/table>",
                             "classesListItem": "",
-                            "shopUrl": "#TODO_page=shop#category=d8d49c315fa620d9c7f1f19963970dea59a0e3be&item=bb2f6843226ef598f0b567b92c51b283de90aa48&page=shop&panel1-1="
+                            "shopUrl": "{{ route('shop.index') }}"
                         },
                         "deuterium": {
                             "amount": {!! $resources['deuterium']['amount'] !!},
                             "storage": {!! $resources['deuterium']['storage'] !!},
-                            "baseProduction": 0, // TODO: add base production separately?
+                            "baseProduction": {!! $resources['deuterium']['base_production'] !!},
                             "production": {!! $resources['deuterium']['production_second'] !!},
-                            "tooltip": "{{ __('t_ingame.layout.res_deuterium') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"\">{!! $resources['deuterium']['amount_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}<\/th><td><span class=\"\">{!! $resources['deuterium']['storage_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:<\/th><td><span class=\"@if ($resources['deuterium']['production_hour'] <= 0) overmark @else undermark @endif\">@if ($resources['deuterium']['production_hour'] > 0)+@endif{!! $resources['deuterium']['production_hour_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:<\/th><td><span class=\"overermark\">0<\/span><\/td><\/tr><\/table>",
+                            "tooltip": "{{ __('t_ingame.layout.res_deuterium') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"\">{!! $resources['deuterium']['amount_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_storage_capacity') }}<\/th><td><span class=\"\">{!! $resources['deuterium']['storage_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_current_production') }}:<\/th><td><span class=\"@if ($resources['deuterium']['production_hour'] <= 0) overmark @else undermark @endif\">@if ($resources['deuterium']['production_hour'] > 0)+@endif{!! $resources['deuterium']['production_hour_formatted'] !!}<\/span><\/td><\/tr><tr><th>{{ __('t_ingame.layout.res_den_capacity') }}:<\/th><td><span class=\"overmark\">{{ $protectedRes !== null ? AppUtil::formatNumberLong($protectedRes->deuterium->get()) : '0' }}<\/span><\/td><\/tr><\/table>",
                             "classesListItem": "",
-                            "shopUrl": "#TODO_shop#category=d8d49c315fa620d9c7f1f19963970dea59a0e3be&item=cb72ed207dd871832a850ee29f1c1f83aa3f4f36&page=shop&panel1-1="
+                            "shopUrl": "{{ route('shop.index') }}"
                         },
                         "energy": {
                             "amount": {!! $resources['energy']['amount'] !!},
@@ -1421,14 +1724,12 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                             "tooltip": "{{ __('t_ingame.layout.res_dark_matter') }}|<table class=\"resourceTooltip\"><tr><th>{{ __('t_ingame.layout.res_available') }}:<\/th><td><span class=\"\">{!! $resources['darkmatter']['amount_formatted'] !!}<\/span><\/td><\/tr><\/table>",
                             "classesListItem": "",
                             "classes": "overlay",
-                            "link": "#TODO_page=payment",
+                            "link": "{{ route('payment.overlay') }}",
                             "img": "/img/icons/401d1a91ff40dc7c8acfa4377d3d65.gif"
                         }
                     },
-                    "techs": {
-                        // TODO: add tech levels as far as they are available
-                    },
-                    "honorScore": 11,
+                    "techs": {!! json_encode($currentPlayer->getResearchArray()) !!},
+                    "honorScore": {{ (int) ($currentPlayer->getUser()->honor_points ?? 0) }},
                 });
 
                 function updateAjaxResourcebox(data) {
@@ -1436,17 +1737,17 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                 }
 
                 function getAjaxResourcebox(callback) {
-                    $.get("{{ route('overview.index') }}#TODO_page=fetchResources&ajax=1", function (data) {
-                        reloadResources(data, callback);
-                    }, "text");
+                    if (typeof callback === 'function' && typeof resourcesBar !== 'undefined' && resourcesBar.resources) {
+                        callback(resourcesBar.resources);
+                    }
                 }
 
-                var changeSettingsLink = "#TODO_page=changeSettings";
-                var changeSettingsToken = "ea77594feda8933a60595311a0f56512";
+                var changeSettingsLink = "{{ route('options.ajax.change-setting') }}";
+                var changeSettingsToken = "{{ csrf_token() }}";
                 var eventlistLink = "{{ route('fleet.eventlist.fetch') }}";
 
                 function openAnnouncement() {
-                    openOverlay("{{ route('overview.index') }}#TODO_page=announcement&ajax=1", {
+                    openOverlay("{{ route('rules.ajax') }}", {
                         'class': 'announcement',
                         zIndex: 4000
                     });
@@ -1598,6 +1899,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                     demolish_id = id;
                     question += "<br/><br/>" + $("#demolish" + id).html();
                     errorBoxDecision("Caution", "" + question + "", "yes", "No", demolishStart);
+                    errorBoxDecision(LocalizationStrings.attention, "" + question + "", LocalizationStrings.yes, LocalizationStrings.no, demolishStart);
                 }
 
                 function demolishStart() {
@@ -1646,6 +1948,17 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                     'charsLeft'          => __('t_ingame.messages.bbcode_chars_left'),
                     'colorPicker'        => ['ok' => __('t_ingame.messages.bbcode_ok'), 'cancel' => __('t_ingame.messages.bbcode_cancel'), 'rgbR' => 'R', 'rgbG' => 'G', 'rgbB' => 'B'],
                     'backgroundImagePicker' => ['ok' => __('t_ingame.messages.bbcode_ok'), 'repeatX' => __('t_ingame.messages.bbcode_repeat_x'), 'repeatY' => __('t_ingame.messages.bbcode_repeat_y')],
+                    'playerList'         => __('t_ingame.chat.player_list'),
+                    'filterBy'           => __('t_ingame.chat.filter_by'),
+                    'onlineChats'        => __('t_ingame.chat.online_chats'),
+                    'activeChats'        => __('t_ingame.chat.active_chats'),
+                    'buddies'            => __('t_ingame.chat.buddies'),
+                    'noBuddies'          => __('t_ingame.chat.no_buddies'),
+                    'alliance'           => __('t_ingame.chat.alliance'),
+                    'allianceChat'       => __('t_ingame.chat.alliance_chat'),
+                    'strangers'          => __('t_ingame.chat.strangers'),
+                    'noStrangers'        => __('t_ingame.chat.no_strangers'),
+                    'errorLoadingBuddies' => __('t_ingame.chat.error_loading_buddies'),
                 ]) !!}, itemNames = {
                     "090a969b05d1b5dc458a6b1080da7ba08b84ec7f": "Bronze Crystal Booster",
                     "e254352ac599de4dd1f20f0719df0a070c623ca8": "Bronze Deuterium Booster",
@@ -1680,6 +1993,11 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                 };
                 $(document).ready(function () {
                     initIndex();
+                    @if (request()->has('openDirectives'))
+                        setTimeout(function() {
+                            $('#ipiInnerMenuContentHolder').trigger('click');
+                        }, 250);
+                    @endif
                     initOverview();
                     initBuffBar();
                     tabletInitOverviewAdvice();
@@ -1707,10 +2025,65 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                 });</script>            <!-- END JAVASCRIPT -->
 
 
+            <script type="text/javascript">var visibleChats = {"players": [], "associations": []};
+    var bigChatLink = "{{ route('overview.index') }}";
+    var locaKeys = {!! json_encode([
+        'bold'               => __('t_ingame.messages.bbcode_bold'),
+        'italic'             => __('t_ingame.messages.bbcode_italic'),
+        'underline'          => __('t_ingame.messages.bbcode_underline'),
+        'stroke'             => __('t_ingame.messages.bbcode_stroke'),
+        'sub'                => __('t_ingame.messages.bbcode_sub'),
+        'sup'                => __('t_ingame.messages.bbcode_sup'),
+        'fontColor'          => __('t_ingame.messages.bbcode_font_color'),
+        'fontSize'           => __('t_ingame.messages.bbcode_font_size'),
+        'backgroundColor'    => __('t_ingame.messages.bbcode_bg_color'),
+        'backgroundImage'    => __('t_ingame.messages.bbcode_bg_image'),
+        'tooltip'            => __('t_ingame.messages.bbcode_tooltip'),
+        'alignLeft'          => __('t_ingame.messages.bbcode_align_left'),
+        'alignCenter'        => __('t_ingame.messages.bbcode_align_center'),
+        'alignRight'         => __('t_ingame.messages.bbcode_align_right'),
+        'alignJustify'       => __('t_ingame.messages.bbcode_align_justify'),
+        'block'              => __('t_ingame.messages.bbcode_block'),
+        'code'               => __('t_ingame.messages.bbcode_code'),
+        'spoiler'            => __('t_ingame.messages.bbcode_spoiler'),
+        'moreopts'           => __('t_ingame.messages.bbcode_moreopts'),
+        'list'               => __('t_ingame.messages.bbcode_list'),
+        'hr'                 => __('t_ingame.messages.bbcode_hr'),
+        'picture'            => __('t_ingame.messages.bbcode_picture'),
+        'link'               => __('t_ingame.messages.bbcode_link'),
+        'email'              => __('t_ingame.messages.bbcode_email'),
+        'player'             => __('t_ingame.messages.bbcode_player'),
+        'item'               => __('t_ingame.messages.bbcode_item'),
+        'coordinates'        => __('t_ingame.messages.bbcode_coordinates'),
+        'preview'            => __('t_ingame.messages.bbcode_preview'),
+        'textPlaceHolder'    => __('t_ingame.messages.bbcode_text_ph'),
+        'playerPlaceHolder'  => __('t_ingame.messages.bbcode_player_ph'),
+        'itemPlaceHolder'    => __('t_ingame.messages.bbcode_item_ph'),
+        'coordinatePlaceHolder' => __('t_ingame.messages.bbcode_coord_ph'),
+        'charsLeft'          => __('t_ingame.messages.bbcode_chars_left'),
+        'colorPicker'        => ['ok' => __('t_ingame.messages.bbcode_ok'), 'cancel' => __('t_ingame.messages.bbcode_cancel'), 'rgbR' => 'R', 'rgbG' => 'G', 'rgbB' => 'B'],
+        'backgroundImagePicker' => ['ok' => __('t_ingame.messages.bbcode_ok'), 'repeatX' => __('t_ingame.messages.bbcode_repeat_x'), 'repeatY' => __('t_ingame.messages.bbcode_repeat_y')],
+        'playerList'         => __('t_ingame.chat.player_list'),
+        'filterBy'           => __('t_ingame.chat.filter_by'),
+        'onlineChats'        => __('t_ingame.chat.online_chats'),
+        'activeChats'        => __('t_ingame.chat.active_chats'),
+        'buddies'            => __('t_ingame.chat.buddies'),
+        'noBuddies'          => __('t_ingame.chat.no_buddies'),
+        'alliance'           => __('t_ingame.chat.alliance'),
+        'allianceChat'       => __('t_ingame.chat.alliance_chat'),
+        'strangers'          => __('t_ingame.chat.strangers'),
+        'noStrangers'        => __('t_ingame.chat.no_strangers'),
+        'errorLoadingBuddies' => __('t_ingame.chat.error_loading_buddies'),
+    ]) !!};</script>
+
             @yield('content')
         </div>
     </div>
     <div id="right">
+        <div class="drawer-close-btn js-close-drawer">
+            <span>{{ __('t_ingame.layout.planets') }}</span>
+            <span>&times;</span>
+        </div>
         <div id="planetbarcomponent" class="">
             <div id="rechts">
                 @php
@@ -1741,7 +2114,8 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                                        title="<b>{{ $planet->getPlanetName() }} [{{ $planet->getPlanetCoordinates()->asString() }}]</b><br/>
                                         {{-- @lang('Lifeform'): Humans<br/> --}}
                                         {{ OGame\Facades\AppUtil::formatNumber($planet->getPlanetDiameter()) }}km ({{ $planet->getBuildingCount() }}/{{ $planet->getPlanetFieldMax() }})<br>
-                                        {{ $planet->getPlanetTempMin() }} to {{ $planet->getPlanetTempMax() }}°C<br/>
+                                        {{ $planet->getPlanetTempMin() }} {{ __('t_ingame.overview.temp_to') }} {{ $planet->getPlanetTempMax() }}°C<br/>
+                                        <a href=&quot;{{ $urlToPlanetWithUpdatedParam }}&quot; style=&quot;border-color: #ffcc00; color: #ffcc00;&quot;>&rarr; {{ $planet->getPlanetName() }}</a><br/>
                                         <a href=&quot;{{ route('overview.index') }}?cp={{ $planet->getPlanetId() }}&quot;>{{ __('t_ingame.layout.menu_overview') }}</a><br/>
                                         <a href=&quot;{{ route('resources.index') }}?cp={{ $planet->getPlanetId() }}&quot;>{{ __('t_ingame.layout.menu_resources') }}</a><br/>
                                         <a href=&quot;{{ route('research.index') }}?cp={{ $planet->getPlanetId() }}&quot;>{{ __('t_ingame.layout.menu_research') }}</a><br/>
@@ -1793,6 +2167,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                                         <a class="moonlink {{ ($moon->getPlanetId() === $currentPlanet->getPlanetId() && $currentPlayer->planets->allCount() > 1) ? 'active' : '' }} tooltipLeft tooltipClose js_hideTipOnMobile"
                                            title="<b>{{ $moon->getPlanetName() }} [{{ $moon->getPlanetCoordinates()->asString() }}]</b><br>
                                            {{ OGame\Facades\AppUtil::formatNumber($moon->getPlanetDiameter()) }}km ({{ $moon->getBuildingCount() }}/{{ $moon->getPlanetFieldMax() }})<br/>
+                                           <a href=&quot;{{ $urlToMoonWithUpdatedParam }}&quot; style=&quot;border-color: #ffcc00; color: #ffcc00;&quot;>&rarr; {{ $moon->getPlanetName() }}</a><br/>
                                            <a href=&quot;{{ route('overview.index') }}?cp={{ $moon->getPlanetId() }}&quot;>{{ __('t_ingame.layout.menu_overview') }}</a><br/>
                                            <a href=&quot;{{ route('resources.index') }}?cp={{ $moon->getPlanetId() }}&quot;>{{ __('t_ingame.layout.menu_resources') }}</a><br/>
                                            <a href=&quot;{{ route('facilities.index') }}?cp={{ $moon->getPlanetId() }}&quot;>{{ __('t_ingame.layout.menu_facilities') }}</a><br/>
@@ -1843,7 +2218,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                                         @endphp
                                         @if ($isOwner && $hasSpaceDock)
                                         <a class="wreckFieldIcon tooltip js_hideTipOnMobile"
-                                           title="Wreckage"
+                                           title="{{ __('wreck_field.wreck_field') }}"
                                            href="javascript:void(0);" onclick="openFacilitiesSpaceDock();">
                                             <span class="icon icon_wreck_field"></span>
                                         </a>
@@ -1856,15 +2231,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
                 </div>
             </div>
         </div>
-        <div id="bannerSkyscrapercomponent" class="">
-            <div id="banner_skyscraper" class="desktop" name="banner_skyscraper">
-                <div style="position: relative;">
-                    <a class="tooltipLeft " title="" href="#TODO=shop">
-                        <img src="/img/banners/de0dadddb0285ba78b026ce18fc898.jpg" alt="">
-                    </a>
-                </div>
-            </div>
-        </div>
+
     </div>
 </div>
 
@@ -1888,8 +2255,8 @@ However, the Space Dock's engineers think that some of the remains can be salvag
 <div id="siteFooter">
     <div class="content" style="font-size:10px">
         <div class="fleft textLeft">
-            <a href="#TODO_changelog&ajax=1" class="tooltip js_hideTipOnMobile overlay" data-class="noXScrollbar"
-               data-overlay-iframe="true" data-iframe-width="680" data-overlay-title="{{ __('t_ingame.layout.patch_notes') }}">
+            <a href="https://github.com/lanedirt/ogamex/releases" target="_blank" class="tooltip js_hideTipOnMobile"
+               title="{{ __('t_ingame.layout.patch_notes') }}">
                 {{ \OGame\Facades\GitInfoUtil::getAppVersion() }}</a>
             <a class="homeLink" href="https://github.com/lanedirt/ogamex" target="_blank">©
                 OGameX. {{ __('t_ingame.layout.all_rights_reserved') }}</a>
@@ -1934,7 +2301,7 @@ However, the Space Dock's engineers think that some of the remains can be salvag
     @endif
     @if (\Session::has('success_logout'))
     $(document).ready(function () {
-        errorBoxNotify("Ok", "{!! \Session::get('success_logout') !!}", "Ok", redirectLogout);
+        errorBoxNotify(LocalizationStrings.ok, "{!! \Session::get('success_logout') !!}", LocalizationStrings.ok, redirectLogout);
     });
     @endif
 </script>
@@ -1982,44 +2349,32 @@ However, the Space Dock's engineers think that some of the remains can be salvag
         <div class="foot"></div>
     </div>
 </div>
-<script type="text/javascript">var visibleChats = {"players": [], "associations": []};
-    var bigChatLink = "{{ route('overview.index') }}";
-    var locaKeys = {!! json_encode([
-        'bold'               => __('t_ingame.messages.bbcode_bold'),
-        'italic'             => __('t_ingame.messages.bbcode_italic'),
-        'underline'          => __('t_ingame.messages.bbcode_underline'),
-        'stroke'             => __('t_ingame.messages.bbcode_stroke'),
-        'sub'                => __('t_ingame.messages.bbcode_sub'),
-        'sup'                => __('t_ingame.messages.bbcode_sup'),
-        'fontColor'          => __('t_ingame.messages.bbcode_font_color'),
-        'fontSize'           => __('t_ingame.messages.bbcode_font_size'),
-        'backgroundColor'    => __('t_ingame.messages.bbcode_bg_color'),
-        'backgroundImage'    => __('t_ingame.messages.bbcode_bg_image'),
-        'tooltip'            => __('t_ingame.messages.bbcode_tooltip'),
-        'alignLeft'          => __('t_ingame.messages.bbcode_align_left'),
-        'alignCenter'        => __('t_ingame.messages.bbcode_align_center'),
-        'alignRight'         => __('t_ingame.messages.bbcode_align_right'),
-        'alignJustify'       => __('t_ingame.messages.bbcode_align_justify'),
-        'block'              => __('t_ingame.messages.bbcode_block'),
-        'code'               => __('t_ingame.messages.bbcode_code'),
-        'spoiler'            => __('t_ingame.messages.bbcode_spoiler'),
-        'moreopts'           => __('t_ingame.messages.bbcode_moreopts'),
-        'list'               => __('t_ingame.messages.bbcode_list'),
-        'hr'                 => __('t_ingame.messages.bbcode_hr'),
-        'picture'            => __('t_ingame.messages.bbcode_picture'),
-        'link'               => __('t_ingame.messages.bbcode_link'),
-        'email'              => __('t_ingame.messages.bbcode_email'),
-        'player'             => __('t_ingame.messages.bbcode_player'),
-        'item'               => __('t_ingame.messages.bbcode_item'),
-        'coordinates'        => __('t_ingame.messages.bbcode_coordinates'),
-        'preview'            => __('t_ingame.messages.bbcode_preview'),
-        'textPlaceHolder'    => __('t_ingame.messages.bbcode_text_ph'),
-        'playerPlaceHolder'  => __('t_ingame.messages.bbcode_player_ph'),
-        'itemPlaceHolder'    => __('t_ingame.messages.bbcode_item_ph'),
-        'coordinatePlaceHolder' => __('t_ingame.messages.bbcode_coord_ph'),
-        'charsLeft'          => __('t_ingame.messages.bbcode_chars_left'),
-        'colorPicker'        => ['ok' => __('t_ingame.messages.bbcode_ok'), 'cancel' => __('t_ingame.messages.bbcode_cancel'), 'rgbR' => 'R', 'rgbG' => 'G', 'rgbB' => 'B'],
-        'backgroundImagePicker' => ['ok' => __('t_ingame.messages.bbcode_ok'), 'repeatX' => __('t_ingame.messages.bbcode_repeat_x'), 'repeatY' => __('t_ingame.messages.bbcode_repeat_y')],
-    ]) !!};</script>
+    <nav id="mobileBottomNav" aria-label="Mobile Navigation">
+        <a href="{{ route('overview.index') }}" class="mobile-bottom-tab {{ (Request::is('overview') || Request::is('productionqueue')) ? 'active' : '' }}">
+            <span class="tab-icon"><span class="menuImage overview {{ Request::is('overview') ? 'highlighted' : '' }}" style="display: inline-block; transform: scale(0.75); vertical-align: middle;"></span></span>
+            <span class="tab-label">{{ __('t_ingame.layout.menu_overview') }}</span>
+        </a>
+        <a href="{{ route('resources.index') }}" class="mobile-bottom-tab {{ Request::is('resources*') ? 'active' : '' }}">
+            <span class="tab-icon"><span class="menuImage resources {{ Request::is('resources*') ? 'highlighted' : '' }}" style="display: inline-block; transform: scale(0.75); vertical-align: middle;"></span></span>
+            <span class="tab-label">{{ __('t_ingame.layout.menu_resources') }}</span>
+        </a>
+        <a href="{{ route('fleet.index') }}" class="mobile-bottom-tab {{ Request::is('fleet*') ? 'active' : '' }}">
+            <span class="tab-icon"><span class="menuImage fleet1 {{ Request::is('fleet*') ? 'highlighted' : '' }}" style="display: inline-block; transform: scale(0.75); vertical-align: middle;"></span></span>
+            <span class="tab-label">{{ __('t_ingame.layout.menu_fleet') }}</span>
+        </a>
+        <a href="{{ route('galaxy.index') }}" class="mobile-bottom-tab {{ Request::is('galaxy*') ? 'active' : '' }}">
+            <span class="tab-icon"><span class="menuImage galaxy {{ Request::is('galaxy*') ? 'highlighted' : '' }}" style="display: inline-block; transform: scale(0.75); vertical-align: middle;"></span></span>
+            <span class="tab-label">{{ __('t_ingame.layout.menu_galaxy') }}</span>
+        </a>
+        <a href="{{ route('messages.index') }}" class="mobile-bottom-tab {{ Request::is('messages*') ? 'active' : '' }}">
+            <span class="tab-icon" style="position: relative;">
+                <span class="icon icon_mail" style="display: inline-block; vertical-align: middle;"></span>
+                @if ($unreadMessagesCount > 0)
+                    <span class="mobile-bottom-badge">{{ $unreadMessagesCount > 99 ? '99+' : $unreadMessagesCount }}</span>
+                @endif
+            </span>
+            <span class="tab-label">{{ __('t_ingame.layout.menu_messages') }}</span>
+        </a>
+    </nav>
 </body>
 </html>

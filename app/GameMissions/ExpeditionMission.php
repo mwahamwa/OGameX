@@ -3,11 +3,16 @@
 namespace OGame\GameMissions;
 
 use Exception;
+use Modules\DailyTasks\Services\DailyTaskService;
+use Modules\GalacticEvents\Models\GalaxyAnomaly;
+use Modules\GalacticEvents\Services\GalaxyAnomalyService;
+use Modules\Tournaments\Services\TournamentService;
 use OGame\Enums\DarkMatterTransactionType;
 use OGame\Enums\FleetMissionStatus;
 use OGame\Enums\FleetSpeedType;
 use OGame\Enums\HighscoreTypeEnum;
 use OGame\Facades\AppUtil;
+use OGame\GameMessages\Abstracts\GameMessage;
 use OGame\GameMessages\ExpeditionBattleAliens;
 use OGame\GameMessages\ExpeditionBattlePirates;
 use OGame\GameMessages\ExpeditionFailed;
@@ -39,7 +44,11 @@ use OGame\Models\User;
 use OGame\Services\CharacterClassService;
 use OGame\Services\DarkMatterService;
 use OGame\Services\DebrisFieldService;
+use OGame\Services\ExpeditionDepletionService;
+use OGame\Services\ItemService;
+use OGame\Services\LifeformService;
 use OGame\Services\MerchantService;
+use OGame\Services\MilitaryStatisticsService;
 use OGame\Services\NPCFleetGeneratorService;
 use OGame\Services\NPCPlanetService;
 use OGame\Services\NPCPlayerService;
@@ -56,6 +65,33 @@ class ExpeditionMission extends GameMission
     protected static bool $hasReturnMission = true;
     protected static FleetSpeedType $fleetSpeedType = FleetSpeedType::peaceful;
     protected static FleetMissionStatus $friendlyStatus = FleetMissionStatus::Neutral;
+
+    /**
+     * Current depletion state for the expedition target system.
+     * @var array{galaxy: int, system: int, visits: int, level: int, level_key: string, multiplier: float, failed_weight_addition: int, last_visit_at: int}|null
+     */
+    protected ?array $currentDepletion = null;
+
+    /**
+     * Communications officer logbook entry for espionage probes.
+     */
+    protected string|null $depletionLogbook = null;
+
+    /**
+     * Send an expedition message to player with automatic depletion logbook attachment.
+     *
+     * @param PlayerService $player
+     * @param class-string<GameMessage> $messageClass
+     * @param array<string, mixed> $params
+     */
+    protected function sendExpeditionMessage(PlayerService $player, string $messageClass, array $params): void
+    {
+        if ($this->depletionLogbook !== null && !isset($params['depletion_logbook'])) {
+            $params['depletion_logbook'] = $this->depletionLogbook;
+        }
+
+        $this->messageService->sendSystemMessageToPlayer($player, $messageClass, $params);
+    }
 
     /**
      * Get configurable outcome weights based on community research.
@@ -89,6 +125,12 @@ class ExpeditionMission extends GameMission
         if ($combatMultiplier < 1.0) {
             $weights['pirates'] *= $combatMultiplier;
             $weights['aliens'] *= $combatMultiplier;
+        }
+
+        // Apply expedition depletion effect (increases Failed/Nothing outcome weight)
+        $depletion = $this->currentDepletion ?? app(ExpeditionDepletionService::class)->getDepletion((int)$mission->galaxy_to, (int)$mission->system_to);
+        if ($depletion['failed_weight_addition'] > 0) {
+            $weights['nothing'] += $depletion['failed_weight_addition'];
         }
 
         return $weights;
@@ -155,6 +197,20 @@ class ExpeditionMission extends GameMission
     {
         // Get the units of the mission.
         $units = $this->fleetMissionService->getFleetUnits(mission: $mission);
+        $player = $this->playerServiceFactory->make($mission->user_id, true);
+
+        // Process expedition depletion & check espionage probe for logbook entry
+        $depletionService = app(ExpeditionDepletionService::class);
+        $this->currentDepletion = $depletionService->recordExpedition(
+            (int) $mission->galaxy_to,
+            (int) $mission->system_to
+        );
+
+        if ($units->getAmountByMachineName('espionage_probe') > 0) {
+            $this->depletionLogbook = $depletionService->getLogbookEntry($this->currentDepletion['level']);
+        } else {
+            $this->depletionLogbook = null;
+        }
 
         $returnResources = new Resources(0, 0, 0, 0);
 
@@ -162,55 +218,120 @@ class ExpeditionMission extends GameMission
         // This can be either a positive number (delay) or a negative number (speedup).
         $additionalReturnTripTime = 0;
 
-        // If the mission is not processed yet, we need to process the outcome.
-        // Select a random outcome based on configuration and weights
-        $outcome = $this->selectRandomOutcome($mission);
+        // Check if an active, non-depleted galaxy anomaly exists at target coordinates
+        $anomalyService = app()->bound(GalaxyAnomalyService::class) ? app(GalaxyAnomalyService::class) : null;
+        $anomaly = $anomalyService?->findActiveAnomalyForCoordinates(
+            (int) $mission->galaxy_to,
+            (int) $mission->system_to,
+            (int) $mission->position_to
+        );
 
-        switch ($outcome) {
-            case ExpeditionOutcomeType::Failed:
-                $this->processExpeditionFailedOutcome($mission);
-                break;
-            case ExpeditionOutcomeType::FailedAndDelay:
-                $additionalReturnTripTime = $this->processExpeditionFailedAndDelayOutcome($mission);
-                break;
-            case ExpeditionOutcomeType::FailedAndSpeedup:
-                $additionalReturnTripTime = $this->processExpeditionFailedAndSpeedupOutcome($mission);
-                break;
-            case ExpeditionOutcomeType::GainShips:
-                $foundUnits = $this->processExpeditionGainShipsOutcome($mission);
-                if ($foundUnits->getAmount() > 0) {
-                    $units->addCollection($foundUnits);
-                } else {
-                    // No ships could be granted for this fleet -> treat as Failed
+        if ($anomalyService !== null && $anomaly !== null && $anomaly->isActiveAndAvailable() && in_array($anomaly->type, [GalaxyAnomaly::TYPE_ANCIENT_WRECKAGE, GalaxyAnomaly::TYPE_GRAVITATIONAL_RIFT, GalaxyAnomaly::TYPE_ION_STORM])) {
+            $resolution = $anomalyService->resolveExpeditionAnomaly($mission, $anomaly, $player);
+
+            $returnResources = new Resources(
+                $resolution['metal'],
+                $resolution['crystal'],
+                $resolution['deuterium'],
+                0
+            );
+
+            if ($resolution['ships_gained']->getAmount() > 0) {
+                $units->addCollection($resolution['ships_gained']);
+            }
+
+            // Send expedition outcome message using standard GameMessage
+            if ($anomaly->type === GalaxyAnomaly::TYPE_GRAVITATIONAL_RIFT && $resolution['dark_matter'] > 0) {
+                $this->sendExpeditionMessage($player, ExpeditionGainDarkMatter::class, [
+                    'message_variation_id' => 7,
+                    'dark_matter_amount' => $resolution['dark_matter'],
+                ]);
+            } elseif ($resolution['ships_gained']->getAmount() > 0 && ($resolution['metal'] + $resolution['crystal'] + $resolution['deuterium']) === 0) {
+                $this->sendExpeditionMessage($player, ExpeditionGainShips::class, [
+                    'message_variation_id' => 1,
+                    'units' => $resolution['ships_gained']->toArray(),
+                ]);
+            } else {
+                $totalRes = $resolution['metal'] + $resolution['crystal'] + $resolution['deuterium'];
+                $resourceType = ($resolution['metal'] >= $resolution['crystal'] && $resolution['metal'] >= $resolution['deuterium'])
+                    ? 'metal'
+                    : (($resolution['crystal'] >= $resolution['deuterium']) ? 'crystal' : 'deuterium');
+
+                $this->sendExpeditionMessage($player, ExpeditionGainResources::class, [
+                    'message_variation_id' => 4, // "discovery of a giant alien ship wreck"
+                    'resource_type' => $resourceType,
+                    'resource_amount' => max(1, $totalRes),
+                ]);
+            }
+        } else {
+            // If the mission is not processed yet, we need to process the outcome.
+            // Select a random outcome based on configuration and weights
+            $outcome = $this->selectRandomOutcome($mission);
+
+            switch ($outcome) {
+                case ExpeditionOutcomeType::Failed:
                     $this->processExpeditionFailedOutcome($mission);
-                }
-                break;
-            case ExpeditionOutcomeType::GainDarkMatter:
-                $this->processExpeditionGainDarkMatterOutcome($mission);
-                break;
-            case ExpeditionOutcomeType::GainResources:
-                $returnResources = $this->processExpeditionGainResourcesOutcome($mission);
-                break;
-            case ExpeditionOutcomeType::GainMerchantTrade:
-                $this->processExpeditionGainMerchantTradeOutcome($mission);
-                break;
-            case ExpeditionOutcomeType::GainItems:
-                $this->processExpeditionGainItemOutcome($mission);
-                break;
-            case ExpeditionOutcomeType::LossOfFleet:
-                $units = $this->processExpeditionLossOfFleetOutcome($mission);
-                break;
-            case ExpeditionOutcomeType::BattlePirates:
-                [$units, $returnResources] = $this->processExpeditionBattleOutcome($mission, 'pirate');
-                break;
-            case ExpeditionOutcomeType::BattleAliens:
-                [$units, $returnResources] = $this->processExpeditionBattleOutcome($mission, 'alien');
-                break;
+                    break;
+                case ExpeditionOutcomeType::FailedAndDelay:
+                    $additionalReturnTripTime = $this->processExpeditionFailedAndDelayOutcome($mission);
+                    break;
+                case ExpeditionOutcomeType::FailedAndSpeedup:
+                    $additionalReturnTripTime = $this->processExpeditionFailedAndSpeedupOutcome($mission);
+                    break;
+                case ExpeditionOutcomeType::GainShips:
+                    $foundUnits = $this->processExpeditionGainShipsOutcome($mission);
+                    if ($foundUnits->getAmount() > 0) {
+                        $units->addCollection($foundUnits);
+                    } else {
+                        // No ships could be granted for this fleet -> treat as Failed
+                        $this->processExpeditionFailedOutcome($mission);
+                    }
+                    break;
+                case ExpeditionOutcomeType::GainDarkMatter:
+                    $this->processExpeditionGainDarkMatterOutcome($mission);
+                    break;
+                case ExpeditionOutcomeType::GainResources:
+                    $returnResources = $this->processExpeditionGainResourcesOutcome($mission);
+                    break;
+                case ExpeditionOutcomeType::GainMerchantTrade:
+                    $this->processExpeditionGainMerchantTradeOutcome($mission);
+                    break;
+                case ExpeditionOutcomeType::GainItems:
+                    $this->processExpeditionGainItemOutcome($mission);
+                    break;
+                case ExpeditionOutcomeType::LossOfFleet:
+                    $units = $this->processExpeditionLossOfFleetOutcome($mission);
+                    break;
+                case ExpeditionOutcomeType::BattlePirates:
+                    [$units, $returnResources] = $this->processExpeditionBattleOutcome($mission, 'pirate');
+                    break;
+                case ExpeditionOutcomeType::BattleAliens:
+                    [$units, $returnResources] = $this->processExpeditionBattleOutcome($mission, 'alien');
+                    break;
+            }
         }
 
         // Mark the arrival mission as processed
         $mission->processed = 1;
         $mission->save();
+
+        // Record expedition points in Tournament
+        if (app()->bound(TournamentService::class)) {
+            resolve(TournamentService::class)->recordExpedition($player->getUser(), 100);
+        }
+
+        // Increment raid_resources daily task if resources were gained
+        if ($returnResources->any() && app()->bound(DailyTaskService::class)) {
+            resolve(DailyTaskService::class)->incrementProgress($player->getUser(), 'raid_resources', (int) $returnResources->sum());
+        }
+
+        // Lifeform: Artifacts discovery chance (5% chance to find 5-50 artifacts, max capacity 3600)
+        if (random_int(1, 100) <= 5) {
+            $user = $player->getUser();
+            $artifactsFound = random_int(5, 50);
+            $user->artifacts = min(3600, ($user->artifacts ?? 0) + $artifactsFound);
+            $user->save();
+        }
 
         // Create and start the return mission.
         // Add parent mission resources to any resources found during expedition.
@@ -269,7 +390,7 @@ class ExpeditionMission extends GameMission
 
         // Send a message to the player with the failure outcome.
         $message_variation_id = ExpeditionFailed::getRandomMessageVariationId();
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionFailed::class, ['message_variation_id' => $message_variation_id]);
+        $this->sendExpeditionMessage($player, ExpeditionFailed::class, ['message_variation_id' => $message_variation_id]);
     }
 
     /**
@@ -297,7 +418,7 @@ class ExpeditionMission extends GameMission
 
         // Send a message to the player with the failure and delay outcome
         $message_variation_id = ExpeditionFailedAndDelay::getRandomMessageVariationId();
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionFailedAndDelay::class, ['message_variation_id' => $message_variation_id]);
+        $this->sendExpeditionMessage($player, ExpeditionFailedAndDelay::class, ['message_variation_id' => $message_variation_id]);
 
         return $additionalReturnTripTime;
     }
@@ -324,7 +445,7 @@ class ExpeditionMission extends GameMission
 
         // Send a message to the player with the failure and speedup outcome.
         $message_variation_id = ExpeditionFailedAndSpeedup::getRandomMessageVariationId();
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionFailedAndSpeedup::class, ['message_variation_id' => $message_variation_id]);
+        $this->sendExpeditionMessage($player, ExpeditionFailedAndSpeedup::class, ['message_variation_id' => $message_variation_id]);
 
         return $additionalReturnTripTime;
     }
@@ -386,7 +507,7 @@ class ExpeditionMission extends GameMission
         // payout: as in the original game, the message describes the size of the discovery,
         // not the amount the fleet was able to carry home.
         $message_variation_id = ExpeditionGainResources::getRandomMessageVariationIdForVariant($variant);
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionGainResources::class, ['message_variation_id' => $message_variation_id, 'resource_type' => $resource_type->value, 'resource_amount' => $cargoCapacityConstrainedAmount]);
+        $this->sendExpeditionMessage($player, ExpeditionGainResources::class, ['message_variation_id' => $message_variation_id, 'resource_type' => $resource_type->value, 'resource_amount' => $cargoCapacityConstrainedAmount]);
 
         return $resourcesFound;
     }
@@ -575,7 +696,7 @@ class ExpeditionMission extends GameMission
         // Send a message to the player with the units found outcome.
         // Choose a message variation id matching the find variant (normal/rare/exceptional).
         $message_variation_id = ExpeditionGainShips::getRandomMessageVariationIdForVariant($variant);
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionGainShips::class, ['message_variation_id' => $message_variation_id] + $message_params);
+        $this->sendExpeditionMessage($player, ExpeditionGainShips::class, ['message_variation_id' => $message_variation_id] + $message_params);
 
         return $units;
     }
@@ -591,11 +712,14 @@ class ExpeditionMission extends GameMission
         $player = $this->playerServiceFactory->make($mission->user_id, true);
 
         // Check if fleet has Pathfinder ships
-        // TODO: Pathfinder ship not yet implemented, uncomment when available
-        // $fleetUnits = $this->fleetMissionService->getFleetUnits(mission: $mission);
-        // $objectService = app(ObjectService::class);
-        // $hasPathfinder = $fleetUnits->hasUnit($objectService->getShipObjectByMachineName('pathfinder'));
+        $fleetUnits = $this->fleetMissionService->getFleetUnits(mission: $mission);
+        $objectService = app(ObjectService::class);
         $hasPathfinder = false;
+        try {
+            $hasPathfinder = $fleetUnits->hasUnit($objectService->getShipObjectByMachineName('pathfinder'));
+        } catch (Exception) {
+            // Pathfinder not found in object service
+        }
 
         // Determine find variant (normal/rare/exceptional) and apply its reward multiplier.
         $variantData = $this->selectExpeditionFindVariant();
@@ -610,12 +734,17 @@ class ExpeditionMission extends GameMission
         $darkMatterMultiplier = $settingsService->expeditionRewardMultiplierDarkMatter();
         $darkMatterAmount = (int)($darkMatterAmount * $darkMatterMultiplier);
 
-        // Credit Dark Matter to player
+        // Apply Lifeform empire bonus (expedition_dark_matter, expedition_all)
         $user = User::find($mission->user_id);
         if ($user === null) {
             logger()->error("User not found for expedition Dark Matter reward: user_id={$mission->user_id}");
             return;
         }
+
+        $lifeformService = app(LifeformService::class);
+        $lifeformBonuses = $lifeformService->getEmpireBonuses($user);
+        $lifeformDmMultiplier = 1.0 + ($lifeformBonuses['expedition_dark_matter'] ?? 0.0) + ($lifeformBonuses['expedition_all'] ?? 0.0);
+        $darkMatterAmount = (int)($darkMatterAmount * $lifeformDmMultiplier);
 
         $darkMatterService->credit(
             $user,
@@ -625,7 +754,7 @@ class ExpeditionMission extends GameMission
         );
 
         $message_variation_id = ExpeditionGainDarkMatter::getRandomMessageVariationIdForVariant($variant);
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionGainDarkMatter::class, [
+        $this->sendExpeditionMessage($player, ExpeditionGainDarkMatter::class, [
             'message_variation_id' => $message_variation_id,
             'dark_matter_amount' => $darkMatterAmount
         ]);
@@ -649,7 +778,7 @@ class ExpeditionMission extends GameMission
 
         // Send a message to the player with the merchant found outcome
         $message_variation_id = ExpeditionMerchantFound::getRandomMessageVariationId();
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionMerchantFound::class, ['message_variation_id' => $message_variation_id]);
+        $this->sendExpeditionMessage($player, ExpeditionMerchantFound::class, ['message_variation_id' => $message_variation_id]);
     }
 
     /**
@@ -662,11 +791,15 @@ class ExpeditionMission extends GameMission
         // Load the mission owner user
         $player = $this->playerServiceFactory->make($mission->user_id, true);
 
-        // TODO: Implement actual item giving logic when items themselves are implemented.
+        $itemService = resolve(ItemService::class);
+        $randomItem = $itemService->getRandomItem();
+        if (!empty($randomItem['ref'])) {
+            $itemService->addItemToUser($mission->user_id, (string) $randomItem['ref'], 1);
+        }
 
         // Send a message to the player with the item found outcome.
         $message_variation_id = ExpeditionGainItem::getRandomMessageVariationId();
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionGainItem::class, ['message_variation_id' => $message_variation_id]);
+        $this->sendExpeditionMessage($player, ExpeditionGainItem::class, ['message_variation_id' => $message_variation_id]);
     }
 
     /**
@@ -679,9 +812,19 @@ class ExpeditionMission extends GameMission
         // Load the mission owner user
         $player = $this->playerServiceFactory->make($mission->user_id, true);
 
+        // Track military statistics for lost fleet
+        $fleetUnits = $this->fleetMissionService->getFleetUnits($mission);
+        $militaryStatisticsService = resolve(MilitaryStatisticsService::class);
+        $lostPoints = $militaryStatisticsService->calculateMilitaryPoints($fleetUnits);
+
+        if ($lostPoints > 0) {
+            $user = $player->getUser();
+            $militaryStatisticsService->addLostPoints($user, $lostPoints);
+        }
+
         // Send a message to the player with the fleet destroyed outcome.
         $message_variation_id = ExpeditionLossOfFleet::getRandomMessageVariationId();
-        $this->messageService->sendSystemMessageToPlayer($player, ExpeditionLossOfFleet::class, ['message_variation_id' => $message_variation_id]);
+        $this->sendExpeditionMessage($player, ExpeditionLossOfFleet::class, ['message_variation_id' => $message_variation_id]);
 
         // Return empty unit collection as the whole fleet is destroyed.
         return new UnitCollection();
@@ -750,6 +893,15 @@ class ExpeditionMission extends GameMission
 
         $battleResult = $battleEngine->simulateBattle();
 
+        // Track military statistics for expedition battles
+        // Player only gets "lost" points (no "destroyed" points against NPCs)
+        $militaryStatisticsService = resolve(MilitaryStatisticsService::class);
+        $playerLostPoints = $militaryStatisticsService->calculateMilitaryPoints($battleResult->attackerUnitsLost);
+        if ($playerLostPoints > 0) {
+            $user = $player->getUser();
+            $militaryStatisticsService->addLostPoints($user, $playerLostPoints);
+        }
+
         // Create battle report for expedition battle
         // Note: Battle report uses origin planet coordinates, not deep space position 16
         $reportId = $this->createExpeditionBattleReport($player, $npcPlayer, $originPlanet, $battleResult);
@@ -811,10 +963,10 @@ class ExpeditionMission extends GameMission
         // Send expedition battle outcome message
         if ($npcType === 'pirate') {
             $message_variation_id = ExpeditionBattlePirates::getRandomMessageVariationId();
-            $this->messageService->sendSystemMessageToPlayer($player, ExpeditionBattlePirates::class, ['message_variation_id' => $message_variation_id]);
+            $this->sendExpeditionMessage($player, ExpeditionBattlePirates::class, ['message_variation_id' => $message_variation_id]);
         } else {
             $message_variation_id = ExpeditionBattleAliens::getRandomMessageVariationId();
-            $this->messageService->sendSystemMessageToPlayer($player, ExpeditionBattleAliens::class, ['message_variation_id' => $message_variation_id]);
+            $this->sendExpeditionMessage($player, ExpeditionBattleAliens::class, ['message_variation_id' => $message_variation_id]);
         }
 
         // CRITICAL: Return surviving units (not added to original)
@@ -961,6 +1113,7 @@ class ExpeditionMission extends GameMission
             'pirates' => ExpeditionOutcomeType::BattlePirates,
             'aliens' => ExpeditionOutcomeType::BattleAliens,
             'merchant' => ExpeditionOutcomeType::GainMerchantTrade,
+            'items' => ExpeditionOutcomeType::GainItems,
         ];
 
         // Build weighted array of enabled outcomes
@@ -1096,6 +1249,16 @@ class ExpeditionMission extends GameMission
         $resourceMultiplier = $settingsService->expeditionRewardMultiplierResources();
         $resourceAmount = $resourceAmount * $resourceMultiplier;
 
+        // Apply Lifeform empire bonus (expedition_resources, expedition_all)
+        $lifeformService = app(LifeformService::class);
+        $lifeformBonuses = $lifeformService->getEmpireBonuses($player->getUser());
+        $lifeformResMultiplier = 1.0 + ($lifeformBonuses['expedition_resources'] ?? 0.0) + ($lifeformBonuses['expedition_all'] ?? 0.0);
+        $resourceAmount = (int)($resourceAmount * $lifeformResMultiplier);
+
+        // Apply expedition depletion multiplier
+        $depletion = $this->currentDepletion ?? app(ExpeditionDepletionService::class)->getDepletion((int)$mission->galaxy_to, (int)$mission->system_to);
+        $resourceAmount = (int)($resourceAmount * $depletion['multiplier']);
+
         return (int)$resourceAmount;
     }
 
@@ -1132,6 +1295,16 @@ class ExpeditionMission extends GameMission
         $settingsService = app(SettingsService::class);
         $shipMultiplier = $settingsService->expeditionRewardMultiplierShips();
         $resourceAmount = $resourceAmount * $shipMultiplier;
+
+        // Apply Lifeform empire bonus (expedition_ships, expedition_all)
+        $lifeformService = app(LifeformService::class);
+        $lifeformBonuses = $lifeformService->getEmpireBonuses($player->getUser());
+        $lifeformShipMultiplier = 1.0 + ($lifeformBonuses['expedition_ships'] ?? 0.0) + ($lifeformBonuses['expedition_all'] ?? 0.0);
+        $resourceAmount = (int)($resourceAmount * $lifeformShipMultiplier);
+
+        // Apply expedition depletion multiplier
+        $depletion = $this->currentDepletion ?? app(ExpeditionDepletionService::class)->getDepletion((int)$mission->galaxy_to, (int)$mission->system_to);
+        $resourceAmount = (int)($resourceAmount * $depletion['multiplier']);
 
         return (int)$resourceAmount;
     }

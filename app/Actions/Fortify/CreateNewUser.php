@@ -16,6 +16,11 @@ class CreateNewUser implements CreatesNewUsers
 {
     use PasswordValidationRules;
 
+    /**
+     * Create a new controller instance.
+     *
+     * @param InitialUserDataService $initialUserDataService
+     */
     public function __construct(private InitialUserDataService $initialUserDataService)
     {
     }
@@ -135,6 +140,14 @@ class CreateNewUser implements CreatesNewUsers
     public function create(array $input): User
     {
         Validator::make($input, [
+            'username' => [
+                'nullable',
+                'string',
+                'min:3',
+                'max:20',
+                'regex:/^[A-Za-z][A-Za-z0-9\s]*(?:_[A-Za-z0-9\s]+)*$/',
+                Rule::unique(User::class, 'username'),
+            ],
             'email' => [
                 'required',
                 'string',
@@ -145,14 +158,19 @@ class CreateNewUser implements CreatesNewUsers
             'password' => $this->passwordRules(),
         ])->validateWithBag('register');
 
+        $customUsername = trim((string) ($input['username'] ?? ''));
+
         // Add try/catch to retry creating user 5 times because exception could be triggered
         // if the username is already taken.
         for ($attempt = 0; $attempt < 5; $attempt++) {
             try {
-                /** @var User $user */
+                $locale = app()->getLocale();
+                $supportedLocales = ['en', 'fr', 'it', 'nl', 'zh-TW'];
+                $lang = in_array($locale, $supportedLocales, true) ? $locale : 'en';
+
                 $user = User::create([
-                    'lang' => 'en',
-                    'username' => $this->generateUniqueName(),
+                    'lang' => $lang,
+                    'username' => $customUsername !== '' ? $customUsername : $this->generateUniqueName(),
                     'email' => $input['email'],
                     'password' => Hash::make($input['password']),
                 ]);
@@ -160,16 +178,18 @@ class CreateNewUser implements CreatesNewUsers
                 // Check if the user is the first registered user
                 if (User::count() === 1) {
                     $user->assignRole('admin');
-                    $user->username = 'Admin';
-                    $user->save();
+                    if ($customUsername === '') {
+                        $user->username = 'Admin';
+                        $user->save();
+                    }
                 }
 
                 $this->initialUserDataService->createFor($user);
 
                 return $user;
             } catch (Exception $e) {
-                if ($e->getCode() === 23000) {
-                    // If the username is already taken, retry creating the user.
+                if ($customUsername === '' && $e->getCode() === 23000) {
+                    // If the randomly generated username is already taken, retry creating the user.
                     continue;
                 }
                 throw $e;

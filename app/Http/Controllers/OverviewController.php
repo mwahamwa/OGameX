@@ -11,6 +11,7 @@ use OGame\Models\Highscore;
 use OGame\Services\BuildingQueueService;
 use OGame\Services\FleetMissionService;
 use OGame\Services\HighscoreService;
+use OGame\Services\ItemService;
 use OGame\Services\PlanetMoveService;
 use OGame\Services\PlayerService;
 use OGame\Services\ResearchQueueService;
@@ -105,6 +106,26 @@ class OverviewController extends OGameController
             ? $planetMoveService->getCooldownSecondsForPlanet($planet)
             : 0;
 
+        $active_items_list = [];
+        /** @var ItemService $itemService */
+        $itemService = app(ItemService::class);
+        foreach ($planet->getActiveItems() as $activeItem) {
+            $itemDef = $itemService->getItemByRef($activeItem->item_ref);
+            $active_items_list[] = [
+                'id' => $activeItem->id,
+                'item_ref' => $activeItem->item_ref,
+                'item_type' => $activeItem->item_type,
+                'tier' => $activeItem->tier,
+                'percentage' => $activeItem->percentage,
+                'time_start' => $activeItem->time_start,
+                'time_end' => $activeItem->time_end,
+                'time_remaining' => max(0, $activeItem->time_end - time()),
+                'title' => $itemDef !== null ? $itemService->getItemTitle($itemDef) : ucfirst(str_replace('_', ' ', $activeItem->item_type)),
+                'image_hash' => $itemDef['image_hash'] ?? null,
+                'tier_key' => $activeItem->tier ?? 'bronze',
+            ];
+        }
+
         return view('ingame.overview.index')->with([
             'header_filename' => $planet->isMoon() ? 'moon/' . $planet->getPlanetImageType() : $planet->getPlanetBiomeType(),
             'planet_name' => $planet->getPlanetName(),
@@ -118,7 +139,7 @@ class OverviewController extends OGameController
             'user_points' => $user_score,
             'user_rank' => $user_rank,
             'max_rank' => $max_ranks,
-            'user_honor_points' => 0, // @TODO
+            'user_honor_points' => $player->getHonorPoints(),
             'build_active' => $build_active,
             'building_count' => $player->planets->current()->getBuildingCount(),
             'max_building_count' => $player->planets->current()->getPlanetFieldMax(),
@@ -138,6 +159,7 @@ class OverviewController extends OGameController
             'planet_move_target' => $planetMoveTarget,
             'planet_move_blockers' => $planetMoveBlockers,
             'planet_move_cooldown' => $planetMoveCooldown,
+            'active_items' => $active_items_list,
         ]);
     }
 }

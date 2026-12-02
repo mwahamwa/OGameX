@@ -5,6 +5,7 @@ namespace OGame\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use OGame\Services\BuildingQueueService;
 
 /**
  *
@@ -50,5 +51,14 @@ use Illuminate\Support\Carbon;
  */
 class BuildingQueue extends Model
 {
-    //
+    protected static function booted(): void
+    {
+        static::saved(static function (BuildingQueue $queue): void {
+            BuildingQueueService::clearCache($queue->planet_id);
+        });
+
+        static::deleted(static function (BuildingQueue $queue): void {
+            BuildingQueueService::clearCache($queue->planet_id);
+        });
+    }
 }

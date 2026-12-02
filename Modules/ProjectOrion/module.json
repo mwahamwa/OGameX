@@ -1,0 +1,16 @@
+{
+    "name": "ProjectOrion",
+    "alias": "projectorion",
+    "description": "Project Orion expansion: Interstellar Anomaly Scanner, Lithium economy, Control Center, and anomaly waves.",
+    "keywords": [
+        "ogamex",
+        "orion",
+        "lithium",
+        "anomalies"
+    ],
+    "priority": 0,
+    "providers": [
+        "Modules\\ProjectOrion\\Providers\\ProjectOrionServiceProvider"
+    ],
+    "files": []
+}

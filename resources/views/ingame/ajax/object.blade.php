@@ -26,7 +26,7 @@
     </div>
 
     <div class="content">
-        <button class="close">✖</button>
+        <button class="close">&times;</button>
         <h3>{!! $title !!}</h3>
 
         <div class="information">
@@ -41,7 +41,7 @@
             @endif
             <ul class="narrow">
 
-                <li class="build_duration"><strong>{{ __('t_ingame.ajax_object.production_duration') }}</strong>
+                <li class="build_duration"><strong>{{ $object_type === \OGame\GameObjects\Models\Enums\GameObjectType::Research ? __('t_ingame.ajax_object.research_duration') : __('t_ingame.ajax_object.production_duration') }}</strong>
                     <time class="value tooltip" datetime="{{ $production_datetime }}" title="">{!! $production_time !!}
                         <!--
                         For event discounts
@@ -74,9 +74,9 @@
 
             <div class="costs">
                 @if ($object_type === \OGame\GameObjects\Models\Enums\GameObjectType::Ship || $object_type === \OGame\GameObjects\Models\Enums\GameObjectType::Defense)
-                    <p>{{ __('t_ingame.ajax_object.costs_per_piece') }}:</p>
+                    <p>{{ __('t_ingame.ajax_object.costs_per_piece') }} :</p>
                 @else
-                    <p>{{ __('t_ingame.ajax_object.required_to_improve') }} {!! $next_level !!}:</p>
+                    <p>{{ __('t_ingame.ajax_object.required_to_improve') }} {!! $next_level !!} :</p>
                 @endif
 
                 <ul class="ipiHintable" data-ipi-hint="">
@@ -128,7 +128,7 @@
 
             </div>
 
-            @if ($can_downgrade && $downgrade_price !== null)
+            @if ($downgrade_price !== null && $object->canBeTornDown)
             <div id="demolition_costs_tooltip" class="htmlTooltip">
                 <h1>{{ __('t_ingame.ajax_object.deconstruction_costs') }}</h1>
 
@@ -183,19 +183,19 @@
                     @if ($downgrade_price->metal->get() > 0)
                     <tr class="metal">
                         <th>{{ __('t_ingame.ajax_object.metal') }}:</th>
-                        <td class="sufficient" data-value="{{ $downgrade_price->metal->get() }}">{{ $downgrade_price->metal->getFormatted() }}</td>
+                        <td class="{{ $planet->metal()->get() >= $downgrade_price->metal->get() ? 'sufficient' : 'insufficient' }}" data-value="{{ $downgrade_price->metal->get() }}">{{ $downgrade_price->metal->getFormatted() }}</td>
                     </tr>
                     @endif
                     @if ($downgrade_price->crystal->get() > 0)
                     <tr class="crystal">
                         <th>{{ __('t_ingame.ajax_object.crystal') }}:</th>
-                        <td class="sufficient" data-value="{{ $downgrade_price->crystal->get() }}">{{ $downgrade_price->crystal->getFormatted() }}</td>
+                        <td class="{{ $planet->crystal()->get() >= $downgrade_price->crystal->get() ? 'sufficient' : 'insufficient' }}" data-value="{{ $downgrade_price->crystal->get() }}">{{ $downgrade_price->crystal->getFormatted() }}</td>
                     </tr>
                     @endif
                     @if ($downgrade_price->deuterium->get() > 0)
                     <tr class="deuterium">
                         <th>{{ __('t_ingame.ajax_object.deuterium') }}:</th>
-                        <td class="sufficient" data-value="{{ $downgrade_price->deuterium->get() }}">{{ $downgrade_price->deuterium->getFormatted() }}</td>
+                        <td class="{{ $planet->deuterium()->get() >= $downgrade_price->deuterium->get() ? 'sufficient' : 'insufficient' }}" data-value="{{ $downgrade_price->deuterium->get() }}">{{ $downgrade_price->deuterium->getFormatted() }}</td>
                     </tr>
                     @endif
                     @if ($downgrade_duration_formatted)
@@ -217,14 +217,39 @@
                     <button class="maximum">{{ __('t_ingame.ajax_object.max_btn', ['amount' => $max_build_amount]) }}</button>
                 </div>
             @elseif ($object_type == \OGame\GameObjects\Models\Enums\GameObjectType::Building || $object_type == \OGame\GameObjects\Models\Enums\GameObjectType::Station)
-                @if ($can_downgrade && $current_level > 0)
+                @if ($current_level > 0 && $object->canBeTornDown)
+                    @php
+                        // Permanent buildings have no tear down button at all, every other building
+                        // keeps the button and gets it disabled with a reason instead, the same way
+                        // the improve button behaves. Tearing down the Research Lab is blocked while
+                        // research runs anywhere in the empire, the Shipyard and Nanite Factory while
+                        // this planet still has ships or defence in its queue, and the Missile Silo
+                        // until it is completely empty.
+                        $enough_downgrade_resources = $downgrade_price !== null && $planet->hasResources($downgrade_price);
+                        $downgrade_blocked_research = $object->machine_name === 'research_lab' && $research_in_progress;
+                        $downgrade_blocked_shipyard = in_array($object->machine_name, ['shipyard', 'nano_factory'], true) && $ship_or_defense_in_progress;
+                        $downgrade_blocked_silo = $is_missile_silo && $current_missiles > 0;
+                        $downgrade_disabled = $is_in_vacation_mode || $build_queue_max || !$enough_downgrade_resources
+                            || $downgrade_blocked_research || $downgrade_blocked_shipyard || $downgrade_blocked_silo;
+
+                        $downgrade_tooltip = '';
+                        if ($is_in_vacation_mode) {
+                            $downgrade_tooltip = __('t_ingame.ajax_object.vacation_mode');
+                        } elseif ($downgrade_blocked_research) {
+                            $downgrade_tooltip = __('t_ingame.ajax_object.research_in_progress');
+                        } elseif ($downgrade_blocked_shipyard) {
+                            $downgrade_tooltip = __('t_ingame.ajax_object.shipyard_busy');
+                        } elseif ($downgrade_blocked_silo) {
+                            $downgrade_tooltip = __('t_ingame.ajax_object.silo_not_empty');
+                        }
+                    @endphp
                     <button class="downgrade" data-technology="{{ $object->id }}" data-name="{{ $title }}"
-                            @if ($is_in_vacation_mode)
+                            @if ($downgrade_disabled)
                                 disabled
                             @endif>
                         <div class="demolish_img tooltipRel ipiHintable" rel="demolition_costs_tooltip_oneTimeelement"
                              data-ipi-hint="ipiTechnologyTearDown{{ $object->class_name }}"></div>
-                        <span class="label tooltip" title="{{ $is_in_vacation_mode ? __('t_ingame.ajax_object.vacation_mode') : '' }}">{{ __('t_ingame.ajax_object.tear_down_btn') }}</span>
+                        <span class="label tooltip" title="{{ $downgrade_tooltip }}">{{ __('t_ingame.ajax_object.tear_down_btn') }}</span>
                     </button>
                 @endif
             @endif
@@ -258,6 +283,10 @@
                                     $tooltip = __('t_ingame.ajax_object.shipyard_upgrading');
                                 } elseif ($ships_being_built) {
                                     $tooltip = __('t_ingame.ajax_object.shipyard_busy');
+                                } elseif (!$enough_resources && !empty($time_until_resources_formatted)) {
+                                    $tooltip = __('t_ingame.ajax_object.construction_possible_in', ['time' => $time_until_resources_formatted]);
+                                } elseif (!$enough_resources) {
+                                    $tooltip = __('t_ingame.buildings.not_enough_resources');
                                 }
                             @endphp
                         <span class="tooltip" title="{{ is_string($tooltip) ? $tooltip : (($object_type === \OGame\GameObjects\Models\Enums\GameObjectType::Building || $object_type === \OGame\GameObjects\Models\Enums\GameObjectType::Station) && $fields_exceeded ? __('t_ingame.ajax_object.not_enough_fields') : '') }}">
@@ -265,14 +294,21 @@
                                 {{ __('t_ingame.ajax_object.build') }}
                             @elseif (!empty($build_active->id))
                                 {{ __('t_ingame.ajax_object.in_queue') }}
+                            @elseif ($object_type == \OGame\GameObjects\Models\Enums\GameObjectType::Research)
+                                {{ __('t_ingame.ajax_object.research_btn') }}
                             @else
                                 {{ __('t_ingame.ajax_object.improve') }}
                             @endif
                         </span>
                     </button>
                 </div>
+                @if (!$enough_resources && !empty($time_until_resources_formatted))
+                    <div class="possible_in_wrap" style="color: #888; font-size: 11px; margin-top: 5px; text-align: center;">
+                        {{ __('t_ingame.ajax_object.construction_possible_in', ['time' => $time_until_resources_formatted]) }}
+                    </div>
+                @endif
                 <!--
-                <a class="build-it_premium" href="javascript:void(0);" data-title="" data-url="#TODO_page=premium&amp;openDetail=2" data-question="You need a Commander to be able to use the building queue. Would you like to learn more about the advantages of a Commander?">
+                <a class="build-it_premium" href="javascript:void(0);" data-title="" data-url="{{ route('premium.index', ['openDetail' => 2]) }}" data-question="You need a Commander to be able to use the building queue. Would you like to learn more about the advantages of a Commander?">
                     <span class="tooltip tpd-hideOnClickOutside" title="">Hire Commander</span>
                 </a>
                 -->
@@ -322,6 +358,14 @@
                     </div>
                 </div>
             @endif
+        @endif
+
+        @if ($object->machine_name === 'interstellar_anomaly_scanner')
+            <div id="iasControlCenterPreview" class="orion-open-cmd-wrap">
+                <a href="{{ route('projectorion.index') }}" class="orion-btn-green-cmd">
+                    {{ __('projectorion::t_orion.ias_open_command_panel') }}
+                </a>
+            </div>
         @endif
 
         <div class="txt_box">
@@ -400,7 +444,7 @@
     var isShip = 0;
     var isRocket = 0;
     var hasCommander = 0;
-    var buildableAt = null;
+    var buildableAt = {{ $time_until_resources ?? 'null' }};
     var error = 2000;
     var premiumerror = 0;
     var showErrorOnPremiumbutton = 0;

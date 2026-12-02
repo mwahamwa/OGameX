@@ -18,6 +18,12 @@ class OptionsTest extends IsolatedAccountTestCase
         $response = $this->get('/options');
         $response->assertStatus(200);
         $response->assertSee('Options');
+        $response->assertSeeHtml('id="one"');
+        $response->assertSeeHtml('id="two"');
+        $response->assertSeeHtml('id="three"');
+        $response->assertSeeHtml('id="four"');
+        $response->assertSeeHtml('data-element="usertwofactor"');
+        $response->assertSeeHtml('id="twoFactorSection"');
     }
 
     /**
@@ -91,7 +97,7 @@ class OptionsTest extends IsolatedAccountTestCase
         $response->assertStatus(200);
 
         // Check that the value is in the input field
-        $response->assertSee('value="15"', false);
+        $response->assertSeeHtml('value="15"');
     }
 
     /**
@@ -113,5 +119,60 @@ class OptionsTest extends IsolatedAccountTestCase
         // Verify the value was not saved
         $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
         $this->assertNull($playerService->getEspionageProbesAmount());
+    }
+
+    /**
+     * Test that all extended general/display preference toggles and selects persist cleanly.
+     */
+    public function testSaveExtendedPreferencesPersistence(): void
+    {
+        $response = $this->post('/options', [
+            '_token' => csrf_token(),
+            'submitted_general_settings' => '1',
+            'submitted_display_settings' => '1',
+            'disable_chat_bar' => 'on',
+            'disable_outlaw_warning' => 'on',
+            'show_mobile_version' => 'on',
+            'show_old_dropdowns' => 'on',
+            'eventsShow' => '2',
+            'msgResultsPerPage' => '25',
+            'spioReportPictures' => 'on',
+            'economyNotifications' => 'on',
+            'preserveSystemOnPlanetChange' => '1',
+            'popups' => [
+                'notices' => 'on',
+                'combatreport' => 'on',
+            ],
+        ]);
+
+        $response->assertRedirect('/options');
+        $response->assertSessionHas('success');
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $options = $playerService->getUser()->getOptionsWithDefaults();
+
+        $this->assertTrue($options['disable_chat_bar']);
+        $this->assertTrue($options['disable_outlaw_warning']);
+        $this->assertTrue($options['show_mobile_version']);
+        $this->assertTrue($options['show_old_dropdowns']);
+        $this->assertSame(2, $options['events_show']);
+        $this->assertFalse($options['show_detail_overlay']);
+        $this->assertFalse($options['animated_sliders']);
+        $this->assertFalse($options['animated_overview']);
+        $this->assertTrue($options['popups_notices']);
+        $this->assertTrue($options['popups_combatreport']);
+        $this->assertTrue($options['spio_report_pictures']);
+        $this->assertSame(25, $options['msg_results_per_page']);
+        $this->assertFalse($options['auctioneer_notifications']);
+        $this->assertTrue($options['economy_notifications']);
+        $this->assertFalse($options['show_activity_minutes']);
+        $this->assertTrue($options['preserve_system_on_planet_change']);
+
+        $viewResponse = $this->get('/options');
+        $viewResponse->assertStatus(200);
+        $viewResponse->assertSeeHtml('<option value="2" selected>');
+        $viewResponse->assertSeeHtml('<option value="25" selected>');
+        $viewResponse->assertDontSeeHtml('rel="dropdown57"');
+        $viewResponse->assertDontSeeHtml('rel="dropdown178"');
     }
 }

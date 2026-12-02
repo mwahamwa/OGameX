@@ -694,8 +694,7 @@ class BuddyTest extends IsolatedAccountTestCase
         // Store the original user ID
         $originalUserId = $this->currentUserId;
 
-        // Create a second user with planets. createAndLoginUser() already switches the
-        // active user and currentUserId to the newly created user.
+        // Create a second user with planets using the registration process
         $this->createAndLoginUser();
         $ignoredUserId = $this->currentUserId;
         $ignoredUser = User::find($ignoredUserId);

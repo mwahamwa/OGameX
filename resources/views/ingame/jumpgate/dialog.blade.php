@@ -178,6 +178,7 @@
         var targetMoonId = $('#targetMoonId').val();
         if (!targetMoonId) {
             errorBoxDecision('Error', jumpgateTranslation.validTargetNeeded, 'OK', null, null);
+            errorBoxDecision(LocalizationStrings.error, jumpgateTranslation.validTargetNeeded, LocalizationStrings.ok, null, null);
             return;
         }
 
@@ -198,6 +199,7 @@
 
         if (!hasShips) {
             errorBoxDecision('Error', jumpgateTranslation.noShipsWereSelected, 'OK', null, null);
+            errorBoxDecision(LocalizationStrings.error, jumpgateTranslation.noShipsWereSelected, LocalizationStrings.ok, null, null);
             return;
         }
 

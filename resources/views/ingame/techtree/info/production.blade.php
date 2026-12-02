@@ -144,7 +144,7 @@
                         {{ __('t_ingame.techtree.col_diff_per_level') }}
                     </th>
                     <th>
-                        {{ __('t_ingame.techtree.production_energy_balance') }}:
+                        {{ __('t_ingame.techtree.production_energy_balance') }}
                     </th>
                     <th>
                         {{ __('t_ingame.techtree.col_difference') }}
@@ -201,7 +201,6 @@
                     <td>
                             <span class="undermark"
                                   style="white-space: nowrap">
-                                <!-- TODO: implement den capacity -->
                                 {{ number_format($record['protected'], 0, ',', '.') }}                </span>
                     </td>
                 </tr>

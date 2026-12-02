@@ -112,6 +112,7 @@
                     </ul>
                     <div id="ui-id-2" aria-live="polite" aria-labelledby="ui-id-1" role="tabpanel"
                          class="ui-tabs-panel ui-corner-bottom ui-widget-content" aria-hidden="false">
+                        {!! $tab_content ?? '' !!}
                     </div>
                     <div id="ui-id-4" aria-live="polite" aria-labelledby="ui-id-3" role="tabpanel"
                          class="ui-tabs-panel ui-corner-bottom ui-widget-content" aria-hidden="true"

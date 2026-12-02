@@ -28,6 +28,44 @@ class ResearchQueueService
      */
     private ResearchQueue $model;
 
+    /** @var array<int, Collection<int, ResearchQueue>> */
+    private static array $queueItemsByUserCache = [];
+
+    public static function clearCache(int|null $userId = null): void
+    {
+        if ($userId === null) {
+            self::$queueItemsByUserCache = [];
+            return;
+        }
+        unset(self::$queueItemsByUserCache[$userId]);
+    }
+
+    /**
+     * Retrieve raw active research queue items for a player (memoized per user).
+     *
+     * @return Collection<int, ResearchQueue>
+     */
+    public function retrieveQueueItemsForPlayer(PlayerService $player): Collection
+    {
+        $userId = $player->getId();
+        if (!isset(self::$queueItemsByUserCache[$userId])) {
+            self::$queueItemsByUserCache[$userId] = $this->model
+                ->join('planets', 'research_queues.planet_id', '=', 'planets.id')
+                ->join('users', 'planets.user_id', '=', 'users.id')
+                ->where([
+                    ['users.id', $userId],
+                    ['research_queues.processed', 0],
+                    ['research_queues.canceled', 0],
+                ])
+                ->select('research_queues.*')
+                ->orderBy('research_queues.time_start', 'asc')
+                ->orderBy('research_queues.id', 'asc')
+                ->get();
+        }
+
+        return self::$queueItemsByUserCache[$userId];
+    }
+
     /**
      * ResearchQueueService constructor.
      */
@@ -112,7 +150,6 @@ class ResearchQueueService
         $research_queue = $this->retrieveQueue($planet);
 
         // Max amount of research items that can be in the queue at a given time.
-        // TODO: refactor throw exception into a more user-friendly message.
         if ($research_queue->isQueueFull()) {
             // Max amount of research queue items already exist, throw exception.
             throw new Exception('Maximum number of items already in queue.');
@@ -125,8 +162,9 @@ class ResearchQueueService
             throw new Exception('Only research objects can be added to the research queue.');
         }
 
-        // @TODO: add checks that current logged in user is owner of planet
-        // and is able to add this object to the research queue.
+        if ($planet->getPlayer()?->getId() !== $player->getId()) {
+            throw new Exception('Cannot add research on a planet not owned by this player.');
+        }
         $current_level = $player->getResearchLevel($object->machine_name);
 
         // Check to see how many other items of this technology there are already
@@ -134,8 +172,7 @@ class ResearchQueueService
         $amount = $this->activeResearchQueueItemCount($player, $research_object_id);
         $next_level = $current_level + $amount + 1;
 
-        // Check if user satisifes requirements to research this object.
-        // TODO: refactor throw exception into a more user-friendly message.
+        // Check if user satisfies requirements to research this object.
         $requirements_met = ObjectService::objectRequirementsMetWithQueue($object->machine_name, $next_level, $planet);
         if (!$requirements_met) {
             throw new Exception('Requirements not met to build this object.');
@@ -167,19 +204,8 @@ class ResearchQueueService
             throw new Exception('Planet has no owner.');
         }
 
-        // Fetch queue items from model
-        $queue_items = $this->model
-            ->join('planets', 'research_queues.planet_id', '=', 'planets.id')
-            ->join('users', 'planets.user_id', '=', 'users.id')
-            ->where([
-                ['users.id', $player->getId()],
-                ['research_queues.processed', 0],
-                ['research_queues.canceled', 0],
-            ])
-            ->select('research_queues.*')
-            ->orderBy('research_queues.time_start', 'asc')
-            ->orderBy('research_queues.id', 'asc')
-            ->get();
+        // Fetch queue items from memoized per-player cache
+        $queue_items = $this->retrieveQueueItemsForPlayer($player);
 
         // Convert to ViewModel array
         $list = [];
@@ -268,19 +294,12 @@ class ResearchQueueService
      */
     public function activeResearchQueueItemCount(PlayerService $player, int $tech_id = 0): int
     {
-        // Fetch queue items from model
-        return $this->model::query()
-            ->join('planets', 'research_queues.planet_id', '=', 'planets.id')
-            ->join('users', 'planets.user_id', '=', 'users.id')
-            ->where([
-                ['users.id', $player->getId()],
-                ['research_queues.processed', 0],
-                ['research_queues.canceled', 0],
-            ])
-            ->when($tech_id, function ($q) use ($tech_id) {
-                return $q->where('research_queues.object_id', '=', $tech_id);
-            })
-            ->count();
+        $items = $this->retrieveQueueItemsForPlayer($player);
+        if ($tech_id !== 0) {
+            return $items->where('object_id', $tech_id)->count();
+        }
+
+        return $items->count();
     }
 
     /**
@@ -382,10 +401,10 @@ class ResearchQueueService
             $queue_item->deuterium = $price->deuterium->get();
             $queue_item->save();
 
-            // If the calculated end time is lower than the current time,
+            // If the calculated end time is lower than or equal to the current time,
             // we force that the planet is updated again which will grant
             // the research immediately without having to wait for a refresh.
-            if ($queue_item->time_end < Date::now()->timestamp) {
+            if ($queue_item->time_end <= Date::now()->timestamp) {
                 $player->updateResearchQueue();
             }
         }
@@ -458,19 +477,7 @@ class ResearchQueueService
      */
     public function objectInResearchQueue(PlayerService $player, string $machine_name, int $level): bool
     {
-        // Fetch queue items from model
-        $queue_items =  $this->model
-            ->join('planets', 'research_queues.planet_id', '=', 'planets.id')
-            ->join('users', 'planets.user_id', '=', 'users.id')
-            ->where([
-                ['users.id', $player->getId()],
-                ['research_queues.canceled', 0],
-                ['research_queues.processed', 0],
-            ])
-            ->select('research_queues.*')
-            ->orderBy('research_queues.time_start', 'asc')
-            ->orderBy('research_queues.id', 'asc')
-            ->get();
+        $queue_items = $this->retrieveQueueItemsForPlayer($player);
 
         foreach ($queue_items as $item) {
             $object = ObjectService::getObjectById($item->object_id);
@@ -544,5 +551,6 @@ class ResearchQueueService
     public function updateTimeEnd(int $queueItemId, int $userId, int $newTimeEnd): void
     {
         ResearchQueue::where('id', $queueItemId)->update(['time_end' => $newTimeEnd]);
+        self::clearCache($userId);
     }
 }

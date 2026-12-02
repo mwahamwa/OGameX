@@ -9,13 +9,27 @@
                 $prevPage = max(1, $currentPage - 1);
                 $nextPage = min($totalPages, $currentPage + 1);
                 $lastPage = $totalPages;
+                $activeTabKey = $tab ?? 'economy';
+                $tabMeta = match ($activeTabKey) {
+                    'universe' => ['tabid' => 5, 'label' => __('t_ingame.messages.tab_universe')],
+                    'system' => ['tabid' => 4, 'label' => __('t_ingame.messages.tab_system')],
+                    'favorites' => ['tabid' => 6, 'label' => __('t_ingame.messages.tab_favourites')],
+                    'communication' => ['tabid' => ($subtab ?? '') === 'information' ? 14 : 10, 'label' => ($subtab ?? '') === 'information' ? __('t_ingame.messages.subtab_information') : __('t_ingame.messages.subtab_messages')],
+                    default => ['tabid' => 3, 'label' => __('t_ingame.messages.tab_economy')],
+                };
             @endphp
+            @if ($activeTabKey !== 'communication')
+                <div class="trash_box default_trash_box">
+                    <span class="not_in_trash"><span class="trash_action js_actionKillAll" data-tabid="{{ $tabMeta['tabid'] }}">{{ __('t_ingame.messages.delete_action') }}</span></span>
+                    {{ __('t_ingame.messages.all_in_tab') }} <span class="js_active_tab">{{ $tabMeta['label'] }}</span>.
+                </div>
+            @endif
             <ul class="pagination">
-                <li class="paginator @if($currentPage <= 1) disabled @endif" data-tab="3" data-page="{{ $firstPage }}">|&lt;&lt;</li>
-                <li class="paginator @if($currentPage <= 1) disabled @endif" data-tab="3" data-page="{{ $prevPage }}">&lt;</li>
-                <li class="curPage" data-tab="3">{{ $currentPage }}/{{ $totalPages }}</li>
-                <li class="paginator @if($currentPage >= $totalPages) disabled @endif" data-tab="3" data-page="{{ $nextPage }}">&gt;</li>
-                <li class="paginator @if($currentPage >= $totalPages) disabled @endif" data-tab="3" data-page="{{ $lastPage }}">&gt;&gt;|</li>
+                <li class="paginator @if($currentPage <= 1) disabled @endif" data-tab="{{ $tabMeta['tabid'] }}" data-page="{{ $firstPage }}">|&lt;&lt;</li>
+                <li class="paginator @if($currentPage <= 1) disabled @endif" data-tab="{{ $tabMeta['tabid'] }}" data-page="{{ $prevPage }}">&lt;</li>
+                <li class="curPage" data-tab="{{ $tabMeta['tabid'] }}">{{ $currentPage }}/{{ $totalPages }}</li>
+                <li class="paginator @if($currentPage >= $totalPages) disabled @endif" data-tab="{{ $tabMeta['tabid'] }}" data-page="{{ $nextPage }}">&gt;</li>
+                <li class="paginator @if($currentPage >= $totalPages) disabled @endif" data-tab="{{ $tabMeta['tabid'] }}" data-page="{{ $lastPage }}">&gt;&gt;|</li>
             </ul>
             <input type="hidden" name="token" value="b5e7750a20009bf4c875f592bcc7a432">
             @php
@@ -59,11 +73,11 @@
                 </li>
             @endforeach
             <ul class="pagination">
-                <li class="paginator @if($currentPage <= 1) disabled @endif" data-tab="3" data-page="{{ $firstPage }}">|&lt;&lt;</li>
-                <li class="paginator @if($currentPage <= 1) disabled @endif" data-tab="3" data-page="{{ $prevPage }}">&lt;</li>
-                <li class="curPage" data-tab="3">{{ $currentPage }}/{{ $totalPages }}</li>
-                <li class="paginator @if($currentPage >= $totalPages) disabled @endif" data-tab="3" data-page="{{ $nextPage }}">&gt;</li>
-                <li class="paginator @if($currentPage >= $totalPages) disabled @endif" data-tab="3" data-page="{{ $lastPage }}">&gt;&gt;|</li>
+                <li class="paginator @if($currentPage <= 1) disabled @endif" data-tab="{{ $tabMeta['tabid'] }}" data-page="{{ $firstPage }}">|&lt;&lt;</li>
+                <li class="paginator @if($currentPage <= 1) disabled @endif" data-tab="{{ $tabMeta['tabid'] }}" data-page="{{ $prevPage }}">&lt;</li>
+                <li class="curPage" data-tab="{{ $tabMeta['tabid'] }}">{{ $currentPage }}/{{ $totalPages }}</li>
+                <li class="paginator @if($currentPage >= $totalPages) disabled @endif" data-tab="{{ $tabMeta['tabid'] }}" data-page="{{ $nextPage }}">&gt;</li>
+                <li class="paginator @if($currentPage >= $totalPages) disabled @endif" data-tab="{{ $tabMeta['tabid'] }}" data-page="{{ $lastPage }}">&gt;&gt;|</li>
             </ul>
         </ul>
         @include('ingame.messages.tabs.subtab-init-js')

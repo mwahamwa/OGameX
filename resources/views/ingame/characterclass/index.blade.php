@@ -6,7 +6,7 @@
         <div id="characterclassselection">
             <div id="inhalt">
                 <div class="header small" id="planet">
-                    <h2>Class Selection</h2>
+                    <h2>{{ __('t_ingame.characterclass.title') }}</h2>
                 </div>
                 <div class="c-left shortCorner"></div>
                 <div class="c-right shortCorner"></div>
@@ -14,8 +14,8 @@
                     <div class="header">
                     </div>
                     <div class="content">
-                        <h2>Choose Your Class</h2>
-                        <p>Select a class to receive additional benefits. You can change your class in the class selection section in the top-right.</p>
+                        <h2>{{ __('t_ingame.characterclass.choose_title') }}</h2>
+                        <p>{{ __('t_ingame.characterclass.choose_desc') }}</p>
                         <div class="characterclass boxes">
                             @foreach($classes as $class)
                                 <div class="characterclass box {{ $currentClass && $currentClass->value === $class->value ? 'selected' : '' }}"
@@ -25,20 +25,20 @@
                                     <div class="buttons">
                                         @if($currentClass && $currentClass->value === $class->value)
                                             <a class="deactivate-it deactivate" href="javascript:void(0);" onclick="deselectCharacterClass()">
-                                                <span>Deactivate</span>
+                                                <span>{{ __('t_ingame.characterclass.btn_deactivate') }}</span>
                                             </a>
                                         @else
                                             @if($isFreeSelection)
                                                 <a class="build-it" href="javascript:void(0);" onclick="selectCharacterClass({{ $class->value }}, '{{ $class->getName() }}', {{ $changeCost }})">
-                                                    <span>Select for Free</span>
+                                                    <span>{{ __('t_ingame.characterclass.btn_select_free') }}</span>
                                                 </a>
                                             @elseif($darkMatter >= $changeCost)
                                                 <a class="build-it" href="javascript:void(0);" onclick="selectCharacterClass({{ $class->value }}, '{{ $class->getName() }}', {{ $changeCost }})">
-                                                    <span>Buy for<br>{{ number_format($changeCost, 0, ',', '.') }} DM</span>
+                                                    <span>{{ __('t_ingame.characterclass.btn_buy_for') }}<br>{{ number_format($changeCost, 0, ',', '.') }} DM</span>
                                                 </a>
                                             @else
                                                 <a class="build-it_disabled nodarkmatter" href="/premium">
-                                                    <span>Buy for<br>{{ number_format($changeCost, 0, ',', '.') }} DM</span>
+                                                    <span>{{ __('t_ingame.characterclass.btn_buy_for') }}<br>{{ number_format($changeCost, 0, ',', '.') }} DM</span>
                                                 </a>
                                             @endif
                                         @endif
@@ -72,16 +72,16 @@
         function selectCharacterClass(classId, className, price) {
             let message = '';
             @if($isFreeSelection)
-                message = 'Do you want to activate the ' + className + ' class for free?';
+                message = {!! json_encode(__('t_ingame.characterclass.confirm_select_free')) !!}.replace(':name', className);
             @else
-                message = 'Do you want to activate the ' + className + ' class for ' + price.toLocaleString() + ' Dark Matter? In doing so, you will lose your current class.';
+                message = {!! json_encode(__('t_ingame.characterclass.confirm_select_paid')) !!}.replace(':name', className).replace(':price', price.toLocaleString());
             @endif
 
             errorBoxDecision(
-                'Select Character Class',
+                {!! json_encode(__('t_ingame.characterclass.modal_select_title')) !!},
                 message,
-                'Confirm',
-                'Cancel',
+                {!! json_encode(__('t_ingame.characterclass.modal_confirm')) !!},
+                {!! json_encode(__('t_ingame.characterclass.modal_cancel')) !!},
                 function() {
                     fetch('{{ route('characterclass.select') }}', {
                         method: 'POST',
@@ -96,16 +96,16 @@
                     .then(response => response.json())
                     .then(data => {
                         if (data.status === 'success') {
-                            fadeBox('Character class selected successfully!', false);
+                            fadeBox({!! json_encode(__('t_ingame.characterclass.success_selected')) !!}, false);
                             setTimeout(function() {
                                 location.reload();
                             }, 1000);
                         } else if (data.lackingDM) {
                             errorBoxDecision(
-                                'Not enough Dark Matter',
-                                'Not enough Dark Matter available! Do you want to buy some now?',
-                                'Buy Dark Matter',
-                                'Cancel',
+                                {!! json_encode(__('t_ingame.characterclass.modal_dm_title')) !!},
+                                {!! json_encode(__('t_ingame.characterclass.modal_dm_desc')) !!},
+                                {!! json_encode(__('t_ingame.characterclass.modal_dm_buy')) !!},
+                                {!! json_encode(__('t_ingame.characterclass.modal_cancel')) !!},
                                 function() {
                                     window.location.href = '/premium';
                                 }
@@ -116,7 +116,7 @@
                     })
                     .catch(error => {
                         console.error('Error:', error);
-                        fadeBox('An error occurred. Please try again.', true);
+                        fadeBox({!! json_encode(__('t_ingame.characterclass.error_occurred')) !!}, true);
                     });
                 }
             );
@@ -124,10 +124,10 @@
 
         function deselectCharacterClass() {
             errorBoxDecision(
-                'Deactivate Character Class',
-                'Do you really want to deactivate your character class? Reactivation requires {{ number_format($changeCost, 0, ',', '.') }} Dark Matter.',
-                'Deactivate',
-                'Cancel',
+                {!! json_encode(__('t_ingame.characterclass.modal_deactivate_title')) !!},
+                {!! json_encode(__('t_ingame.characterclass.confirm_deactivate', ['price' => number_format($changeCost, 0, ',', '.')])) !!},
+                {!! json_encode(__('t_ingame.characterclass.btn_deactivate')) !!},
+                {!! json_encode(__('t_ingame.characterclass.modal_cancel')) !!},
                 function() {
                     fetch('{{ route('characterclass.deselect') }}', {
                         method: 'POST',
@@ -139,7 +139,7 @@
                     .then(response => response.json())
                     .then(data => {
                         if (data.status === 'success') {
-                            fadeBox('Character class deactivated successfully!', false);
+                            fadeBox({!! json_encode(__('t_ingame.characterclass.success_deactivated')) !!}, false);
                             setTimeout(function() {
                                 location.reload();
                             }, 1000);
@@ -149,7 +149,7 @@
                     })
                     .catch(error => {
                         console.error('Error:', error);
-                        fadeBox('An error occurred. Please try again.', true);
+                        fadeBox({!! json_encode(__('t_ingame.characterclass.error_occurred')) !!}, true);
                     });
                 }
             );

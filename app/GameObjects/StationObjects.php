@@ -135,6 +135,7 @@ class StationObjects
             new GameObjectRequirement('energy_technology', 12),
         ];
         $terraformer->price = new GameObjectPrice(0, 50000, 100000, 1000, 2);
+        $terraformer->canBeTornDown = false; // Terraformer is permanent
         $terraformer->valid_planet_types = [PlanetType::Planet];
         $terraformer->assets = new GameObjectAssets();
         $terraformer->assets->imgMicro = 'terraformer_micro.jpg';
@@ -153,14 +154,59 @@ class StationObjects
         $spaceDock->requirements = [
             new GameObjectRequirement('shipyard', 2),
         ];
-        $spaceDock->price = new GameObjectPrice(200, 0, 50, 50, 2);
+        $spaceDock->price = new GameObjectPrice(200, 0, 50, 50, 2, false, 2.0, 1.0, 5.0, null, true);
         $spaceDock->consumesPlanetField = false; // Space Dock floats in orbit and doesn't consume a field
+        $spaceDock->canBeTornDown = false; // Space Dock is permanent
         $spaceDock->valid_planet_types = [PlanetType::Planet];
         $spaceDock->assets = new GameObjectAssets();
         $spaceDock->assets->imgMicro = 'space_dock_micro.jpg';
         $spaceDock->assets->imgSmall = 'space_dock_small.jpg';
 
         $buildingObjectsNew[] = $spaceDock;
+
+        // --- Ship Architect ---
+        $shipArchitect = new StationObject();
+        $shipArchitect->id = 37;
+        $shipArchitect->title = __('t_resources.ship_architect.title');
+        $shipArchitect->machine_name = 'ship_architect';
+        $shipArchitect->class_name = 'shipArchitect';
+        $shipArchitect->description = __('t_resources.ship_architect.description');
+        $shipArchitect->description_long = __('t_resources.ship_architect.description_long');
+        $shipArchitect->requirements = [
+            new GameObjectRequirement('shipyard', 7),
+            new GameObjectRequirement('robot_factory', 4),
+            new GameObjectRequirement('computer_technology', 5),
+        ];
+        $shipArchitect->price = new GameObjectPrice(50000, 40000, 20000, 0, 2);
+        $shipArchitect->valid_planet_types = [PlanetType::Planet];
+        $shipArchitect->assets = new GameObjectAssets();
+        $shipArchitect->assets->imgMicro = 'ship_architect_micro.jpg';
+        $shipArchitect->assets->imgSmall = 'ship_architect_small.jpg';
+
+        $buildingObjectsNew[] = $shipArchitect;
+
+        if (app()->bound('projectorion.enabled')) {
+            // --- Interstellar Anomaly Scanner ---
+            $ias = new StationObject();
+            $ias->id = 38;
+            $ias->title = __('t_resources.interstellar_anomaly_scanner.title');
+            $ias->machine_name = 'interstellar_anomaly_scanner';
+            $ias->class_name = 'interstellarAnomalyScanner';
+            $ias->description = __('t_resources.interstellar_anomaly_scanner.description');
+            $ias->description_long = __('t_resources.interstellar_anomaly_scanner.description_long');
+            $ias->requirements = [
+                new GameObjectRequirement('astrophysics', 5),
+                new GameObjectRequirement('shipyard', 5),
+                new GameObjectRequirement('combustion_drive', 1),
+            ];
+            $ias->price = new GameObjectPrice(84, 42, 14, 0, 1.5);
+            $ias->valid_planet_types = [PlanetType::Planet];
+            $ias->assets = new GameObjectAssets();
+            $ias->assets->imgMicro = 'interstellar_anomaly_scanner_micro.jpg';
+            $ias->assets->imgSmall = 'interstellar_anomaly_scanner_small.jpg';
+
+            $buildingObjectsNew[] = $ias;
+        }
 
         // --- Lunar Base ---
         $lunarBase = new StationObject();
@@ -171,6 +217,7 @@ class StationObjects
         $lunarBase->description = __('t_resources.lunar_base.description');
         $lunarBase->description_long = __('t_resources.lunar_base.description_long');
         $lunarBase->price = new GameObjectPrice(20000, 40000, 20000, 0, 2);
+        $lunarBase->canBeTornDown = false; // Lunar Base is permanent, every level grants moon fields
         $lunarBase->valid_planet_types = [PlanetType::Moon];
         $lunarBase->assets = new GameObjectAssets();
         $lunarBase->assets->imgMicro = 'lunar_base_micro.jpg';

@@ -23,7 +23,7 @@
                     <ul class="icons">
                         @php /** @var OGame\ViewModels\ResearchViewModel $building */ @endphp
                         @foreach ($research[0] as $building)
-                            @include('ingame.research.research-item', ['building' => $building, 'build_queue_max' => $build_queue_max])
+                            @include('ingame.research.research-item', ['building' => $building, 'build_queue_max' => $build_queue_max, 'is_in_vacation_mode' => $is_in_vacation_mode])
                         @endforeach
                     </ul>
                 </div>
@@ -32,7 +32,7 @@
                     <ul class="icons">
                         @php /** @var OGame\ViewModels\ResearchViewModel $building */ @endphp
                         @foreach ($research[1] as $building)
-                            @include('ingame.research.research-item', ['building' => $building, 'build_queue_max' => $build_queue_max])
+                            @include('ingame.research.research-item', ['building' => $building, 'build_queue_max' => $build_queue_max, 'is_in_vacation_mode' => $is_in_vacation_mode])
                         @endforeach
                     </ul>
                 </div>
@@ -41,7 +41,7 @@
                     <ul class="icons">
                         @php /** @var OGame\ViewModels\ResearchViewModel $building */ @endphp
                         @foreach ($research[2] as $building)
-                            @include('ingame.research.research-item', ['building' => $building, 'build_queue_max' => $build_queue_max])
+                            @include('ingame.research.research-item', ['building' => $building, 'build_queue_max' => $build_queue_max, 'is_in_vacation_mode' => $is_in_vacation_mode])
                         @endforeach
                     </ul>
                 </div>
@@ -50,7 +50,7 @@
                     <ul class="icons">
                         @php /** @var OGame\ViewModels\ResearchViewModel $building */ @endphp
                         @foreach ($research[3] as $building)
-                            @include('ingame.research.research-item', ['building' => $building, 'build_queue_max' => $build_queue_max])
+                            @include('ingame.research.research-item', ['building' => $building, 'build_queue_max' => $build_queue_max, 'is_in_vacation_mode' => $is_in_vacation_mode])
                         @endforeach
                     </ul>
                 </div>
@@ -73,7 +73,7 @@
                     <script type="text/javascript">
                         var scheduleBuildListEntryUrl = '{{ route('research.addbuildrequest.post') }}';
                         var LOCA_ERROR_INQUIRY_NOT_WORKED_TRYAGAIN = @json(__('t_ingame.buildings.last_inquiry_error'));
-                        redirectPremiumLink = '#TODO_index.php?page=premium&showDarkMatter=1'
+                        redirectPremiumLink = '{{ route('premium.index', ['showDarkMatter' => 1]) }}'
                     </script>
                 </div>
             </div>
@@ -103,8 +103,8 @@
             ]) !!};
 
             var technologyDetailsEndpoint = "{{ route('research.ajax') }}";
-            var selectCharacterClassEndpoint = "#TODO_page=ingame&component=characterclassselection&characterClassId=CHARACTERCLASSID&action=selectClass&ajax=1&asJson=1";
-            var deselectCharacterClassEndpoint = "#TODO_page=ingame&component=characterclassselection&characterClassId=CHARACTERCLASSID&action=deselectClass&ajax=1&asJson=1";
+            var selectCharacterClassEndpoint = "{{ route('characterclass.select') }}?characterClassId=CHARACTERCLASSID";
+            var deselectCharacterClassEndpoint = "{{ route('characterclass.deselect') }}";
 
             var technologyDetails = new TechnologyDetails({
                 technologyDetailsEndpoint: technologyDetailsEndpoint,

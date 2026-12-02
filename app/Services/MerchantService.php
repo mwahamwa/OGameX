@@ -4,6 +4,8 @@ namespace OGame\Services;
 
 use Exception;
 use Illuminate\Support\Facades\DB;
+use OGame\Enums\DarkMatterTransactionType;
+use OGame\Models\Planet;
 use OGame\Models\Resources;
 use RuntimeException;
 
@@ -23,6 +25,16 @@ class MerchantService
      * Dark matter cost to call a merchant.
      */
     public const DARK_MATTER_COST = 3500;
+
+    /**
+     * Minimum resource amount offered per daily production pack.
+     */
+    public const DAILY_PACK_MIN_AMOUNT = 10000;
+
+    /**
+     * Minimum dark matter cost per resource in a daily production pack.
+     */
+    public const DAILY_PACK_MIN_DM_COST = 2500;
 
     /**
      * Call a merchant.
@@ -529,5 +541,179 @@ class MerchantService
         }
 
         return false;
+    }
+
+    /**
+     * Compute the daily production resource packs offered in "Get more resources".
+     *
+     * @return array<string, mixed>
+     */
+    public static function getDailyProductionPackages(PlayerService $player): array
+    {
+        $hourlyMetal = 0.0;
+        $hourlyCrystal = 0.0;
+        $hourlyDeuterium = 0.0;
+
+        foreach ($player->planets->all() as $planet) {
+            if ($planet->isPlanet()) {
+                $hourlyMetal += $planet->getMetalProductionPerHour();
+                $hourlyCrystal += $planet->getCrystalProductionPerHour();
+                $hourlyDeuterium += $planet->getDeuteriumProductionPerHour();
+            }
+        }
+
+        $dailyAmounts = [
+            'metal' => max(self::DAILY_PACK_MIN_AMOUNT, (int) floor($hourlyMetal * 24)),
+            'crystal' => max(self::DAILY_PACK_MIN_AMOUNT, (int) floor($hourlyCrystal * 24)),
+            'deuterium' => max(self::DAILY_PACK_MIN_AMOUNT, (int) floor($hourlyDeuterium * 24)),
+        ];
+
+        $basePrices = [
+            'metal' => max(self::DAILY_PACK_MIN_DM_COST, min(120000, (int) round($dailyAmounts['metal'] / 20))),
+            'crystal' => max(self::DAILY_PACK_MIN_DM_COST, min(120000, (int) round($dailyAmounts['crystal'] / 12))),
+            'deuterium' => max(self::DAILY_PACK_MIN_DM_COST, min(120000, (int) round($dailyAmounts['deuterium'] / 8))),
+        ];
+
+        $currentPlanet = $player->planets->current();
+        $freeStorage = [
+            'metal' => max(0, (int) floor($currentPlanet->metalStorage()->get() - $currentPlanet->metal()->get())),
+            'crystal' => max(0, (int) floor($currentPlanet->crystalStorage()->get() - $currentPlanet->crystal()->get())),
+            'deuterium' => max(0, (int) floor($currentPlanet->deuteriumStorage()->get() - $currentPlanet->deuterium()->get())),
+        ];
+
+        $packages = [];
+        $singleSpecs = [
+            'pack_metal' => ['metal'],
+            'pack_crystal' => ['crystal'],
+            'pack_deuterium' => ['deuterium'],
+            'pack_all' => ['metal', 'crystal', 'deuterium'],
+        ];
+
+        foreach ($singleSpecs as $uuid => $resList) {
+            $isBundle = ($uuid === 'pack_all');
+            $amounts = [];
+            $prices = [];
+            $isResourceCapped = [];
+            $isCapped = false;
+            $totalCost = 0;
+
+            foreach ($resList as $res) {
+                $amount = $dailyAmounts[$res];
+                $price = $isBundle
+                    ? max(self::DAILY_PACK_MIN_DM_COST, (int) round($basePrices[$res] * 0.9))
+                    : $basePrices[$res];
+                $capped = $amount > $freeStorage[$res];
+                if ($capped) {
+                    $isCapped = true;
+                }
+                $amounts[$res] = $amount;
+                $prices[$res] = $price;
+                $isResourceCapped[$res] = $capped;
+                $totalCost += $price;
+            }
+
+            $packages[$uuid] = [
+                'uuid' => $uuid,
+                'resources' => $resList,
+                'amounts' => $amounts,
+                'prices' => $prices,
+                'total_cost' => $totalCost,
+                'min_cost' => self::DAILY_PACK_MIN_DM_COST,
+                'is_resource_capped' => $isResourceCapped,
+                'is_capped' => $isCapped,
+                'is_buyable' => true,
+            ];
+        }
+
+        return [
+            'daily_amounts' => $dailyAmounts,
+            'free_storage' => $freeStorage,
+            'packages' => $packages,
+        ];
+    }
+
+    /**
+     * Purchase a daily production resource pack with Dark Matter and credit it to the active planet.
+     *
+     * @param array<string, mixed> $userInputAmounts
+     * @return array<string, mixed>
+     */
+    public static function buyDailyProductionPackage(PlayerService $player, string $itemUuid, array $userInputAmounts = []): array
+    {
+        $catalog = self::getDailyProductionPackages($player);
+        $packages = $catalog['packages'];
+
+        if (!isset($packages[$itemUuid])) {
+            throw new Exception(__('t_merchant.pack_invalid'));
+        }
+
+        $package = $packages[$itemUuid];
+        $chosenAmounts = [];
+        $totalCost = 0;
+
+        foreach ($package['resources'] as $res) {
+            $maxAmount = (int) $package['amounts'][$res];
+            $fullPrice = (int) $package['prices'][$res];
+            if (array_key_exists($res, $userInputAmounts)) {
+                $rawAmount = (int) preg_replace('/[^0-9]/', '', (string) $userInputAmounts[$res]);
+                $chosenAmount = max(0, min($maxAmount, $rawAmount));
+            } else {
+                $chosenAmount = $maxAmount;
+            }
+
+            $chosenAmounts[$res] = $chosenAmount;
+            if ($chosenAmount > 0) {
+                $resPrice = (int) round($fullPrice * $chosenAmount / max(1, $maxAmount));
+                if ($resPrice < self::DAILY_PACK_MIN_DM_COST) {
+                    $resPrice = self::DAILY_PACK_MIN_DM_COST;
+                }
+                $totalCost += $resPrice;
+            }
+        }
+
+        if (array_sum($chosenAmounts) <= 0 || $totalCost <= 0) {
+            throw new Exception(__('t_merchant.pack_empty_amount'));
+        }
+
+        $user = $player->getUser();
+        if ($user->dark_matter < $totalCost) {
+            throw new Exception(__('t_merchant.not_enough_dark_matter'));
+        }
+
+        $planet = $player->planets->current();
+        $added = ['metal' => 0, 'crystal' => 0, 'deuterium' => 0];
+
+        DB::transaction(function () use ($user, $planet, $chosenAmounts, $totalCost, $itemUuid, &$added): void {
+            Planet::where('id', $planet->getPlanetId())->lockForUpdate()->firstOrFail();
+            $planet->reloadPlanet();
+
+            $freeMetal = max(0, (int) floor($planet->metalStorage()->get() - $planet->metal()->get()));
+            $freeCrystal = max(0, (int) floor($planet->crystalStorage()->get() - $planet->crystal()->get()));
+            $freeDeut = max(0, (int) floor($planet->deuteriumStorage()->get() - $planet->deuterium()->get()));
+
+            $added['metal'] = min((int) ($chosenAmounts['metal'] ?? 0), $freeMetal);
+            $added['crystal'] = min((int) ($chosenAmounts['crystal'] ?? 0), $freeCrystal);
+            $added['deuterium'] = min((int) ($chosenAmounts['deuterium'] ?? 0), $freeDeut);
+
+            $darkMatterService = resolve(DarkMatterService::class);
+            $darkMatterService->debit(
+                $user,
+                $totalCost,
+                DarkMatterTransactionType::RESOURCE_PURCHASE->value,
+                'Purchased daily production package: ' . $itemUuid
+            );
+
+            $toAdd = new Resources($added['metal'], $added['crystal'], $added['deuterium'], 0);
+            if ($toAdd->any()) {
+                $planet->addResources($toAdd);
+            }
+        }, 5);
+
+        return [
+            'status' => 'success',
+            'message' => __('t_merchant.pack_purchased_success'),
+            'cost' => $totalCost,
+            'added' => $added,
+        ];
     }
 }

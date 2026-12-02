@@ -1,0 +1,11 @@
+{
+    "name": "ogamex/ship-architect",
+    "description": "Ship Architect & Custom Fleet Engineering Studio for OGameX.",
+    "type": "library",
+    "autoload": {
+        "psr-4": {
+            "Modules\\ShipArchitect\\": "app/"
+        }
+    }
+}
+

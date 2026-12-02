@@ -13,6 +13,7 @@
                 <form id="planetMaintenance" class="formValidation"
                       onsubmit="clearField(); $('#newPlanetName').val($('#planetName').val()); ajaxFormSubmit('planetMaintenance', '{{ route('planetabandon.rename') }}', planetRenamed); return false;">
                     <input type="hidden" id="newPlanetName" name="newPlanetName" value="{{ $isMoon ? __('t_ingame.planet_abandon.new_moon_name') : __('t_ingame.planet_abandon.new_planet_name') }}">
+                    <input type="hidden" name="planet_id" value="{{ $currentPlanet->getPlanetId() }}"/>
                     <input type='hidden' name='_token' value='{{ csrf_token() }}'/>
 
                     @if ($isMoon)
@@ -76,6 +77,7 @@
         <tr>
             <td colspan="3">
                 <form id="planetMaintenanceDelete" action="{{ route('planetabandon.abandon.confirm') }}">
+                    <input type="hidden" name="planet_id" value="{{ $currentPlanet->getPlanetId() }}"/>
                     <input type='hidden' name='_token' value='{{ csrf_token() }}'/>
                     <div id="giveUpNotification">
                         @if ($isMoon)

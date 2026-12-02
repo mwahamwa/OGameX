@@ -3,6 +3,7 @@
 namespace OGame\Services;
 
 use Exception;
+use Illuminate\Support\Facades\DB;
 use OGame\Models\DebrisField;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
@@ -82,6 +83,17 @@ class DebrisFieldService
     }
 
     /**
+     * Load an already retrieved DebrisField model instance.
+     *
+     * @param DebrisField $debrisField
+     * @return void
+     */
+    public function loadFromModel(DebrisField $debrisField): void
+    {
+        $this->debrisField = $debrisField;
+    }
+
+    /**
      * Get the coordinates of the debris field.
      */
     public function getCoordinates(): Coordinate
@@ -128,6 +140,45 @@ class DebrisFieldService
         $this->debrisField->metal += $resources->metal->get();
         $this->debrisField->crystal += $resources->crystal->get();
         $this->debrisField->deuterium += $resources->deuterium->get();
+    }
+
+    /**
+     * Atomically append resources to the debris field at the given coordinates inside a transaction.
+     */
+    public function appendResourcesAtomic(Coordinate $coordinates, Resources $resources): void
+    {
+        if (!$resources->any()) {
+            return;
+        }
+
+        $metal = (int) $resources->metal->get();
+        $crystal = (int) $resources->crystal->get();
+        $deuterium = (int) $resources->deuterium->get();
+
+        DB::transaction(function () use ($coordinates, $metal, $crystal, $deuterium): void {
+            $debrisField = DebrisField::where('galaxy', $coordinates->galaxy)
+                ->where('system', $coordinates->system)
+                ->where('planet', $coordinates->position)
+                ->lockForUpdate()
+                ->first();
+
+            if ($debrisField === null) {
+                $debrisField = new DebrisField();
+                $debrisField->galaxy = $coordinates->galaxy;
+                $debrisField->system = $coordinates->system;
+                $debrisField->planet = $coordinates->position;
+                $debrisField->metal = 0;
+                $debrisField->crystal = 0;
+                $debrisField->deuterium = 0;
+            }
+
+            $debrisField->metal += $metal;
+            $debrisField->crystal += $crystal;
+            $debrisField->deuterium += $deuterium;
+            $debrisField->save();
+
+            $this->debrisField = $debrisField;
+        }, 3);
     }
 
     /**
@@ -193,5 +244,21 @@ class DebrisFieldService
 
         $totalDebris = $this->debrisField->metal + $this->debrisField->crystal + $this->debrisField->deuterium;
         return (int) ceil($totalDebris / $recyclerCapacity);
+    }
+
+    /**
+     * Calculate the number of pathfinders needed to recycle the entire debris field (position 16 expeditions).
+     */
+    public function calculateRequiredPathfinders(): int
+    {
+        $pathfinder = ObjectService::getUnitObjectByMachineName('pathfinder');
+        $pathfinderCapacity = $pathfinder->properties->capacity->calculate($this->playerService)->totalValue;
+
+        $totalDebris = $this->debrisField->metal + $this->debrisField->crystal + $this->debrisField->deuterium;
+        if ($totalDebris <= 0 || $pathfinderCapacity <= 0) {
+            return 0;
+        }
+
+        return (int) ceil($totalDebris / $pathfinderCapacity);
     }
 }

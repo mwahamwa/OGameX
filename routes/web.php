@@ -1,25 +1,35 @@
 <?php
 
 use Illuminate\Support\Facades\Route;
+use OGame\Http\Controllers\Admin\ActivityLogsController;
+use OGame\Http\Controllers\Admin\CronTasksController;
 use OGame\Http\Controllers\Admin\DeveloperShortcutsController;
 use OGame\Http\Controllers\Admin\FleetTimingController;
+use OGame\Http\Controllers\Admin\ModulesController;
 use OGame\Http\Controllers\Admin\RulesController as AdminRulesController;
 use OGame\Http\Controllers\Admin\ServerAdministrationController;
 use OGame\Http\Controllers\Admin\ServerSettingsController as AdminServerSettingsController;
+use OGame\Http\Controllers\Admin\UniverseResetController;
 use OGame\Http\Controllers\AllianceController;
 use OGame\Http\Controllers\AllianceDepotController;
+use OGame\Http\Controllers\ArtifactShopController;
 use OGame\Http\Controllers\BuddiesController;
 use OGame\Http\Controllers\ChangeNickController;
 use OGame\Http\Controllers\CharacterClassController;
 use OGame\Http\Controllers\ChatController;
+use OGame\Http\Controllers\CombatSimulatorController;
 use OGame\Http\Controllers\DefenseController;
+use OGame\Http\Controllers\DirectivesController;
+use OGame\Http\Controllers\EmpireController;
 use OGame\Http\Controllers\FacilitiesController;
 use OGame\Http\Controllers\FleetController;
 use OGame\Http\Controllers\FleetEventsController;
 use OGame\Http\Controllers\GalaxyController;
+use OGame\Http\Controllers\HallOfFameController;
 use OGame\Http\Controllers\HighscoreController;
 use OGame\Http\Controllers\JumpGateController;
 use OGame\Http\Controllers\LanguageController;
+use OGame\Http\Controllers\LifeformController;
 use OGame\Http\Controllers\MerchantController;
 use OGame\Http\Controllers\MessagesController;
 use OGame\Http\Controllers\NotesController;
@@ -30,15 +40,17 @@ use OGame\Http\Controllers\PhalanxController;
 use OGame\Http\Controllers\PlanetAbandonController;
 use OGame\Http\Controllers\PlanetMoveController;
 use OGame\Http\Controllers\PremiumController;
+use OGame\Http\Controllers\ProductionQueueController;
+use OGame\Http\Controllers\ProfileController;
 use OGame\Http\Controllers\ResearchController;
 use OGame\Http\Controllers\ResourcesController;
-use OGame\Http\Controllers\RewardsController;
 use OGame\Http\Controllers\RulesController;
 use OGame\Http\Controllers\SearchController;
 use OGame\Http\Controllers\ServerSettingsController;
 use OGame\Http\Controllers\ShipyardController;
 use OGame\Http\Controllers\ShopController;
 use OGame\Http\Controllers\TechtreeController;
+use OGame\Http\Controllers\TwoFactorAuthenticationController;
 
 /*
 |--------------------------------------------------------------------------
@@ -67,6 +79,9 @@ Route::get('/ajax/main/contact', [RulesController::class, 'ajaxContact'])->name(
 Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->group(function () {
     // Overview
     Route::get('/overview', [OverviewController::class, 'index'])->name('overview.index');
+
+    // Empire Overview
+    Route::get('/empire', [EmpireController::class, 'index'])->name('empire.index');
 
     // Resources
     Route::get('/resources', [ResourcesController::class, 'index'])->name('resources.index');
@@ -117,6 +132,24 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     // Techtree
     Route::get('/ajax/techtree', [TechtreeController::class, 'ajax'])->name('techtree.ajax');
 
+    // Lifeforms
+    Route::get('/lifeforms', [LifeformController::class, 'index'])->name('lifeforms.index');
+    Route::get('/lifeforms/buildings', [LifeformController::class, 'buildings'])->name('lifeforms.buildings');
+    Route::match(['get', 'post'], '/lifeforms/buildings/ajax', [LifeformController::class, 'buildingsAjax'])->name('lifeforms.buildings.ajax');
+    Route::post('/lifeforms/buildings/build', [LifeformController::class, 'build'])->name('lifeforms.buildings.build');
+    Route::get('/lifeforms/research', [LifeformController::class, 'research'])->name('lifeforms.research');
+    Route::match(['get', 'post'], '/lifeforms/research/ajax', [LifeformController::class, 'researchAjax'])->name('lifeforms.research.ajax');
+    Route::post('/lifeforms/research/upgrade', [LifeformController::class, 'upgradeTech'])->name('lifeforms.research.upgrade');
+    Route::post('/lifeforms/choose-race', [LifeformController::class, 'chooseRace'])->name('lifeforms.choose-race');
+    Route::post('/lifeforms/research/reroll-random', [LifeformController::class, 'rerollRandom'])->name('lifeforms.research.reroll-random');
+    Route::post('/lifeforms/research/swap-artifacts', [LifeformController::class, 'swapArtifacts'])->name('lifeforms.research.swap-artifacts');
+    Route::post('/lifeforms/research/reset-tier', [LifeformController::class, 'resetTier'])->name('lifeforms.research.reset-tier');
+    Route::get('/lifeforms/bonuses', [LifeformController::class, 'bonuses'])->name('lifeforms.bonuses');
+
+    // Artifact Shop
+    Route::get('/artifact-shop', [ArtifactShopController::class, 'index'])->name('artifactshop.index');
+    Route::post('/artifact-shop/buy', [ArtifactShopController::class, 'buy'])->name('artifactshop.buy');
+
     // Fleet
     Route::get('/fleet', [FleetController::class, 'index'])->name('fleet.index');
     Route::get('/fleet/movement', [FleetController::class, 'movement'])->name('fleet.movement');
@@ -124,6 +157,7 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::post('/ajax/fleet/dispatch/check-target', [FleetController::class, 'dispatchCheckTarget'])->name('fleet.dispatch.checktarget');
     Route::post('/ajax/fleet/dispatch/send-fleet', [FleetController::class, 'dispatchSendFleet'])->name('fleet.dispatch.sendfleet');
     Route::post('/ajax/fleet/dispatch/send-mini-fleet', [FleetController::class, 'dispatchSendMiniFleet'])->name('fleet.dispatch.sendminifleet');
+    Route::post('/ajax/fleet/dispatch/recycle-all-debris', [FleetController::class, 'recycleAllDebris'])->name('fleet.dispatch.recyclealldebris');
     Route::post('/ajax/fleet/dispatch/recall-fleet', [FleetController::class, 'dispatchRecallFleet'])->name('fleet.dispatch.recallfleet');
     Route::post('/ajax/fleet/tactical-retreat', [FleetController::class, 'updateTacticalRetreat'])->name('fleet.tacticalretreat');
 
@@ -138,6 +172,10 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::post('/ajax/fleet/templates', [FleetController::class, 'saveTemplate'])->name('fleet.templates.store');
     Route::delete('/ajax/fleet/templates/{id}', [FleetController::class, 'deleteTemplate'])->name('fleet.templates.delete');
 
+    // Combat Simulator
+    Route::get('/simulator', [CombatSimulatorController::class, 'index'])->name('simulator.index');
+    Route::post('/ajax/simulator/simulate', [CombatSimulatorController::class, 'simulate'])->name('simulator.simulate');
+
     Route::get('/ajax/fleet/eventbox/fetch', [FleetEventsController::class, 'fetchEventBox'])->name('fleet.eventbox.fetch');
     Route::get('/ajax/fleet/eventlist/fetch', [FleetEventsController::class, 'fetchEventList'])->name('fleet.eventlist.fetch');
     Route::post('/ajax/fleet/eventlist/checkevents', [FleetEventsController::class, 'checkEvents'])->name('fleet.eventlist.checkevents');
@@ -145,11 +183,15 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     // Galaxy
     Route::get('/galaxy', [GalaxyController::class, 'index'])->name('galaxy.index');
     Route::post('/ajax/galaxy', [GalaxyController::class, 'ajax'])->name('galaxy.ajax');
+    Route::post('/ajax/galaxy/discover', [GalaxyController::class, 'discover'])->name('galaxy.discover');
+    Route::post('/ajax/galaxy/discover-system', [GalaxyController::class, 'discoverSystem'])->name('galaxy.discover-system');
+    Route::post('/ajax/galaxy/spy-system', [GalaxyController::class, 'spySystem'])->name('galaxy.spy-system');
     Route::get('/overlay/galaxy/missile-attack', [GalaxyController::class, 'missileAttackOverlay'])->name('galaxy.missile-attack.overlay');
     Route::post('/ajax/galaxy/missile-attack', [GalaxyController::class, 'missileAttack'])->name('galaxy.missile-attack');
 
     // Phalanx
     Route::post('/ajax/phalanx/scan', [PhalanxController::class, 'scan'])->name('phalanx.scan');
+    Route::post('/ajax/phalanx/scan-system', [PhalanxController::class, 'scanSystem'])->name('phalanx.scan-system');
 
     // Jump Gate
     Route::get('/ajax/jumpgate', [JumpGateController::class, 'index'])->name('jumpgate.index');
@@ -162,16 +204,15 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
 
     // Messages
     Route::get('/messages', [MessagesController::class, 'index'])->name('messages.index');
-    // For handling message delete requests
     Route::post('/messages', [MessagesController::class, 'post'])->name('messages.post');
-    // For handling tab change AJAX requests
     Route::get('/ajax/messages', [MessagesController::class, 'ajaxGetTabContents'])->name('messages.ajax.gettabcontents');
-    // For handling individual message AJAX requests by ID
     Route::get('/ajax/messages/{messageId}', [MessagesController::class, 'ajaxGetMessage'])->name('messages.ajax.getmessage');
+    Route::get('/overlay/messages/share/{messageId}', [MessagesController::class, 'shareOverlay'])->name('messages.share.overlay');
 
     // Misc
     Route::get('/merchant', [MerchantController::class, 'index'])->name('merchant.index');
     Route::get('/merchant/resource-market', [MerchantController::class, 'resourceMarket'])->name('merchant.resource-market');
+    Route::post('/merchant/buy-resources', [MerchantController::class, 'buyResources'])->name('merchant.buy-resources');
     Route::get('/merchant/market/{type}', [MerchantController::class, 'showMarket'])->name('merchant.market');
     Route::post('/merchant/call', [MerchantController::class, 'callMerchant'])->name('merchant.call');
     Route::post('/merchant/trade', [MerchantController::class, 'executeTrade'])->name('merchant.trade');
@@ -179,6 +220,11 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::get('/merchant/scrap', [MerchantController::class, 'scrap'])->name('merchant.scrap');
     Route::post('/merchant/scrap/bargain', [MerchantController::class, 'scrapBargain'])->name('merchant.scrap.bargain');
     Route::post('/merchant/scrap/execute', [MerchantController::class, 'scrapExecute'])->name('merchant.scrap.execute');
+    Route::get('/merchant/auctioneer', [MerchantController::class, 'auctioneer'])->name('merchant.auctioneer');
+    Route::post('/merchant/auctioneer/bid', [MerchantController::class, 'bidAuctioneer'])->name('merchant.auctioneer.bid');
+    Route::get('/merchant/import-export', [MerchantController::class, 'importExport'])->name('merchant.import-export');
+    Route::post('/merchant/import-export/buy', [MerchantController::class, 'buyImportExport'])->name('merchant.import-export.buy');
+    Route::post('/merchant/import-export/reroll', [MerchantController::class, 'rerollImportExport'])->name('merchant.import-export.reroll');
 
     Route::get('/alliance', [AllianceController::class, 'index'])->name('alliance.index');
     Route::get('/alliance/apply/{alliance_id}', [AllianceController::class, 'showApplicationForm'])->name('alliance.application.form');
@@ -189,6 +235,7 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::get('/ajax/alliance/broadcast', [AllianceController::class, 'ajaxBroadcast'])->name('alliance.ajax.broadcast');
     Route::get('/ajax/alliance/applications', [AllianceController::class, 'ajaxApplications'])->name('alliance.ajax.applications');
     Route::get('/ajax/alliance/classes', [AllianceController::class, 'ajaxClasses'])->name('alliance.ajax.classes');
+    Route::post('/ajax/alliance/classes/select', [AllianceController::class, 'selectClass'])->name('alliance.classes.select');
     Route::get('/ajax/alliance/new-application', [AllianceController::class, 'ajaxNewApplication'])->name('alliance.ajax.new-application');
     Route::get('/ajax/alliance/handle-application/{alliance_id}', [AllianceController::class, 'ajaxHandleApplication'])->name('alliance.ajax.handleapplication');
     Route::post('/alliance/store', [AllianceController::class, 'store'])->name('alliance.store');
@@ -198,9 +245,17 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::post('/alliance/members/kick', [AllianceController::class, 'kickMemberAction'])->name('alliance.members.kick');
     Route::post('/alliance/members/assign-rank', [AllianceController::class, 'assignRankAction'])->name('alliance.members.assign-rank');
     Route::post('/alliance/text/update', [AllianceController::class, 'updateAllianceText'])->name('alliance.text.update');
+    Route::post('/alliance/war/declare', [AllianceController::class, 'declareWar'])->name('alliance.war.declare');
+    Route::post('/alliance/war/ceasefire', [AllianceController::class, 'requestCeasefire'])->name('alliance.war.ceasefire');
+    Route::post('/alliance/pact/propose', [AllianceController::class, 'proposePact'])->name('alliance.pact.propose');
+    Route::post('/alliance/pact/accept', [AllianceController::class, 'acceptPact'])->name('alliance.pact.accept');
+    Route::post('/alliance/beacon/deploy', [AllianceController::class, 'deployBeacon'])->name('alliance.beacon.deploy');
 
-    Route::get('/premium', [PremiumController::class, 'index'])->name('premium.index');
+    // Tournament & Seasonal Leagues
+
     Route::get('/shop', [ShopController::class, 'index'])->name('shop.index');
+    Route::post('/shop/buy', [ShopController::class, 'buy'])->name('shop.buy');
+    Route::post('/shop/activate', [ShopController::class, 'activate'])->name('shop.activate');
 
     // Character Class
     Route::get('/characterclass', [CharacterClassController::class, 'index'])->name('characterclass.index');
@@ -209,9 +264,19 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
 
     Route::get('/options', [OptionsController::class, 'index'])->name('options.index');
     Route::post('/options', [OptionsController::class, 'save'])->name('options.save');
+    Route::post('/ajax/options/change-setting', [OptionsController::class, 'ajaxChangeSetting'])->name('options.ajax.change-setting');
+    Route::post('/options/two-factor/enable', [TwoFactorAuthenticationController::class, 'enable'])->name('options.two-factor.enable');
+    Route::post('/options/two-factor/confirm', [TwoFactorAuthenticationController::class, 'confirm'])->name('options.two-factor.confirm');
+    Route::post('/options/two-factor/disable', [TwoFactorAuthenticationController::class, 'disable'])->name('options.two-factor.disable');
+    Route::get('/options/two-factor/recovery-codes', [TwoFactorAuthenticationController::class, 'recoveryCodes'])->name('options.two-factor.recovery-codes');
+    Route::post('/options/two-factor/recovery-codes', [TwoFactorAuthenticationController::class, 'regenerateRecoveryCodes'])->name('options.two-factor.regenerate-recovery-codes');
 
     Route::get('/highscore', [HighscoreController::class, 'index'])->name('highscore.index');
     Route::post('/ajax/highscore', [HighscoreController::class, 'ajax'])->name('highscore.ajax');
+
+    // Hall of Fame & Combat Statistics
+    Route::get('/hall-of-fame', [HallOfFameController::class, 'index'])->name('halloffame.index');
+    Route::get('/hall-of-fame/{id}', [HallOfFameController::class, 'show'])->name('halloffame.show');
 
     Route::impersonate();
 
@@ -222,6 +287,7 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::post('/chat/more', [ChatController::class, 'loadMore'])->name('chat.more');
     Route::post('/chat/read', [ChatController::class, 'markRead'])->name('chat.read');
     Route::post('/chat/visibility', [ChatController::class, 'toggleVisibility'])->name('chat.visibility');
+    Route::post('/chat/report', [ChatController::class, 'reportMessage'])->name('chat.report');
 
     Route::get('/buddies', [BuddiesController::class, 'index'])->name('buddies.index');
     Route::post('/buddies', [BuddiesController::class, 'post'])->name('buddies.post');
@@ -231,7 +297,11 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::post('/buddies/unignore', [BuddiesController::class, 'unignorePlayer'])->name('buddies.unignore');
     Route::get('/buddies/online', [BuddiesController::class, 'getOnlineBuddies'])->name('buddies.online');
 
-    Route::get('/rewards', [RewardsController::class, 'index'])->name('rewards.index');
+    Route::get('/productionqueue', [ProductionQueueController::class, 'index'])->name('productionqueue.index');
+    Route::get('/rewards', [ProductionQueueController::class, 'index'])->name('rewards.index');
+    Route::get('/directives/layer', [DirectivesController::class, 'layer'])->name('directives.layer');
+    Route::match(['get', 'post'], '/directives/action', [DirectivesController::class, 'action'])->name('directives.action');
+    Route::get('/directives', [DirectivesController::class, 'index'])->name('directives.index');
     Route::get('/planet-move', [PlanetMoveController::class, 'index'])->name('planetMove.index');
     Route::post('/ajax/planet-move', [PlanetMoveController::class, 'move'])->name('planetMove.move');
     Route::get('/ajax/planet-move/cancel', [PlanetMoveController::class, 'cancel'])->name('planetMove.cancel');
@@ -255,10 +325,25 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::get('/overlay/payment/iframe', [PaymentController::class, 'iframe'])->name('payment.iframesrc');
 
     Route::get('/overlay/server-settings', [ServerSettingsController::class, 'overlay'])->name('serversettings.overlay');
+
+    Route::get('/premium', [PremiumController::class, 'index'])->name('premium.index');
+    Route::get('ajax/premium', [PremiumController::class, 'ajax'])->name('premium.ajax');
+    Route::post('/premium/hire', [PremiumController::class, 'hire'])->name('premium.hire');
+    Route::post('/premium/hire-pack', [PremiumController::class, 'hirePack'])->name('premium.hirePack');
+
+    // Player Profile & Achievements (Phase 2)
+    Route::get('/profile', [ProfileController::class, 'index'])->name('profile.index');
+    Route::get('/profile/{id}', [ProfileController::class, 'show'])->name('profile.show');
+    Route::post('/profile/set-title', [ProfileController::class, 'setTitle'])->name('profile.setTitle');
+    Route::post('/profile/set-badge', [ProfileController::class, 'setBadge'])->name('profile.setBadge');
 });
 
 // Group: all logged in pages:
 Route::middleware(['auth', 'globalgame', 'locale', 'admin'])->group(function () {
+    // Universe Reset
+    Route::get('/admin/reset-universe', [UniverseResetController::class, 'index'])->name('admin.reset-universe.index');
+    Route::post('/admin/reset-universe', [UniverseResetController::class, 'reset'])->name('admin.reset-universe.execute');
+
     // Server settings
     Route::get('/admin/server-settings', [AdminServerSettingsController::class, 'index'])->name('admin.serversettings.index');
     Route::post('/admin/server-settings', [AdminServerSettingsController::class, 'update'])->name('admin.serversettings.update');
@@ -273,6 +358,18 @@ Route::middleware(['auth', 'globalgame', 'locale', 'admin'])->group(function () 
     Route::post('/admin/fleet-timing/fast-forward-all', [FleetTimingController::class, 'fastForwardAll'])->name('admin.fleettiming.fast-forward-all');
     Route::post('/admin/fleet-timing/reduce', [FleetTimingController::class, 'reduceTime'])->name('admin.fleettiming.reduce');
 
+    // Activity logs (constructions, fleets, research)
+    Route::get('/admin/activity-logs', [ActivityLogsController::class, 'index'])->name('admin.activitylogs.index');
+
+    // Modules management
+    Route::get('/admin/modules', [ModulesController::class, 'index'])->name('admin.modules.index');
+    Route::post('/admin/modules/toggle', [ModulesController::class, 'toggle'])->name('admin.modules.toggle');
+
+    // Cron / scheduled task management
+    Route::get('/admin/cron-tasks', [CronTasksController::class, 'index'])->name('admin.crontasks.index');
+    Route::post('/admin/cron-tasks/run', [CronTasksController::class, 'run'])->name('admin.crontasks.run');
+    Route::post('/admin/cron-tasks/toggle', [CronTasksController::class, 'toggle'])->name('admin.crontasks.toggle');
+
     // Server administration (multi-account detection, bans)
     Route::get('/admin/server-administration', [ServerAdministrationController::class, 'index'])->name('admin.server-administration.index');
     Route::post('/admin/server-administration/ban', [ServerAdministrationController::class, 'ban'])->name('admin.server-administration.ban');
@@ -281,9 +378,11 @@ Route::middleware(['auth', 'globalgame', 'locale', 'admin'])->group(function () 
     Route::post('/admin/server-administration/dismiss', [ServerAdministrationController::class, 'dismiss'])->name('admin.server-administration.dismiss');
     Route::post('/admin/server-administration/clear-cache', [ServerAdministrationController::class, 'clearCache'])->name('admin.server-administration.clear-cache');
     Route::post('/admin/server-administration/attack-block', [ServerAdministrationController::class, 'saveAttackBlock'])->name('admin.server-administration.attack-block');
+    Route::post('/admin/server-administration/broadcast', [ServerAdministrationController::class, 'broadcastMessage'])->name('admin.server-administration.broadcast');
     Route::post('/admin/server-administration/stuck-missions/settings', [ServerAdministrationController::class, 'saveStuckMissionSettings'])->name('admin.server-administration.stuck-missions.settings');
     Route::post('/admin/server-administration/stuck-missions/process', [ServerAdministrationController::class, 'processStuckMission'])->name('admin.server-administration.stuck-missions.process');
     Route::post('/admin/server-administration/stuck-missions/recover-homeworld', [ServerAdministrationController::class, 'recoverStuckMissionToHomeworld'])->name('admin.server-administration.stuck-missions.recover-homeworld');
+    Route::post('/admin/server-administration/chat-report/dismiss', [ServerAdministrationController::class, 'dismissChatReport'])->name('admin.server-administration.chat-report.dismiss');
 
     // Developer shortcuts
     Route::get('/admin/developer-shortcuts', [DeveloperShortcutsController::class, 'index'])->name('admin.developershortcuts.index');

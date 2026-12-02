@@ -5,10 +5,24 @@ namespace OGame\Http\Controllers;
 use Exception;
 use Illuminate\Http\JsonResponse;
 use Illuminate\View\View;
+use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
 
 class PlanetAbandonController extends OGameController
 {
+    /**
+     * Resolve the explicitly requested planet if owned by the player, falling back to current planet.
+     */
+    private function resolveTargetPlanet(PlayerService $player): PlanetService
+    {
+        $planetId = (int) request('planet_id', 0);
+        if ($planetId > 0 && $player->planets->planetExistsAndOwnedByPlayer($planetId)) {
+            return $player->planets->getById($planetId);
+        }
+
+        return $player->planets->current();
+    }
+
     /**
      * Returns the planet abandon/rename overlay popup.
      *
@@ -34,10 +48,11 @@ class PlanetAbandonController extends OGameController
     {
         // Get form data
         $planetName = request('newPlanetName');
+        $targetPlanet = $this->resolveTargetPlanet($player);
 
         // Validate planet name
-        if ($player->planets->current()->isValidPlanetName($planetName) === false) {
-            $errorText = $player->planets->current()->isMoon() ? __('t_ingame.planet_abandon.msg_invalid_moon_name') : __('t_ingame.planet_abandon.msg_invalid_planet_name');
+        if ($targetPlanet->isValidPlanetName($planetName) === false) {
+            $errorText = $targetPlanet->isMoon() ? __('t_ingame.planet_abandon.msg_invalid_moon_name') : __('t_ingame.planet_abandon.msg_invalid_planet_name');
 
             return response()->json([
                 'status' => 'error',
@@ -50,9 +65,9 @@ class PlanetAbandonController extends OGameController
         }
 
         // Update planet name
-        $player->planets->current()->setPlanetName($planetName);
+        $targetPlanet->setPlanetName($planetName);
 
-        $successText = $player->planets->current()->isMoon() ? __('t_ingame.planet_abandon.msg_moon_renamed') : __('t_ingame.planet_abandon.msg_planet_renamed');
+        $successText = $targetPlanet->isMoon() ? __('t_ingame.planet_abandon.msg_moon_renamed') : __('t_ingame.planet_abandon.msg_planet_renamed');
 
         // Return JSON response
         return response()->json([
@@ -89,11 +104,7 @@ class PlanetAbandonController extends OGameController
             ]);
         }
 
-        $planetToDelete = $player->planets->current();
-
-        // NOTE: We are abandoning the current planet. If the user has switched to another planet while this popup
-        // is shown or deletion is being processed it is possible that the wrong planet will be deleted.
-        // TODO: pass along planet ID explicitly to avoid this issue.
+        $planetToDelete = $this->resolveTargetPlanet($player);
         $isMoon = $planetToDelete->isMoon();
 
         // Return JSON response to ask user to confirm.
@@ -114,7 +125,6 @@ class PlanetAbandonController extends OGameController
             'password_checked' => true,
             'intent' => route('planetabandon.abandon'),
             'newAjaxToken' => csrf_token(),
-            // TODO: the original code includes "productionBox" key with HTML inside of it, check later if it's needed?
         ]);
     }
 
@@ -130,7 +140,7 @@ class PlanetAbandonController extends OGameController
         // Get form data
         $password = request('password');
 
-        $planetToDelete = $player->planets->current();
+        $planetToDelete = $this->resolveTargetPlanet($player);
         $isMoon = $planetToDelete->isMoon();
 
         // Validate password
@@ -175,7 +185,6 @@ class PlanetAbandonController extends OGameController
                 'okFunction' => 'reloadPage',
             ],
             'newAjaxToken' => csrf_token(),
-            // TODO: the original code includes "productionBox" key with HTML inside of it, check later if it's needed?
         ]);
     }
 }

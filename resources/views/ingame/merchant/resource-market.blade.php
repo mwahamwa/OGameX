@@ -56,14 +56,11 @@
 
                     <div class="big_tabs content ui-tabs ui-corner-all ui-widget ui-widget-content">
                         <ul role="tablist" class="ui-tabs-nav ui-corner-all ui-helper-reset ui-helper-clearfix ui-widget-header">
-                            {{-- TODO: Implement "Get more resources" tab - allows purchasing daily production with dark matter --}}
-                            {{--
-                            <li class="big_tab ui-tabs-tab ui-corner-top ui-state-default ui-tab ui-tabs-active ui-state-active" role="tab" tabindex="0" aria-controls="tabs-buyResource" aria-labelledby="ui-id-7" aria-selected="true" aria-expanded="true">
+                            <li class="big_tab ui-tabs-tab ui-corner-top ui-state-default ui-tab" role="tab" tabindex="-1" aria-controls="tabs-buyResource" aria-labelledby="ui-id-7" aria-selected="false" aria-expanded="false">
                                 <a href="#tabs-buyResource" role="presentation" tabindex="-1" class="ui-tabs-anchor" id="ui-id-7">
-                                    @lang('Get more resources')
+                                    {{ __('t_merchant.get_more_resources') }}
                                 </a>
                             </li>
-                            --}}
                             <li class="big_tab ui-tabs-tab ui-corner-top ui-state-default ui-tab ui-tabs-active ui-state-active" role="tab" tabindex="0" aria-controls="tabs-changeResource" aria-labelledby="ui-id-8" aria-selected="true" aria-expanded="true">
                                 <a href="#tabs-changeResource" class="ipiHintable ui-tabs-anchor" data-ipi-hint="ipiTraderResourcesExchange" role="presentation" tabindex="-1" id="ui-id-8">
                                     {{ __('t_merchant.exchange_resources') }}
@@ -71,49 +68,87 @@
                             </li>
                         </ul>
 
-                        {{-- TODO: Implement "Get more resources" tab content --}}
-                        {{-- Allows players to purchase up to one daily production of resources with dark matter --}}
-                        {{-- Features: --}}
-                        {{--   - Individual resource purchase (metal, crystal, deuterium) --}}
-                        {{--   - All resources bundle purchase --}}
-                        {{--   - Adjustable amounts (up to daily production) --}}
-                        {{--   - Storage capacity validation --}}
-                        {{--   - Dynamic dark matter cost calculation --}}
-                        {{--   - Minimum 10,000 resources if daily production is lower --}}
-                        {{-- Tab switching handled by JavaScript (lines 181-194) --}}
-                        {{--
-                        <div id="tabs-buyResource" class="big_tab_content ui-tabs-panel ui-corner-bottom ui-widget-content" aria-labelledby="ui-id-7" role="tabpanel" aria-hidden="false" style="">
+                        <div id="tabs-buyResource" class="big_tab_content ui-tabs-panel ui-corner-bottom ui-widget-content" aria-labelledby="ui-id-7" role="tabpanel" aria-hidden="true" style="display: none;">
                             <div class="teaser_txt">
-                                <h2>@lang('Buy a daily production directly from the merchant')</h2>
-                                <p>@lang('Here you can have the resource storage of your planets directly refilled by up to one daily production.')</p>
+                                <h2>{{ __('t_merchant.buy_daily_production') }}</h2>
+                                <p>{{ __('t_merchant.daily_production_desc') }}</p>
                             </div>
 
                             <div class="content_inner buy_resources productionBasedPackages" data-dark-matter="{!! $darkMatter !!}">
                                 <div class="fill_resource">
-                                    <p style="text-align: center; padding: 40px; color: #6f9fc8;">
-                                        <strong>TODO: Implementation pending</strong><br><br>
-                                        This feature will allow you to purchase resources with dark matter.<br>
-                                        Features to implement:<br>
-                                        - Individual resource purchase (metal, crystal, deuterium)<br>
-                                        - All resources bundle purchase<br>
-                                        - Adjustable amounts (up to daily production)<br>
-                                        - Storage capacity validation<br>
-                                        - Dynamic dark matter cost calculation<br>
-                                        - Minimum 10,000 resources if daily production is lower
-                                    </p>
+                                    @php
+                                        $packages = $productionPackages['packages'] ?? [];
+                                        $dailyAmounts = $productionPackages['daily_amounts'] ?? ['metal' => 10000, 'crystal' => 10000, 'deuterium' => 10000];
+                                    @endphp
+                                    @foreach (['pack_metal', 'pack_crystal', 'pack_deuterium', 'pack_all'] as $packUuid)
+                                        @php
+                                            $pkg = $packages[$packUuid] ?? null;
+                                            if ($pkg === null) {
+                                                continue;
+                                            }
+                                            $isBundle = ($packUuid === 'pack_all');
+                                            $hasSufficientDm = $darkMatter >= $pkg['total_cost'] ? 1 : 0;
+                                        @endphp
+                                        <div class="fillup roundBox {{ $isBundle ? 'allLocalResources' : '' }}" data-itemuuid="{{ $packUuid }}">
+                                            <div class="fillup_txt">
+                                                <span>
+                                                    @if ($isBundle)
+                                                        {{ __('t_merchant.pack_all_title') }}
+                                                    @else
+                                                        {{ __('t_merchant.' . $pkg['resources'][0]) }}
+                                                    @endif
+                                                </span>
+                                            </div>
+                                            <div style="display: flex; justify-content: center; flex-wrap: nowrap;">
+                                                @foreach ($pkg['resources'] as $resType)
+                                                    @php
+                                                        $resAmount = $pkg['amounts'][$resType];
+                                                        $resPrice = $pkg['prices'][$resType];
+                                                        $resCapped = !empty($pkg['is_resource_capped'][$resType]);
+                                                    @endphp
+                                                    <div class="resource_box">
+                                                        <div class="resource_img {{ $resType }}"></div>
+                                                        <div class="resource_name {{ $resCapped ? 'overmark' : '' }}">
+                                                            <input type="text"
+                                                                   class="checkThousandSeparator hideNumberSpin"
+                                                                   value="{{ number_format($resAmount, 0, ',', '.') }}"
+                                                                   data-resource-type="{{ $resType }}"
+                                                                   data-original="{{ $resAmount }}"
+                                                                   data-daily-production="{{ $dailyAmounts[$resType] }}"
+                                                                   data-original-price="{{ $resPrice }}">
+                                                        </div>
+                                                    </div>
+                                                @endforeach
+                                            </div>
+                                            <div class="fillup_cost">
+                                                <span class="premium_txt {{ $hasSufficientDm ? '' : 'overmark' }}">{{ number_format($pkg['total_cost'], 0, ',', '.') }}</span> {{ __('t_merchant.dark_matter') }}
+                                            </div>
+                                            <div class="btn_wrap">
+                                                <a role="button"
+                                                   class="btn_blue"
+                                                   data-itemuuid="{{ $packUuid }}"
+                                                   data-premium-costs="{{ $pkg['total_cost'] }}"
+                                                   data-min-premium-costs="{{ $pkg['min_cost'] }}"
+                                                   data-sufficient-dark-matter="{{ $hasSufficientDm }}"
+                                                   data-is-capped="{{ $pkg['is_capped'] ? 1 : 0 }}"
+                                                   data-production-lowered="0">
+                                                    {{ __('t_merchant.pack_fill_up') }}
+                                                </a>
+                                            </div>
+                                        </div>
+                                    @endforeach
                                 </div>
                                 <div class="clearfloat"></div>
                                 <div class="roundBox hints">
-                                    <h2>@lang('Notices:')</h2>
+                                    <h2>{{ __('t_merchant.notices') }}</h2>
                                     <ul class="ListLinks">
-                                        <li>@lang('You are offered a maximum of one complete daily production equal to the total production of all your planets by default.')</li>
-                                        <li>@lang('If your daily production of a resource is less than 10000, you will be offered at least this amount.')</li>
-                                        <li>@lang('You must have enough free storage capacity on the active planet or moon for the purchased resources. Otherwise the surplus resources are lost.')</li>
+                                        <li>{{ __('t_merchant.notice_max_production') }}</li>
+                                        <li>{{ __('t_merchant.notice_min_amount') }}</li>
+                                        <li>{{ __('t_merchant.notice_storage_capacity') }}</li>
                                     </ul>
                                 </div>
                             </div>
                         </div>
-                        --}}
 
                         <div id="tabs-changeResource" class="big_tab_content ui-tabs-panel ui-corner-bottom ui-widget-content" aria-labelledby="ui-id-8" role="tabpanel" aria-hidden="false" style="">
 
@@ -179,7 +214,25 @@
 
 
     <script type="text/javascript">
+        var buyResourcesLink = @json(route('merchant.buy-resources'));
+        var loca = Object.assign(typeof loca !== 'undefined' ? loca : {}, {
+            buyNow: @json(__('t_merchant.pack_buy_now')),
+            getDM: @json(__('t_merchant.pack_get_dm')),
+            fillUpResource: @json(__('t_merchant.pack_fill_up')),
+            error: @json(__('t_merchant.error_occurred')),
+            warnCapped: @json(__('t_merchant.pack_warn_capped')),
+            warnProductionLowered: @json(__('t_merchant.pack_warn_lowered')),
+            yes: @json(__('t_ingame.shared.yes')),
+            no: @json(__('t_ingame.shared.no'))
+        });
+        function redirectBuyPremium() {
+            window.location.href = @json(route('payment.overlay'));
+        }
+
         $(document).ready(function() {
+            if (typeof initBuyResources === 'function') {
+                initBuyResources();
+            }
             var selectedResource = {!! $activeMerchant ? "'" . $activeMerchant['type'] . "'" : 'null' !!};
             var activeMerchantType = {!! $activeMerchant ? "'" . $activeMerchant['type'] . "'" : 'null' !!};
 

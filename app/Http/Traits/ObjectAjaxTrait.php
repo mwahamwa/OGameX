@@ -8,9 +8,11 @@ use Illuminate\Http\Request;
 use OGame\Facades\AppUtil;
 use OGame\GameObjects\Models\Abstracts\GameObject;
 use OGame\GameObjects\Models\Enums\GameObjectType;
+use OGame\Models\BuildingQueue;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
+use Throwable;
 
 trait ObjectAjaxTrait
 {
@@ -26,12 +28,16 @@ trait ObjectAjaxTrait
     {
         $planet = $player->planets->current();
 
-        $object_id = $request->input('technology');
+        $object_id = $request->input('technology') ?: $request->input('object_id');
         if (empty($object_id)) {
-            throw new Exception('No object ID provided.');
+            return response()->json(['error' => 'No object ID provided.'], 400);
         }
 
-        $object = ObjectService::getObjectById($object_id);
+        try {
+            $object = ObjectService::getObjectById((int) $object_id);
+        } catch (Throwable) {
+            return response()->json(['error' => 'Object not found.'], 404);
+        }
 
         $current_level = 0;
         if ($object->type == GameObjectType::Research) {
@@ -128,9 +134,14 @@ trait ObjectAjaxTrait
 
         $useProductionEnergy = in_array($object->machine_name, ['terraformer', 'space_dock']);
         $enough_resources = $planet->hasResources($price, $useProductionEnergy);
+        $time_until_resources = null;
+        $time_until_resources_formatted = null;
+        if (!$enough_resources) {
+            $time_until_resources = $planet->getTimeUntilResourcesAvailable($price, $useProductionEnergy);
+            $time_until_resources_formatted = $time_until_resources !== null ? AppUtil::formatTimeDuration($time_until_resources) : null;
+        }
 
         // Storage capacity bar
-        // TODO: implement storage in new structure.
         $storage = !empty($object->storage);
         $current_storage = 0;
         $max_storage = 0;
@@ -220,46 +231,35 @@ trait ObjectAjaxTrait
 
         if (($object->type === GameObjectType::Building || $object->type === GameObjectType::Station) && $current_level > 0) {
             try {
-                // Check if there are upgrades in queue for this building
-                // If so, calculate downgrade price based on the target level after upgrades complete
-                $max_target_level = $current_level;
+                // Check if there are upgrades or downgrades in queue for this building
+                // Calculate target level after all queue items for this building complete
+                $level_after_queue = $current_level;
                 // @phpstan-ignore-next-line - method_exists check is needed for different queue service types
                 if (method_exists($this->queue, 'retrieveQueueItems')) {
                     $queue_items = $this->queue->retrieveQueueItems($planet);
                     foreach ($queue_items as $item) {
                         $item_object = ObjectService::getObjectById($item->object_id);
-                        if ($item_object->machine_name === $object->machine_name && !($item->is_downgrade ?? false)) {
-                            // This is an upgrade for this building
-                            if ($item->object_level_target > $max_target_level) {
-                                $max_target_level = $item->object_level_target;
-                            }
+                        if ($item instanceof BuildingQueue && $item_object->machine_name === $object->machine_name) {
+                            $level_after_queue = $item->object_level_target;
                         }
                     }
                 }
 
-                // Calculate downgrade price based on the highest target level (after all upgrades)
-                $downgrade_target_level = $max_target_level - 1;
-                $downgrade_price = ObjectService::getObjectDowngradePrice($object->machine_name, $planet, $max_target_level);
+                if ($level_after_queue > 0) {
+                    $downgrade_target_level = $level_after_queue - 1;
+                    $downgrade_price = ObjectService::getObjectDowngradePrice($object->machine_name, $planet, $level_after_queue);
+                    $downgrade_duration = $planet->getBuildingDowngradeTime($object->machine_name, $level_after_queue);
+                    $downgrade_duration_formatted = AppUtil::formatTimeDuration($downgrade_duration);
+                    $can_downgrade = ObjectService::canDowngradeBuilding($object->machine_name, $planet);
+                } else {
+                    $can_downgrade = false;
+                }
 
-                // Calculate duration based on the target level
-                // We need to create a temporary planet service with the target level to calculate duration
-                $downgrade_duration = $planet->getBuildingDowngradeTime($object->machine_name, $max_target_level);
-                $downgrade_duration_formatted = AppUtil::formatTimeDuration($downgrade_duration);
-
-                // Get Ion technology level and calculate bonus
-                // Ion Technology reduces teardown cost by 4% per level
                 $player = $planet->getPlayer();
                 if ($player !== null) {
                     $ion_technology_level = $player->getResearchLevel('ion_technology');
                     $ion_technology_bonus = $ion_technology_level * 4; // Percentage (e.g., level 24 = 96%)
                 }
-
-                // Check if building can be downgraded
-                $can_downgrade = ObjectService::canDowngradeBuilding($object->machine_name, $planet);
-
-                // Allow downgrade to be queued even if building is currently being upgraded
-                // The downgrade will be processed after the upgrade completes
-                // No need to block based on current building status or queue items
             } catch (Exception $e) {
                 // If downgrade calculation fails, set can_downgrade to false
                 $can_downgrade = false;
@@ -284,6 +284,8 @@ trait ObjectAjaxTrait
             'production_next' => $production_next,
             'energy_difference' => $energy_difference,
             'enough_resources' => $enough_resources,
+            'time_until_resources' => $time_until_resources,
+            'time_until_resources_formatted' => $time_until_resources_formatted,
             'has_requirements' => $object->hasRequirements(),
             'requirements_met' => $requirements_met,
             'character_class_met' => $character_class_met,
@@ -357,7 +359,7 @@ trait ObjectAjaxTrait
             $energyPerUnit = abs($production_next->energy->get() - $production_current->energy->get());
 
             // Append the specific energy value to the description
-            $description .= " A solar satellite produces {$energyPerUnit} energy on this planet.";
+            $description .= ' ' . __('t_resources.solar_satellite.production_description', ['energy' => $energyPerUnit]);
         }
 
         // Special handling for Interplanetary Missiles to show range based on impulse drive level
@@ -367,7 +369,7 @@ trait ObjectAjaxTrait
             $missile_range = $planetPlayer !== null ? $planetPlayer->getMissileRange() : 0;
 
             // Append the specific range value to the description
-            $description .= " Your interplanetary missiles have got a coverage of {$missile_range} systems.";
+            $description .= ' ' . __('t_resources.interplanetary_missile.range_description', ['range' => $missile_range]);
         }
 
         return $description;

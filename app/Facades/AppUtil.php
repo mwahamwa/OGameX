@@ -25,66 +25,98 @@ class AppUtil extends Facade
     }
 
     /**
-     * Format a number with K for thousands and Mn for millions, with one decimal place for thousands
-     * when necessary, and no decimal places for millions.
+     * Get units array for number formatting based on locale.
+     *
+     * @param string|null $locale
+     * @return array<int, string>
+     */
+    protected static function getUnits(string|null $locale = null): array
+    {
+        if ($locale === null) {
+            $locale = (function_exists('app') && app()->bound('translator')) ? app()->getLocale() : 'en';
+        }
+
+        if ($locale === 'fr') {
+            return [
+                1000000000000000 => 'Brd',
+                1000000000000 => 'B',
+                1000000000 => 'Mrd',
+                1000000 => 'Mn',
+            ];
+        }
+
+        return [
+            1000000000000000 => 'Qa',
+            1000000000000 => 'Tr',
+            1000000000 => 'Bn',
+            1000000 => 'Mn',
+        ];
+    }
+
+    /**
+     * Format a number with K for thousands, Mn for millions, Bn/Mrd for billions,
+     * Tr/B for trillions, and Qa/Brd for quadrillions.
      *
      * @param int|float $number
+     * @param string|null $locale
      * @return string
      */
-    public static function formatNumberShort(int|float $number): string
+    public static function formatNumberShort(int|float $number, string|null $locale = null): string
     {
-        if ($number >= 1000000) {
-            // If number is 1,000,000 or higher, format as millions (Mn)
-            return number_format($number / 1000000, 0) . 'Mn';
-        } elseif ($number > 10000) {
-            // If number is greater than 10,000 but less than 1,000,000, round down and format as thousands (K) with no decimal places
-            return number_format(floor($number / 1000), 0) . 'K';
-        } elseif ($number > 1000) {
-            // If number is greater than 1,000 but less than or equal to 10,000, format as thousands (K) with up to 1 decimal place
-            // Avoid rounding up by using floor function after multiplying by 10 and then dividing by 10
-            $thousands = floor(($number / 1000) * 10) / 10;
-            $decimalPlaces = ($number % 1000) == 0 ? 0 : 1; // Use 1 decimal place unless it's an exact thousand
-            return number_format($thousands, $decimalPlaces, ',', '') . 'K';
+        $units = self::getUnits($locale);
+        $abs = abs($number);
+
+        foreach ($units as $threshold => $unit) {
+            if ($abs >= $threshold) {
+                $sign = $number < 0 ? '-' : '';
+                return $sign . number_format($abs / $threshold, 0) . $unit;
+            }
+        }
+
+        if ($abs > 10000) {
+            $sign = $number < 0 ? '-' : '';
+            return $sign . number_format(floor($abs / 1000), 0) . 'K';
+        } elseif ($abs > 1000) {
+            $sign = $number < 0 ? '-' : '';
+            $thousands = floor(($abs / 1000) * 10) / 10;
+            $decimalPlaces = ($abs % 1000) == 0 ? 0 : 1;
+            return $sign . number_format($thousands, $decimalPlaces, ',', '') . 'K';
         } else {
-            // If number is less than 1,000, just return it with no formatting
             return number_format($number, 0, ',', ',');
         }
     }
 
     /**
-     * Format a number above 1 million as "1.000Mn" with three decimal places, and
-     * format numbers between 1,000 and 1 million with commas as thousands separator.
+     * Format a number with up to three decimal places and proper magnitude unit
+     * (Mn, Bn/Mrd, Tr/B, Qa/Brd), and format numbers below 1 million with commas as thousands separator.
      *
      * @param int|float $number
+     * @param string|null $locale
      * @return string
      */
-    public static function formatNumberLong(int|float $number): string
+    public static function formatNumberLong(int|float $number, string|null $locale = null): string
     {
-        if ($number >= 1000000) {
-            // If number is 1,000,000 or higher, format as "1.000Mn" with three decimal places
+        $units = self::getUnits($locale);
+        $abs = abs($number);
 
-            // Divide by 1,000,000 and format with up to 3 decimal places
-            $formattedNumber = number_format($number / 1000000, 3, '.', '');
+        foreach ($units as $threshold => $unit) {
+            if ($abs >= $threshold) {
+                $sign = $number < 0 ? '-' : '';
+                $scaled = $abs / $threshold;
+                $formattedNumber = number_format($scaled, 3, '.', '');
 
-            // If the number is a whole million, no decimals are needed
-            if (floor($number / 1000000) == $number / 1000000) {
-                return floor($number / 1000000) . 'Mn';
+                if (floor($scaled) == $scaled) {
+                    return $sign . floor($scaled) . $unit;
+                }
+
+                $formattedNumber = rtrim($formattedNumber, '0');
+                $formattedNumber = rtrim($formattedNumber, '.');
+
+                return $sign . $formattedNumber . $unit;
             }
-
-            // Remove trailing zeros and the decimal point if it becomes unnecessary
-            $formattedNumber = rtrim($formattedNumber, '0');  // Remove trailing zeros
-            $formattedNumber = rtrim($formattedNumber, '.');  // Remove trailing decimal point if no decimal numbers are left
-
-            return $formattedNumber . 'Mn';
-        } elseif ($number >= 1000) {
-            // If number is 1,000 or higher but less than 1,000,000, format with commas as thousands separator
-            return number_format((int) $number, 0, '.', ',');
-        } else {
-            // If number is less than 1,000, just return it with no formatting.
-            // Use (int) cast (truncation) to match the JS Math.floor behavior in the resource ticker,
-            // preventing float residuals (e.g. 0.7) from rounding up to 1 in the tooltip.
-            return number_format((int) $number, 0, '.', ',');
         }
+
+        return number_format((int) $number, 0, '.', ',');
     }
 
     /**
@@ -96,11 +128,12 @@ class AppUtil extends Facade
      */
     public static function formatTimeDuration(int|float $seconds): string
     {
-        $weeks = floor($seconds / 604800); // 60*60*24*7
-        $days = floor(($seconds % 604800) / 86400); // Remaining seconds divided by number of seconds in a day
-        $hours = floor(($seconds % 86400) / 3600); // Remaining seconds divided by number of seconds in an hour
-        $minutes = floor(($seconds / 60) % 60);
-        $seconds = $seconds % 60;
+        $totalSeconds = max(0, (int) floor($seconds));
+        $weeks = intdiv($totalSeconds, 604800); // 60*60*24*7
+        $days = intdiv($totalSeconds % 604800, 86400); // Remaining seconds divided by number of seconds in a day
+        $hours = intdiv($totalSeconds % 86400, 3600); // Remaining seconds divided by number of seconds in an hour
+        $minutes = intdiv($totalSeconds % 3600, 60);
+        $seconds = $totalSeconds % 60;
 
         $formatted_string = '';
         if ($weeks > 0) {
@@ -127,6 +160,17 @@ class AppUtil extends Facade
     }
 
     /**
+     * Helper method to convert seconds to human-readable duration format.
+     *
+     * @param int|float $seconds
+     * @return string
+     */
+    public static function formatSeconds(int|float $seconds): string
+    {
+        return self::formatTimeDuration($seconds);
+    }
+
+    /**
      * Helper method to convert building/research time from seconds to <time datetime=""> format.
      *
      * @param int|float $seconds
@@ -134,12 +178,12 @@ class AppUtil extends Facade
      */
     public static function formatDateTimeDuration(int|float $seconds): string
     {
-        // TODO: add unittest for this and check what is the expected output for hours/days/weeks.
-        $weeks = floor($seconds / 604800); // 60*60*24*7
-        $days = floor(($seconds % 604800) / 86400); // Remaining seconds divided by number of seconds in a day
-        $hours = floor(($seconds % 86400) / 3600); // Remaining seconds divided by number of seconds in an hour
-        $minutes = floor(($seconds / 60) % 60);
-        $seconds = $seconds % 60;
+        $totalSeconds = max(0, (int) floor($seconds));
+        $weeks = intdiv($totalSeconds, 604800); // 60*60*24*7
+        $days = intdiv($totalSeconds % 604800, 86400); // Remaining seconds divided by number of seconds in a day
+        $hours = intdiv($totalSeconds % 86400, 3600); // Remaining seconds divided by number of seconds in an hour
+        $minutes = intdiv($totalSeconds % 3600, 60);
+        $seconds = $totalSeconds % 60;
 
         $formatted_string = '';
         if ($weeks > 0) {
@@ -185,11 +229,11 @@ class AppUtil extends Facade
         // Convert to lowercase for easier matching.
         $value = strtolower(trim($value));
 
-        // Remove any commas from the number.
-        $value = str_replace(',', '', $value);
+        // Remove any spaces or commas from the number.
+        $value = str_replace([' ', ','], '', $value);
 
         // Match the number and suffix.
-        if (!preg_match('/^(-?\d+\.?\d*)([kmb])?$/', $value, $matches)) {
+        if (!preg_match('/^(-?\d+\.?\d*)(k|m|mn|b|bn|mrd|t|tr|qa|brd)?$/', $value, $matches)) {
             return 0;
         }
 
@@ -199,8 +243,10 @@ class AppUtil extends Facade
         // Apply multiplier based on suffix.
         return (int)match($suffix) {
             'k' => $number * 1000,
-            'm' => $number * 1000000,
-            'b' => $number * 1000000000,
+            'm', 'mn' => $number * 1000000,
+            'b', 'bn', 'mrd' => $number * 1000000000,
+            't', 'tr' => $number * 1000000000000,
+            'qa', 'brd' => $number * 1000000000000000,
             default => $number,
         };
     }

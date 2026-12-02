@@ -20,7 +20,7 @@ class SeedBotDetectionData extends Command
 
     public function handle(): int
     {
-        /** @var Collection<string, User> $users */
+        /** @var Collection<int, User> $users */
         $users = User::where('email', 'like', '%@' . self::EMAIL_DOMAIN)->get()->keyBy('username');
 
         if ($users->isEmpty()) {

@@ -3,11 +3,16 @@
 namespace OGame\Services;
 
 use Exception;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use OGame\Enums\AllianceClass;
 use OGame\GameObjects\Models\Calculations\CalculationType;
+use OGame\GameObjects\Models\Enums\GameObjectType;
+use OGame\Models\Alliance;
 use OGame\Models\BuildingQueue;
 use OGame\Models\FleetMission;
 use OGame\Models\Highscore;
@@ -50,6 +55,22 @@ class PlayerService
      * @var UserTech
      */
     private UserTech $user_tech;
+
+    /** @var array<int, int> */
+    private static array $fleetSlotsInUseCache = [];
+
+    /** @var array<int, int> */
+    private static array $expeditionSlotsInUseCache = [];
+
+    public static function clearFleetSlotCache(int|null $userId = null): void
+    {
+        if ($userId === null) {
+            self::$fleetSlotsInUseCache = [];
+            self::$expeditionSlotsInUseCache = [];
+            return;
+        }
+        unset(self::$fleetSlotsInUseCache[$userId], self::$expeditionSlotsInUseCache[$userId]);
+    }
 
     /**
      * Private local cached general score for this player.
@@ -160,21 +181,6 @@ class PlayerService
     }
 
     /**
-     * Reload the user model from the database.
-     *
-     * @return void
-     */
-    public function refreshUser(): void
-    {
-        $user = User::where('id', $this->user->id)->first();
-        if ($user === null) {
-            throw new RuntimeException('User not found.');
-        }
-
-        $this->user = $user;
-    }
-
-    /**
      * Saves current player object to DB.
      */
     public function save(): void
@@ -237,51 +243,160 @@ class PlayerService
     }
 
     /**
-     * Checks if the player is a newbie.
+     * Checks if the player is a newbie compared to another player.
+     *
+     * Modern OGame newbie protection rules:
+     * - Protection is only active if the player has less than 500,000 general points.
+     * - Ratio is 1:5 (0-50k points) or 1:10 (50k-500k points).
+     * - Protection is lifted if the player is inactive or has outlaw / bandit status.
      *
      * @param PlayerService $comparedTo
      * @return bool
      */
     public function isNewbie(PlayerService $comparedTo): bool
     {
-        // Sanity check: if player is inactive, then they cannot have the newbie status.
+        if ($this->getId() === $comparedTo->getId()) {
+            return false;
+        }
+
+        $settings = resolve(SettingsService::class);
+        if (!$settings->noobProtectionEnabled()) {
+            return false;
+        }
+
+        // Inactive players cannot enjoy newbie protection.
         if ($this->isInactive()) {
+            return false;
+        }
+
+        // Outlaws and bandits lose newbie protection.
+        if ($this->isOutlaw()) {
             return false;
         }
 
         $currentPlayerPoints = $this->getCachedGeneralScore();
         $comparedToPoints = $comparedTo->getCachedGeneralScore();
 
-        // If the current player has less than 20% of points compared to the provided player, then they are considered weak / newbie.
-        if ($currentPlayerPoints < ($comparedToPoints * 0.2)) {
-            return true;
+        // Newbie protection completely ceases at or above 500k points (or configured cutoff).
+        $cutoff = $settings->noobProtectionPoints();
+        if ($currentPlayerPoints >= $cutoff) {
+            return false;
         }
 
-        return false;
+        // Player cannot be a newbie to someone with less or equal points.
+        if ($comparedToPoints <= $currentPlayerPoints) {
+            return false;
+        }
+
+        // Determine protection factor: 1:5 under 50k, 1:10 between 50k and 500k.
+        $factor = $currentPlayerPoints < 50000
+            ? $settings->noobProtectionFactorLow()
+            : $settings->noobProtectionFactorHigh();
+
+        if ($factor <= 0) {
+            return false;
+        }
+
+        return $currentPlayerPoints < ($comparedToPoints / $factor);
     }
 
     /**
-     * Checks if the player is strong.
+     * Checks if this player is considered strong relative to another player.
+     * (i.e. the other player enjoys newbie protection against this player).
      *
      * @param PlayerService $comparedTo
      * @return bool
      */
     public function isStrong(PlayerService $comparedTo): bool
     {
-        // Sanity check: if player is inactive, then they cannot have the newbie status.
-        if ($this->isInactive()) {
-            return false;
+        return $comparedTo->isNewbie($this);
+    }
+
+    /**
+     * Get the player's military score from highscore table.
+     */
+    public function getMilitaryScore(): int
+    {
+        return Highscore::where('player_id', $this->getId())->first()->military ?? 0;
+    }
+
+    /**
+     * Get the player's military rank from highscore table.
+     */
+    public function getMilitaryRank(): int
+    {
+        return Highscore::where('player_id', $this->getId())->first()->military_rank ?? 0;
+    }
+
+    /**
+     * Get the player's honor points.
+     */
+    public function getHonorPoints(): int
+    {
+        return $this->user->getHonorPoints();
+    }
+
+    /**
+     * Add or deduct honor points for this player.
+     */
+    public function addHonorPoints(int $points): void
+    {
+        if ($points === 0) {
+            return;
         }
 
-        $currentPlayerPoints = $this->getCachedGeneralScore();
-        $comparedToPoints = $comparedTo->getCachedGeneralScore();
+        retry(3, function () use ($points): void {
+            if ($points > 0) {
+                User::where('id', $this->getId())->increment('honor_points', $points);
+            } else {
+                User::where('id', $this->getId())->decrement('honor_points', abs($points));
+            }
+        }, 50);
 
-        // If the current player has more than 500% of points compared to the provided player, then they are considered strong.
-        if ($currentPlayerPoints > ($comparedToPoints * 5)) {
-            return true;
-        }
+        $this->user->honor_points = $this->getHonorPoints() + $points;
+    }
 
-        return false;
+    /**
+     * Check if this player is an outlaw / bandit.
+     */
+    public function isOutlaw(): bool
+    {
+        return $this->user->isOutlaw();
+    }
+
+    /**
+     * Check if this player is an honorable target compared to another player (attacker).
+     */
+    public function isHonorableTarget(PlayerService $comparedTo): bool
+    {
+        return app(HonorPointsService::class)->isHonorableCombat($comparedTo, $this);
+    }
+
+    /**
+     * Get the honor rank ID for this player.
+     */
+    public function getHonorRankId(): string|null
+    {
+        $highscore = Highscore::where('player_id', $this->getId())->first();
+        $honorRank = $highscore?->honor_rank;
+
+        return app(HonorPointsService::class)->getHonorRankId($this->getHonorPoints(), $honorRank);
+    }
+
+    /**
+     * Get the CSS class for displaying honor rank icon/badge in Galaxy view.
+     */
+    public function getHonorRankCssClass(): string|null
+    {
+        return app(HonorPointsService::class)->getHonorRankCssClass($this->getHonorRankId());
+    }
+
+    /**
+     * Get the translated title for this player's honor rank.
+     */
+    public function getHonorRankTitle(): string|null
+    {
+        return app(HonorPointsService::class)->getHonorRankTitle($this->getHonorRankId());
     }
 
     /**
@@ -429,6 +544,60 @@ class PlayerService
     }
 
     /**
+     * Get discovery warning preference (true if disabled, false if enabled).
+     *
+     * @return bool
+     */
+    public function getDisableDiscoveryWarning(): bool
+    {
+        return (bool) ($this->user->disable_discovery_warning ?? false);
+    }
+
+    /**
+     * Set discovery warning preference.
+     *
+     * @param bool $disable
+     */
+    public function setDisableDiscoveryWarning(bool $disable): void
+    {
+        $this->user->disable_discovery_warning = $disable;
+    }
+
+    /**
+     * Get planet sorting method preference.
+     * 0 = emergence, 1 = coordinates, 2 = alphabet, 3 = size, 4 = used fields
+     */
+    public function getPlanetSort(): int
+    {
+        return (int) ($this->user->planet_sort ?? 0);
+    }
+
+    /**
+     * Set planet sorting method preference.
+     */
+    public function setPlanetSort(int $sort): void
+    {
+        $this->user->planet_sort = $sort;
+    }
+
+    /**
+     * Get planet sort order preference.
+     * 0 = ascending, 1 = descending
+     */
+    public function getPlanetSortOrder(): int
+    {
+        return (int) ($this->user->planet_sort_order ?? 0);
+    }
+
+    /**
+     * Set planet sort order preference.
+     */
+    public function setPlanetSortOrder(int $order): void
+    {
+        $this->user->planet_sort_order = $order;
+    }
+
+    /**
      * Gets the level of a research technology for this player.
      *
      * @param string $machine_name
@@ -531,6 +700,28 @@ class PlayerService
     }
 
     /**
+     * Get the alliance the player belongs to.
+     */
+    public function getAlliance(): Alliance|null
+    {
+        if (!$this->user->alliance_id) {
+            return null;
+        }
+
+        if ($this->user->relationLoaded('alliance')) {
+            $loaded = $this->user->getRelation('alliance');
+            if ($loaded instanceof Alliance && $loaded->id === $this->user->alliance_id) {
+                return $loaded;
+            }
+            $this->user->unsetRelation('alliance');
+        }
+
+        $alliance = $this->user->alliance;
+
+        return $alliance instanceof Alliance ? $alliance : null;
+    }
+
+    /**
      * Get the amount of fleet slots that the player is currently using.
      *
      * This corresponds to the amount of fleet missions that are currently active for this player.
@@ -539,21 +730,17 @@ class PlayerService
      */
     public function getFleetSlotsInUse(): int
     {
-        $fleetMissionService = resolve(FleetMissionService::class, ['player' => $this]);
-        $activeMissions = $fleetMissionService->getActiveFleetMissionsSentByCurrentPlayer();
+        // Exclude missile attacks (type 10) as they don't use fleet slots.
+        // Canceled missions are automatically excluded because they have processed = 1.
+        $userId = $this->getId();
+        if (!isset(self::$fleetSlotsInUseCache[$userId])) {
+            self::$fleetSlotsInUseCache[$userId] = FleetMission::where('user_id', $userId)
+                ->where('processed', 0)
+                ->where('mission_type', '!=', 10)
+                ->count();
+        }
 
-        // Exclude missile attacks (type 10) as they don't use fleet slots
-        // All other missions use fleet slots for their entire duration (travel + hold + return)
-        $fleetMissions = $activeMissions->filter(function ($mission) {
-            // Exclude missile attacks
-            if ($mission->mission_type === 10) {
-                return false;
-            }
-
-            return true;
-        });
-
-        return $fleetMissions->count();
+        return self::$fleetSlotsInUseCache[$userId];
     }
 
     /**
@@ -574,7 +761,7 @@ class PlayerService
         $user = $this->getUser();
         $fleet_slots_bonus = $characterClassService->getAdditionalFleetSlots($user);
 
-        return $fleet_slots_from_research + $fleet_slots_bonus;
+        return $fleet_slots_from_research + $fleet_slots_bonus + $user->getFleetSlotsBonus();
     }
 
     /**
@@ -586,15 +773,16 @@ class PlayerService
      */
     public function getExpeditionSlotsInUse(): int
     {
-        $fleetMissionService = resolve(FleetMissionService::class, ['player' => $this]);
-        $activeMissions = $fleetMissionService->getActiveFleetMissionsSentByCurrentPlayer();
+        // Count only missions that are of type 15 (expedition).
+        $userId = $this->getId();
+        if (!isset(self::$expeditionSlotsInUseCache[$userId])) {
+            self::$expeditionSlotsInUseCache[$userId] = FleetMission::where('user_id', $userId)
+                ->where('processed', 0)
+                ->where('mission_type', 15)
+                ->count();
+        }
 
-        // Count only missions that are of type 15 (expedition)
-        $expeditionMissions = $activeMissions->filter(function ($mission) {
-            return $mission->mission_type === 15;
-        });
-
-        return $expeditionMissions->count();
+        return self::$expeditionSlotsInUseCache[$userId];
     }
 
     /**
@@ -619,7 +807,40 @@ class PlayerService
         $user = $this->getUser();
         $expedition_slots_bonus = $characterClassService->getExpeditionSlotsBonus($user);
 
-        return $expedition_slots_from_research + $bonus_slots + $expedition_slots_bonus;
+        return $expedition_slots_from_research + $bonus_slots + $expedition_slots_bonus + $user->getExpeditionSlotsBonus();
+    }
+
+    /**
+     * Get the active alliance class for this player, or AllianceClass::NONE if not in an alliance or unselected.
+     *
+     * @return AllianceClass
+     */
+    public function getAllianceClass(): AllianceClass
+    {
+        $allianceId = $this->getUser()->alliance_id;
+        if (!$allianceId) {
+            return AllianceClass::NONE;
+        }
+
+        $alliance = $this->getUser()->alliance;
+        if (!$alliance || !$alliance->alliance_class) {
+            return AllianceClass::NONE;
+        }
+
+        return $alliance->alliance_class instanceof AllianceClass
+            ? $alliance->alliance_class
+            : (AllianceClass::tryFrom((int)$alliance->alliance_class) ?? AllianceClass::NONE);
+    }
+
+    /**
+     * Check if the player's alliance has a specific alliance class.
+     *
+     * @param AllianceClass $class
+     * @return bool
+     */
+    public function hasAllianceClass(AllianceClass $class): bool
+    {
+        return $this->getAllianceClass() === $class;
     }
 
     /**
@@ -634,31 +855,42 @@ class PlayerService
      */
     public function update(): void
     {
-        DB::transaction(function () {
-            // Attempt to acquire a lock on the row for this user. This is to prevent
-            // race conditions when multiple requests are updating the same user and
-            // potentially doing double insertions or overwriting each other's changes.
-            $playerLock = User::where('id', $this->getId())
-                ->lockForUpdate()
-                ->first();
+        $queue = resolve(ResearchQueueService::class);
+        $finishedResearch = $queue->retrieveFinishedForUser($this);
 
-            if ($playerLock) {
-                // ------
-                // 1. Update research queue
-                // ------
-                $this->updateResearchQueue(false);
+        // 1. If research is finished, we must lock and process it
+        if ($finishedResearch->isNotEmpty()) {
+            DB::transaction(function () {
+                $playerLock = User::where('id', $this->getId())
+                    ->lockForUpdate()
+                    ->first();
 
-                // ------
-                // 2. Update last_ip and time properties.
-                // ------
-                $this->user->time = (string)Date::now()->timestamp;
-                $this->user->last_ip = request()->ip();
+                if ($playerLock) {
+                    $this->updateResearchQueue(false);
+                    $this->user->time = (string)Date::now()->timestamp;
+                    $this->user->last_ip = request()->ip();
+                    $this->user->save();
+                } else {
+                    throw new Exception('Could not acquire player update lock.');
+                }
+            });
+            return;
+        }
 
-                $this->user->save();
-            } else {
-                throw new Exception('Could not acquire player update lock.');
-            }
-        });
+        // 2. Throttled update of last_ip and time (only if >= 30s elapsed or IP changed)
+        $now = (int) Date::now()->timestamp;
+        $lastTime = (int) $this->user->time;
+        $currentIp = request()->ip();
+
+        if (($now - $lastTime >= 30) || ($this->user->last_ip !== $currentIp)) {
+            $this->user->time = (string) $now;
+            $this->user->last_ip = $currentIp;
+
+            User::where('id', $this->getId())->update([
+                'time' => (string) $now,
+                'last_ip' => $currentIp,
+            ]);
+        }
     }
 
     /**
@@ -682,23 +914,28 @@ class PlayerService
         $queue = resolve(ResearchQueueService::class);
         $research_queue = $queue->retrieveFinishedForUser($this);
 
-        // @TODO: add DB transaction wrapper
-        foreach ($research_queue as $item) {
-            // Get object information of research object.
-            $object = ObjectService::getResearchObjectById($item->object_id);
+        if ($research_queue->isNotEmpty()) {
+            DB::transaction(function () use ($research_queue, $queue, $save_user): void {
+                foreach ($research_queue as $item) {
+                    // Get object information of research object.
+                    $object = ObjectService::getResearchObjectById($item->object_id);
 
-            // Update planet and update level of the building that has been processed.
-            $this->setResearchLevel($object->machine_name, $item->object_level_target);
+                    // Update planet and update level of the building that has been processed.
+                    $this->setResearchLevel($object->machine_name, $item->object_level_target);
 
-            // Update build queue record
-            $item->processed = 1;
-            $item->save();
+                    // Update build queue record
+                    $item->processed = 1;
+                    $item->save();
 
-            // Build the next item in queue (if there is any)
-            $queue->start($this, $item->time_end);
-        }
+                    // Build the next item in queue (if there is any)
+                    $queue->start($this, $item->time_end);
+                }
 
-        if ($save_user) {
+                if ($save_user) {
+                    $this->user->save();
+                }
+            });
+        } elseif ($save_user) {
             $this->user->save();
         }
     }
@@ -708,51 +945,51 @@ class PlayerService
      */
     public function updateFleetMissions(): void
     {
-        DB::transaction(function () {
-            // Attempt to acquire a lock on the row for this planet. This is to prevent
-            // race conditions when multiple requests are updating the fleet missions for the
-            // same planet and potentially doing double insertions or overwriting each other's changes.
-            $planetIds = $this->planets->allIds();
-            $planetMissionUpdateLock = Planet::whereIn('id', $planetIds)
-                ->lockForUpdate()
-                ->get();
+        $planetIds = $this->planets->allIds();
 
-            if ($planetMissionUpdateLock->count() === count($planetIds)) {
-                try {
-                    $fleetMissionService = resolve(FleetMissionService::class, ['player' => $this]);
-                    $missions = $fleetMissionService->getArrivedMissionsByPlanetIds($planetIds);
+        try {
+            $fleetMissionService = resolve(FleetMissionService::class, ['player' => $this]);
+            $missions = $fleetMissionService->getArrivedMissionsByPlanetIds($planetIds);
 
-                    foreach ($missions as $mission) {
-                        // Attempt to acquire a lock on the row for this fleet mission. This is to prevent
-                        // race conditions when multiple requests are updating the same fleet mission and
-                        // potentially doing double insertions or overwriting each other's changes.
-                        $fleetMissionLock = FleetMission::where('id', $mission->id)
-                            ->lockForUpdate()
-                            ->first();
-
-                        if ($fleetMissionLock) {
-                            try {
-                                $fleetMissionService->updateMission($mission);
-                            } catch (Exception $e) {
-                                throw new Exception('Could not update fleet mission with ID ' . $mission->id . ': ' . $e->getMessage());
-                            }
-                        } else {
-                            throw new Exception('Could not acquire update fleet mission update lock.');
-                        }
-                    }
-
-                    if ($missions->count() > 0) {
-                        // Update the current player object and all child planets to make sure any changes
-                        // to the fleet missions are reflected in the player/planet objects.
-                        $this->load($this->getId());
-                    }
-                } catch (Exception $e) {
-                    throw new RuntimeException('Fleet mission service process error: ' . $e->getMessage());
+            $handledDestinations = [];
+            foreach ($missions as $mission) {
+                $destinationKey = $fleetMissionService->getMissionDestinationLockKey($mission);
+                if (isset($handledDestinations[$destinationKey])) {
+                    continue;
                 }
-            } else {
-                throw new Exception('Could not acquire update fleet mission planet lock.');
+
+                $handledDestinations[$destinationKey] = true;
+                try {
+                    $fleetMissionService->processDueMissionEventsForMission($mission, 0);
+                } catch (LockTimeoutException) {
+                    // A queue worker, scheduler fallback, or another request is currently processing this destination.
+                    // Skip it for this web request; the queue worker or next tick will process it.
+                    Log::warning('Fleet destination lock busy during player update, skipping', [
+                        'lock_key' => $destinationKey,
+                        'mission_id' => $mission->id,
+                        'user_id' => $this->getId(),
+                    ]);
+                } catch (Throwable $e) {
+                    // Log warning and continue to let background workers or next requests handle destinations.
+                    Log::warning('Fleet mission processing skipped during player update: ' . $e->getMessage(), [
+                        'lock_key' => $destinationKey,
+                        'mission_id' => $mission->id,
+                        'user_id' => $this->getId(),
+                    ]);
+                }
             }
-        });
+
+            if (!empty($handledDestinations)) {
+                // Update the current player object and all child planets to make sure any changes
+                // to the fleet missions are reflected in the player/planet objects.
+                $this->load($this->getId());
+            }
+        } catch (Throwable $e) {
+            Log::error('Fleet mission service update error: ' . $e->getMessage(), [
+                'user_id' => $this->getId(),
+                'exception' => $e,
+            ]);
+        }
     }
 
     /**
@@ -763,9 +1000,18 @@ class PlayerService
     public function getCachedGeneralScore(): int
     {
         if ($this->cachedGeneralScore === null) {
-            $this->cachedGeneralScore = Highscore::where('player_id', $this->getId())->first()->general ?? 0;
+            $highscore = Highscore::where('player_id', $this->getId())->first();
+            $this->cachedGeneralScore = $highscore !== null ? ($highscore->general ?? 0) : 0;
         }
         return $this->cachedGeneralScore;
+    }
+
+    /**
+     * Clear cached general score.
+     */
+    public function clearScoreCache(): void
+    {
+        $this->cachedGeneralScore = null;
     }
 
     /**
@@ -790,9 +1036,11 @@ class PlayerService
             }
         }
 
-        // Divide the score by 1000 to get the amount of points. Floor the result.
+        // Divide the score by (1000 * economy_speed) to get normalized points. Floor the result.
         $resources_sum = $resources_spent->metal->get() + $resources_spent->crystal->get() + $resources_spent->deuterium->get();
-        $score = floor($resources_sum / 1000);
+        $settingsService = app(SettingsService::class);
+        $divisor = 1000 * max(1, $settingsService->economySpeed());
+        $score = floor($resources_sum / $divisor);
 
         // Cap at PHP_INT_MAX to prevent overflow on PHP 8.5+
         if ($score > PHP_INT_MAX) {
@@ -897,49 +1145,107 @@ class PlayerService
     /**
      * Delete the player and all associated records from the database.
      *
+     * Wrapped in a transaction so a partial failure cannot leave the account half-deleted.
+     * Careful: this action is irreversible!
+     *
+     * @param bool $abandonPlanets When true, each planet is removed through the abandonment flow
+     * (PlanetService::abandonPlanet()) so galaxy slots are freed and incoming missions from other
+     * players are handled gracefully; the abandonment guards (last remaining planet / active fleet
+     * missions) are bypassed because the whole account is being removed. When false (default),
+     * planets and their per-planet records are hard-deleted directly.
+     *
      * @return void
      */
-    public function delete(): void
+    public function delete(bool $abandonPlanets = false): void
+    {
+        DB::transaction(function () use ($abandonPlanets) {
+            // Clear the current planet reference first so planet rows can be removed without
+            // violating the users.planet_current foreign key.
+            $this->user->planet_current = null;
+            $this->user->save();
+
+            if ($abandonPlanets) {
+                $this->deleteOwnFleetMissions();
+
+                // Permanently delete every planet; each call cascades to its moon. Force bypasses the user-facing
+                // guards which do not apply during full account deletion. Abandoning/deleting frees the galaxy
+                // slot and nulls out any remaining incoming missions from other players.
+                foreach ($this->planets->allPlanets() as $planet) {
+                    $planet->permanentlyDeletePlanet();
+                }
+            } else {
+                $this->rawDeletePlanets();
+            }
+
+            // Delete remaining user-scoped records that no database cascade covers.
+            Message::where('user_id', $this->getId())->delete();
+            UserTech::where('user_id', $this->getId())->delete();
+
+            // Remove any lingering login sessions for this user (the sessions table has no foreign key).
+            DB::table('sessions')->where('user_id', $this->getId())->delete();
+
+            // Note: highscores and battle/espionage reports are intentionally not deleted here. The
+            // highscores foreign key cascades on user deletion, and the report foreign keys are
+            // ON DELETE SET NULL so those reports are preserved for the other party involved.
+
+            // Delete the user. Cascade deletes handle highscores, notes, buddies, alliance membership,
+            // chat messages, dark matter transactions, bans, etc.
+            $this->user->delete();
+        });
+    }
+
+    /**
+     * Hard-delete all of the player's planets and their per-planet records (queues and fleet
+     * missions referencing each planet). Used by delete() when planets are not abandoned.
+     *
+     * @return void
+     */
+    private function rawDeletePlanets(): void
     {
         // Include destroyed planets still awaiting purge so related rows are cleaned up.
         $planetIds = Planet::where('user_id', $this->getId())->pluck('id');
+        if ($planetIds->isNotEmpty()) {
+            $planetIdArray = $planetIds->all();
+            ResearchQueue::whereIn('planet_id', $planetIdArray)->delete();
+            BuildingQueue::whereIn('planet_id', $planetIdArray)->delete();
+            UnitQueue::whereIn('planet_id', $planetIdArray)->delete();
+            foreach ($planetIdArray as $planetId) {
+                BuildingQueueService::clearCache((int) $planetId);
+                UnitQueueService::clearCache((int) $planetId);
+            }
 
-        foreach ($planetIds as $planetId) {
-            // Delete all queue items.
-            ResearchQueue::where('planet_id', $planetId)->delete();
-            BuildingQueue::where('planet_id', $planetId)->delete();
-            UnitQueue::where('planet_id', $planetId)->delete();
-            // Delete all fleet missions.
-            // Get all fleet missions for this planet then loop through them and delete them.
-            // TODO: this might be a performance bottleneck if there are many missions. Consider using a bulk delete compatible
-            // with the foreign key constraints instead.
-            $missions = FleetMission::where('planet_id_from', $planetId)->orWhere('planet_id_to', $planetId)->get();
-            foreach ($missions as $mission) {
-                // Delete any that have this mission as their parent.
-                FleetMission::where('parent_id', $mission->id)->delete();
-                // Delete mission itself.
-                $mission->delete();
+            // Bulk delete all fleet missions referencing these planets (child return missions first to satisfy parent_id FK).
+            $missionIds = FleetMission::whereIn('planet_id_from', $planetIdArray)
+                ->orWhereIn('planet_id_to', $planetIdArray)
+                ->pluck('id');
+            if ($missionIds->isNotEmpty()) {
+                FleetMission::whereIn('parent_id', $missionIds->all())->delete();
+                FleetMission::whereIn('id', $missionIds->all())->delete();
             }
         }
 
-        // Delete all messages.
-        Message::where('user_id', $this->getId())->delete();
-
-        // Delete highscore record.
-        Highscore::where('player_id', $this->getId())->delete();
-
-        // Delete tech record.
-        UserTech::where('user_id', $this->getId())->delete();
-
-        // Clear planet_current reference before deleting planets (FK constraint).
-        $this->user->planet_current = null;
-        $this->user->save();
+        ResearchQueueService::clearCache($this->getId());
+        self::clearFleetSlotCache($this->getId());
 
         // Delete all planets.
         Planet::where('user_id', $this->getId())->delete();
+    }
 
-        // Delete the actual user.
-        $this->user->delete();
+    /**
+     * Delete the player's own fleet missions. Child (return) missions reference their parent via
+     * parent_id, so those are removed first to satisfy the self-referencing foreign key. Used by
+     * delete() when planets are abandoned (abandonPlanet() nulls other players' incoming missions).
+     *
+     * @return void
+     */
+    private function deleteOwnFleetMissions(): void
+    {
+        $missionIds = FleetMission::where('user_id', $this->getId())->pluck('id');
+        if ($missionIds->isNotEmpty()) {
+            FleetMission::whereIn('parent_id', $missionIds->all())->delete();
+            FleetMission::whereIn('id', $missionIds->all())->delete();
+        }
+        self::clearFleetSlotCache($this->getId());
     }
 
     /**
@@ -949,52 +1255,61 @@ class PlayerService
      */
     public function isBuildingObject(string $machine_name): bool
     {
-        foreach ($this->planets->all() as $planet) {
-            if ($planet->isBuildingObject($machine_name)) {
-                return true;
-            }
+        $object = ObjectService::getObjectByMachineName($machine_name);
+        if ($object->type !== GameObjectType::Building && $object->type !== GameObjectType::Station) {
+            return false;
         }
 
-        return false;
+        $planetIds = $this->planets->allIds();
+        if (empty($planetIds)) {
+            return false;
+        }
+
+        return BuildingQueue::whereIn('planet_id', $planetIds)
+            ->where('processed', 0)
+            ->where('canceled', 0)
+            ->where('object_id', $object->id)
+            ->exists();
+    }
+
+    public function hasOfficer(string $type): bool
+    {
+        return $this->user->hasOfficer($type);
     }
 
     public function hasCommander(): bool
     {
-        // TODO: add logic
-        return false;
+        return $this->user->hasCommander();
     }
 
     public function hasAdmiral(): bool
     {
-        // TODO: add logic
-        return false;
+        return $this->user->hasAdmiral();
     }
 
     public function hasEngineer(): bool
     {
-        // TODO: add logic
-        return false;
+        return $this->user->hasEngineer();
     }
 
     public function hasGeologist(): bool
     {
-        // TODO: add logic
-        return false;
+        return $this->user->hasGeologist();
     }
 
     public function hasTechnocrat(): bool
     {
-        // TODO: add logic
-        return false;
+        return $this->user->hasTechnocrat();
+    }
+
+    public function hasCommandStaff(): bool
+    {
+        return $this->user->hasCommandStaff();
     }
 
     public function hasCommandingStaff(): bool
     {
-        return $this->hasCommander()
-            && $this->hasAdmiral()
-            && $this->hasEngineer()
-            && $this->hasGeologist()
-            && $this->hasTechnocrat();
+        return $this->user->hasCommandingStaff();
     }
 
     public function getDarkMatter(): int
@@ -1021,10 +1336,9 @@ class PlayerService
     public function canActivateVacationMode(): bool
     {
         // Check if player has any active fleet missions sent by themselves
-        $fleetMissionService = resolve(FleetMissionService::class, ['player' => $this]);
-        $activeFleetMissions = $fleetMissionService->getActiveFleetMissionsSentByCurrentPlayer();
-
-        return $activeFleetMissions->isEmpty();
+        return !FleetMission::where('user_id', $this->getId())
+            ->where('processed', 0)
+            ->exists();
     }
 
     /**
@@ -1075,8 +1389,9 @@ class PlayerService
         foreach ($this->planets->allPlanets() as $planet) {
             foreach ($productionBuildings as $buildingName) {
                 $building = ObjectService::getObjectByMachineName($buildingName);
-                $planet->setBuildingPercent($building->id, 0);
+                $planet->setBuildingPercent($building->id, 0, false);
             }
+            $planet->updateResourceProductionStats(true);
         }
     }
 
@@ -1095,5 +1410,27 @@ class PlayerService
 
         // Note: Production percentages are intentionally left at 0.
         // Players must manually reset mine production to 100% after vacation mode ends.
+    }
+
+    /**
+     * Get effective espionage level including technocrat and commanding staff bonuses.
+     *
+     * @return int
+     */
+    public function getEspionageLevel(): int
+    {
+        $warriorBonus = $this->hasAllianceClass(AllianceClass::WARRIOR) ? 1 : 0;
+
+        return $this->getResearchLevel('espionage_technology') + $this->getUser()->getEspionageLevelBonus() + $warriorBonus;
+    }
+
+    /**
+     * Check if the player has two-factor authentication enabled and confirmed.
+     *
+     * @return bool
+     */
+    public function hasTwoFactorAuthenticationEnabled(): bool
+    {
+        return !empty($this->user->two_factor_secret) && !empty($this->user->two_factor_confirmed_at);
     }
 }

@@ -47,8 +47,34 @@ class FleetDispatchCheckTargetTest extends FleetDispatchTestCase
         $this->assertEquals(5000, $data['shipsData'][202]['baseCargoCapacity']);
         $this->assertEquals(5000, $data['shipsData'][202]['baseFuelCapacity']);
 
-        // Espionage probe: cargo=0, fuel=5
-        $this->assertEquals(0, $data['shipsData'][210]['baseCargoCapacity']);
+        // Espionage probe: cargo from setting, fuel=5
+        $expectedProbeCargo = resolve(\OGame\Services\SettingsService::class)->espionageProbeCargoCapacity();
+        $this->assertEquals($expectedProbeCargo, $data['shipsData'][210]['baseCargoCapacity']);
         $this->assertEquals(5, $data['shipsData'][210]['baseFuelCapacity']);
+    }
+
+    /**
+     * Test API returns target player honor and outlaw metadata fields.
+     */
+    public function testDispatchCheckTargetHonorAndOutlawFields(): void
+    {
+        $this->basicSetup();
+
+        $response = $this->post('/ajax/fleet/dispatch/check-target', [
+            'galaxy' => 1,
+            'system' => 1,
+            'position' => 5,
+            'type' => 1,
+        ]);
+
+        $response->assertStatus(200);
+        $data = $response->json();
+
+        $this->assertArrayHasKey('targetIsOutlaw', $data);
+        $this->assertArrayHasKey('playerIsOutlaw', $data);
+        $this->assertArrayHasKey('targetPlayerColorClass', $data);
+        $this->assertArrayHasKey('targetPlayerRankIcon', $data);
+        $this->assertArrayHasKey('targetIsStrong', $data);
+        $this->assertArrayHasKey('targetIsBuddyOrAllyMember', $data);
     }
 }

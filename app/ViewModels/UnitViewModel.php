@@ -16,6 +16,8 @@ class UnitViewModel
     public int $max_build_amount;
     public bool $currently_building;
     public int $currently_building_amount;
+    public int|null $time_until_resources_available = null;
+    public string|null $time_until_resources_formatted = null;
 
     /**
      * Wrap the amount inside a Resource instance and return it.

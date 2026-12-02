@@ -1,0 +1,15 @@
+{
+    "name": "DarkMatterMarket",
+    "alias": "darkmattermarket",
+    "description": "Dark Matter purchase packs and resource converter module for OGameX.",
+    "keywords": [
+        "ogamex",
+        "darkmatter",
+        "market"
+    ],
+    "priority": 0,
+    "providers": [
+        "Modules\\DarkMatterMarket\\Providers\\DarkMatterMarketServiceProvider"
+    ],
+    "files": []
+}

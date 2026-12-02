@@ -3,15 +3,25 @@
 namespace OGame\Services;
 
 use Exception;
+use Modules\ShipArchitect\Models\CustomShipBlueprint;
+use OGame\Enums\LifeformType;
 use OGame\GameObjects\BuildingObjects;
 use OGame\GameObjects\CivilShipObjects;
 use OGame\GameObjects\DefenseObjects;
+use OGame\GameObjects\LifeformBuildingObjects;
+use OGame\GameObjects\LifeformTechObjects;
 use OGame\GameObjects\MilitaryShipObjects;
 use OGame\GameObjects\Models\Abstracts\GameObject;
 use OGame\GameObjects\Models\BuildingObject;
 use OGame\GameObjects\Models\DefenseObject;
 use OGame\GameObjects\Models\Enums\GameObjectType;
+use OGame\GameObjects\Models\Fields\GameObjectAssets;
+use OGame\GameObjects\Models\Fields\GameObjectPrice;
+use OGame\GameObjects\Models\Fields\GameObjectProperties;
+use OGame\GameObjects\Models\Fields\GameObjectRapidfire;
 use OGame\GameObjects\Models\Fields\GameObjectRequirement;
+use OGame\GameObjects\Models\LifeformBuildingObject;
+use OGame\GameObjects\Models\LifeformTechObject;
 use OGame\GameObjects\Models\ResearchObject;
 use OGame\GameObjects\Models\ShipObject;
 use OGame\GameObjects\Models\StationObject;
@@ -33,14 +43,221 @@ use RuntimeException;
 class ObjectService
 {
     /**
+     * Cached game objects indexed by locale and object id.
+     *
+     * @var array<string, array<int, GameObject>>
+     */
+    private static array $objectsById = [];
+
+    /**
+     * Cached game objects indexed by locale and machine name.
+     *
+     * @var array<string, array<string, GameObject>>
+     */
+    private static array $objectsByMachineName = [];
+
+    /**
+     * Cached building objects indexed by locale.
+     *
+     * @var array<string, array<BuildingObject>>
+     */
+    private static array $buildingObjects = [];
+
+    /**
+     * Cached station objects indexed by locale.
+     *
+     * @var array<string, array<StationObject>>
+     */
+    private static array $stationObjects = [];
+
+    /**
+     * Cached research objects indexed by locale.
+     *
+     * @var array<string, array<ResearchObject>>
+     */
+    private static array $researchObjects = [];
+
+    /**
+     * Cached unit objects indexed by locale.
+     *
+     * @var array<string, array<UnitObject>>
+     */
+    private static array $unitObjects = [];
+
+    /**
+     * Cached ship objects indexed by locale.
+     *
+     * @var array<string, array<ShipObject>>
+     */
+    private static array $shipObjects = [];
+
+    /**
+     * Cached military ship objects indexed by locale.
+     *
+     * @var array<string, array<ShipObject>>
+     */
+    private static array $militaryShipObjects = [];
+
+    /**
+     * Cached civil ship objects indexed by locale.
+     *
+     * @var array<string, array<ShipObject>>
+     */
+    private static array $civilShipObjects = [];
+
+    /**
+     * Cached defense objects indexed by locale.
+     *
+     * @var array<string, array<DefenseObject>>
+     */
+    private static array $defenseObjects = [];
+
+    /**
+     * Cached all objects indexed by locale.
+     *
+     * @var array<string, array<GameObject>>
+     */
+    private static array $allObjects = [];
+
+    /**
+     * Cached objects with production indexed by locale.
+     *
+     * @var array<string, array<GameObject>>
+     */
+    private static array $objectsWithProduction = [];
+
+    /**
+     * Cached buildings with storage indexed by locale.
+     *
+     * @var array<string, array<BuildingObject>>
+     */
+    private static array $buildingsWithStorage = [];
+
+    /**
+     * Cached lifeform building objects indexed by locale.
+     *
+     * @var array<string, array<LifeformBuildingObject>>
+     */
+    private static array $lifeformBuildingObjects = [];
+
+    /**
+     * Cached lifeform tech objects indexed by locale.
+     *
+     * @var array<string, array<LifeformTechObject>>
+     */
+    private static array $lifeformTechObjects = [];
+
+    /**
+     * Cached lifeform buildings indexed by locale and species.
+     *
+     * @var array<string, array<LifeformBuildingObject>>
+     */
+    private static array $lifeformBuildingsByType = [];
+
+    /**
+     * Cached lifeform techs indexed by locale and species.
+     *
+     * @var array<string, array<LifeformTechObject>>
+     */
+    private static array $lifeformTechsByType = [];
+
+    /**
+     * Ensures all game object definitions are loaded and indexed for the given locale.
+     *
+     * @param string $locale
+     * @return void
+     */
+    private static function ensureLoaded(string $locale): void
+    {
+        if (isset(self::$allObjects[$locale])) {
+            return;
+        }
+
+        $buildings = BuildingObjects::get();
+        $stations = StationObjects::get();
+        $research = ResearchObjects::get();
+        $militaryShips = MilitaryShipObjects::get();
+        $civilShips = CivilShipObjects::get();
+        $defense = DefenseObjects::get();
+        $lifeformBuildings = LifeformBuildingObjects::get();
+        $lifeformTechs = LifeformTechObjects::get();
+
+        self::$buildingObjects[$locale] = $buildings;
+        self::$stationObjects[$locale] = $stations;
+        self::$researchObjects[$locale] = $research;
+        self::$militaryShipObjects[$locale] = $militaryShips;
+        self::$civilShipObjects[$locale] = $civilShips;
+        self::$defenseObjects[$locale] = $defense;
+        self::$lifeformBuildingObjects[$locale] = $lifeformBuildings;
+        self::$lifeformTechObjects[$locale] = $lifeformTechs;
+        self::$shipObjects[$locale] = [...$militaryShips, ...$civilShips];
+        self::$unitObjects[$locale] = [...$militaryShips, ...$civilShips, ...$defense];
+
+        $all = [...$buildings, ...$stations, ...$research, ...$militaryShips, ...$civilShips, ...$defense, ...$lifeformBuildings, ...$lifeformTechs];
+        self::$allObjects[$locale] = $all;
+
+        $byId = [];
+        $byMachineName = [];
+        $withProduction = [];
+
+        foreach ($all as $object) {
+            $byId[$object->id] = $object;
+            $byMachineName[$object->machine_name] = $object;
+            if (!empty($object->production)) {
+                $withProduction[] = $object;
+            }
+        }
+
+        self::$objectsById[$locale] = $byId;
+        self::$objectsByMachineName[$locale] = $byMachineName;
+        self::$objectsWithProduction[$locale] = $withProduction;
+
+        $withStorage = [];
+        foreach ($buildings as $building) {
+            if (!empty($building->storage)) {
+                $withStorage[] = $building;
+            }
+        }
+        self::$buildingsWithStorage[$locale] = $withStorage;
+    }
+
+    /**
+     * Flush static in-memory object caches.
+     *
+     * @return void
+     */
+    public static function flushCache(): void
+    {
+        self::$objectsById = [];
+        self::$objectsByMachineName = [];
+        self::$buildingObjects = [];
+        self::$stationObjects = [];
+        self::$researchObjects = [];
+        self::$unitObjects = [];
+        self::$shipObjects = [];
+        self::$militaryShipObjects = [];
+        self::$civilShipObjects = [];
+        self::$defenseObjects = [];
+        self::$lifeformBuildingObjects = [];
+        self::$lifeformTechObjects = [];
+        self::$lifeformBuildingsByType = [];
+        self::$lifeformTechsByType = [];
+        self::$allObjects = [];
+        self::$objectsWithProduction = [];
+        self::$buildingsWithStorage = [];
+    }
+
+    /**
      * Get all objects.
      *
      * @return array<GameObject>
      */
     public static function getObjects(): array
     {
-        return [...BuildingObjects::get(), ...StationObjects::get(), ...ResearchObjects::get(),
-                ...MilitaryShipObjects::get(), ...CivilShipObjects::get(), ...DefenseObjects::get()];
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$allObjects[$locale];
     }
 
     /**
@@ -50,27 +267,36 @@ class ObjectService
      */
     public static function getBuildingObjects(): array
     {
-        return BuildingObjects::get();
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$buildingObjects[$locale];
     }
 
     /**
-     * Get all buildings.
+     * Get all stations.
      *
      * @return array<StationObject>
      */
     public static function getStationObjects(): array
     {
-        return StationObjects::get();
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$stationObjects[$locale];
     }
 
     /**
-     * Get all buildings.
+     * Get all research.
      *
      * @return array<ResearchObject>
      */
     public static function getResearchObjects(): array
     {
-        return ResearchObjects::get();
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$researchObjects[$locale];
     }
 
     /**
@@ -80,7 +306,10 @@ class ObjectService
      */
     public static function getUnitObjects(): array
     {
-        return [...MilitaryShipObjects::get(), ...CivilShipObjects::get(), ...DefenseObjects::get()];
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$unitObjects[$locale];
     }
 
     /**
@@ -90,7 +319,10 @@ class ObjectService
      */
     public static function getShipObjects(): array
     {
-        return [...MilitaryShipObjects::get(), ...CivilShipObjects::get()];
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$shipObjects[$locale];
     }
 
     /**
@@ -100,7 +332,10 @@ class ObjectService
      */
     public static function getDefenseObjects(): array
     {
-        return DefenseObjects::get();
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$defenseObjects[$locale];
     }
 
     /**
@@ -110,7 +345,10 @@ class ObjectService
      */
     public static function getMilitaryShipObjects(): array
     {
-        return MilitaryShipObjects::get();
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$militaryShipObjects[$locale];
     }
 
     /**
@@ -120,7 +358,108 @@ class ObjectService
      */
     public static function getCivilShipObjects(): array
     {
-        return CivilShipObjects::get();
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$civilShipObjects[$locale];
+    }
+
+    /**
+     * Get all lifeform building objects.
+     *
+     * @return array<LifeformBuildingObject>
+     */
+    public static function getLifeformBuildingObjects(): array
+    {
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$lifeformBuildingObjects[$locale];
+    }
+
+    /**
+     * Get lifeform building objects for a specific lifeform species.
+     *
+     * @param LifeformType $type
+     * @return array<LifeformBuildingObject>
+     */
+    public static function getLifeformBuildingObjectsByType(LifeformType $type): array
+    {
+        $locale = app()->getLocale();
+        $key = $locale . '_' . $type->value;
+        if (isset(self::$lifeformBuildingsByType[$key])) {
+            return self::$lifeformBuildingsByType[$key];
+        }
+
+        $buildings = self::getLifeformBuildingObjects();
+        $filtered = array_values(array_filter($buildings, fn (LifeformBuildingObject $b) => $b->lifeform_type === $type));
+        self::$lifeformBuildingsByType[$key] = $filtered;
+
+        return $filtered;
+    }
+
+    /**
+     * Get all lifeform tech objects.
+     *
+     * @return array<LifeformTechObject>
+     */
+    public static function getLifeformTechObjects(): array
+    {
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
+
+        return self::$lifeformTechObjects[$locale];
+    }
+
+    /**
+     * Get lifeform tech objects for a specific lifeform species.
+     *
+     * @param LifeformType $type
+     * @return array<LifeformTechObject>
+     */
+    public static function getLifeformTechObjectsByType(LifeformType $type): array
+    {
+        $locale = app()->getLocale();
+        $key = $locale . '_' . $type->value;
+        if (isset(self::$lifeformTechsByType[$key])) {
+            return self::$lifeformTechsByType[$key];
+        }
+
+        $techs = self::getLifeformTechObjects();
+        $filtered = array_values(array_filter($techs, fn (LifeformTechObject $t) => $t->lifeform_type === $type));
+        self::$lifeformTechsByType[$key] = $filtered;
+
+        return $filtered;
+    }
+
+    /**
+     * Get lifeform tech objects for a specific Tier (1-4).
+     *
+     * @param int $tier
+     * @return array<LifeformTechObject>
+     */
+    public static function getLifeformTechObjectsByTier(int $tier): array
+    {
+        $techs = self::getLifeformTechObjects();
+        return array_values(array_filter($techs, fn (LifeformTechObject $t) => $t->tier === $tier));
+    }
+
+    /**
+     * Get lifeform tech object by slot index (1-18) for a species.
+     *
+     * @param LifeformType $type
+     * @param int $slotIndex
+     * @return LifeformTechObject|null
+     */
+    public static function getLifeformTechObjectBySlot(LifeformType $type, int $slotIndex): LifeformTechObject|null
+    {
+        $techs = self::getLifeformTechObjectsByType($type);
+        foreach ($techs as $tech) {
+            if ($tech->slot_index === $slotIndex) {
+                return $tech;
+            }
+        }
+        return null;
     }
 
     /**
@@ -131,11 +470,9 @@ class ObjectService
      */
     public static function getBuildingObjectByMachineName(string $machine_name): BuildingObject
     {
-        // Loop through all buildings and return the one with the matching UID
-        foreach (BuildingObjects::get() as $building) {
-            if ($building->machine_name === $machine_name) {
-                return $building;
-            }
+        $object = self::getObjectByMachineName($machine_name);
+        if ($object instanceof BuildingObject) {
+            return $object;
         }
 
         throw new RuntimeException('Building not found');
@@ -149,12 +486,9 @@ class ObjectService
      */
     public static function getShipObjectByMachineName(string $machine_name): ShipObject
     {
-        $shipObjects = [...MilitaryShipObjects::get(), ...CivilShipObjects::get()];
-        // Loop through all buildings and return the one with the matching UID
-        foreach ($shipObjects as $ship) {
-            if ($ship->machine_name === $machine_name) {
-                return $ship;
-            }
+        $object = self::getObjectByMachineName($machine_name);
+        if ($object instanceof ShipObject) {
+            return $object;
         }
 
         throw new RuntimeException('Ship object not found with machine name: ' . $machine_name);
@@ -168,13 +502,41 @@ class ObjectService
      */
     public static function getObjectById(int $object_id): GameObject
     {
-        $allObjects = [...BuildingObjects::get(), ...StationObjects::get(), ...ResearchObjects::get(),
-                       ...MilitaryShipObjects::get(), ...CivilShipObjects::get(), ...DefenseObjects::get()];
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
 
-        // Loop through all buildings and return the one with the matching UID
-        foreach ($allObjects as $object) {
-            if ($object->id == $object_id) {
-                return $object;
+        if (isset(self::$objectsById[$locale][$object_id])) {
+            return self::$objectsById[$locale][$object_id];
+        }
+
+        if ($object_id >= 10000 && class_exists(CustomShipBlueprint::class)) {
+            $bp = CustomShipBlueprint::find($object_id - 10000);
+            if ($bp !== null) {
+                $ship = new ShipObject();
+                $ship->id = $object_id;
+                $ship->title = $bp->name;
+                $ship->machine_name = 'custom_ship_' . $bp->id;
+                $ship->class_name = 'customShip_' . $bp->id;
+                $ship->description = $bp->name;
+                $ship->description_long = $bp->name;
+                $ship->price = new GameObjectPrice($bp->cost_metal, $bp->cost_crystal, $bp->cost_deuterium, $bp->cost_energy);
+                $ship->properties = new GameObjectProperties($ship, $bp->structural_integrity, $bp->shield, $bp->attack, $bp->speed, $bp->capacity, $bp->fuel_consumption);
+                $ship->assets = new GameObjectAssets();
+                $ship->assets->imgSmall = 'small_cargo_small.jpg';
+                $ship->assets->imgMicro = 'small_cargo_micro.jpg';
+
+                if (!empty($bp->rapidfire_settings) && is_array($bp->rapidfire_settings)) {
+                    $rapidfire = [];
+                    foreach ($bp->rapidfire_settings as $targetMachineName => $amount) {
+                        $rapidfire[] = new GameObjectRapidfire($targetMachineName, (int)$amount);
+                    }
+                    $ship->rapidfire = $rapidfire;
+                }
+
+                self::$objectsById[$locale][$object_id] = $ship;
+                self::$objectsByMachineName[$locale][$ship->machine_name] = $ship;
+
+                return $ship;
             }
         }
 
@@ -189,14 +551,16 @@ class ObjectService
      */
     public static function getObjectByMachineName(string $machine_name): GameObject
     {
-        $allObjects = [...BuildingObjects::get(), ...StationObjects::get(), ...ResearchObjects::get(),
-                       ...MilitaryShipObjects::get(), ...CivilShipObjects::get(), ...DefenseObjects::get()];
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
 
-        // Loop through all buildings and return the one with the matching UID
-        foreach ($allObjects as $object) {
-            if ($object->machine_name == $machine_name) {
-                return $object;
-            }
+        if (isset(self::$objectsByMachineName[$locale][$machine_name])) {
+            return self::$objectsByMachineName[$locale][$machine_name];
+        }
+
+        if (str_starts_with($machine_name, 'custom_ship_')) {
+            $bpId = (int)str_replace('custom_ship_', '', $machine_name);
+            return self::getObjectById(10000 + $bpId);
         }
 
         throw new RuntimeException('Game object not found with machine name: ' . $machine_name);
@@ -210,12 +574,9 @@ class ObjectService
      */
     public static function getResearchObjectByMachineName(string $machine_name): ResearchObject
     {
-        // Loop through all buildings and return the one with the matching UID
-        $allObjects = ResearchObjects::get();
-        foreach ($allObjects as $object) {
-            if ($object->machine_name === $machine_name) {
-                return $object;
-            }
+        $object = self::getObjectByMachineName($machine_name);
+        if ($object instanceof ResearchObject) {
+            return $object;
         }
 
         throw new RuntimeException('Research object not found with machine name: ' . $machine_name);
@@ -229,12 +590,9 @@ class ObjectService
      */
     public static function getResearchObjectById(int $object_id): ResearchObject
     {
-        // Loop through all buildings and return the one with the matching UID
-        $allObjects = ResearchObjects::get();
-        foreach ($allObjects as $object) {
-            if ($object->id === $object_id) {
-                return $object;
-            }
+        $object = self::getObjectById($object_id);
+        if ($object instanceof ResearchObject) {
+            return $object;
         }
 
         throw new RuntimeException('Unit object not found with object ID: ' . $object_id);
@@ -248,11 +606,9 @@ class ObjectService
      */
     public static function getUnitObjectById(int $object_id): UnitObject
     {
-        $allObjects = [...MilitaryShipObjects::get(), ...CivilShipObjects::get(), ...DefenseObjects::get()];
-        foreach ($allObjects as $object) {
-            if ($object->id === $object_id) {
-                return $object;
-            }
+        $object = self::getObjectById($object_id);
+        if ($object instanceof UnitObject) {
+            return $object;
         }
 
         throw new RuntimeException('Unit object not found with object ID: ' . $object_id);
@@ -266,13 +622,9 @@ class ObjectService
      */
     public static function getUnitObjectByMachineName(string $machine_name): UnitObject
     {
-        $allObjects = [...MilitaryShipObjects::get(), ...CivilShipObjects::get(), ...DefenseObjects::get()];
-
-        // Loop through all buildings and return the one with the matching UID
-        foreach ($allObjects as $object) {
-            if ($object->machine_name === $machine_name) {
-                return $object;
-            }
+        $object = self::getObjectByMachineName($machine_name);
+        if ($object instanceof UnitObject) {
+            return $object;
         }
 
         throw new RuntimeException('Unit object not found with machine name: ' . $machine_name);
@@ -285,15 +637,10 @@ class ObjectService
      */
     public static function getGameObjectsWithProduction(): array
     {
-        $return = array();
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
 
-        foreach (self::getObjects() as $value) {
-            if (!empty(($value->production))) {
-                $return[] = $value;
-            }
-        }
-
-        return $return;
+        return self::$objectsWithProduction[$locale];
     }
 
     /**
@@ -304,10 +651,9 @@ class ObjectService
      */
     public static function getGameObjectsWithProductionByMachineName(string $machine_name): GameObject
     {
-        foreach (self::getObjects() as $object) {
-            if ($object->machine_name === $machine_name && !empty(($object->production))) {
-                return $object;
-            }
+        $object = self::getObjectByMachineName($machine_name);
+        if (!empty($object->production)) {
+            return $object;
         }
 
         throw new RuntimeException('Game object not found with production value for machine name: ' . $machine_name);
@@ -320,15 +666,10 @@ class ObjectService
      */
     public static function getBuildingObjectsWithStorage(): array
     {
-        $return = array();
+        $locale = app()->getLocale();
+        self::ensureLoaded($locale);
 
-        foreach (BuildingObjects::get() as $value) {
-            if (!empty(($value->storage))) {
-                $return[] = $value;
-            }
-        }
-
-        return $return;
+        return self::$buildingsWithStorage[$locale];
     }
 
     /**
@@ -673,12 +1014,21 @@ class ObjectService
             }
 
             $base_price = $object->price;
+            $metalFactor = $base_price->metalFactor ?? $base_price->factor;
+            $crystalFactor = $base_price->crystalFactor ?? $base_price->factor;
+            $deuteriumFactor = $base_price->deuteriumFactor ?? $base_price->factor;
 
             // Calculate price.
-            $metal = $base_price->resources->metal->get() * ($base_price->factor ** ($level - 1));
-            $crystal = $base_price->resources->crystal->get() * ($base_price->factor ** ($level - 1));
-            $deuterium = $base_price->resources->deuterium->get() * ($base_price->factor ** ($level - 1));
-            $energy = $base_price->resources->energy->get() * ($base_price->factor ** ($level - 1));
+            $metal = $base_price->resources->metal->get() * ($metalFactor ** ($level - 1));
+            $crystal = $base_price->resources->crystal->get() * ($crystalFactor ** ($level - 1));
+            $deuterium = $base_price->resources->deuterium->get() * ($deuteriumFactor ** ($level - 1));
+
+            if ($base_price->linearEnergy) {
+                $energy = $base_price->resources->energy->get() * $level;
+            } else {
+                $energyFactor = $base_price->energyFactor ?? $base_price->factor;
+                $energy = $base_price->resources->energy->get() * ($energyFactor ** ($level - 1));
+            }
 
             // Round price
             $metal = floor($metal);
@@ -740,23 +1090,25 @@ class ObjectService
         }
 
         $base_price = $object->price;
-        $factor = $base_price->factor;
+        $metalFactor = $base_price->metalFactor ?? $base_price->factor;
+        $crystalFactor = $base_price->crystalFactor ?? $base_price->factor;
+        $deuteriumFactor = $base_price->deuteriumFactor ?? $base_price->factor;
 
         $metal = self::calculateCumulativeCostForResource(
             $base_price->resources->metal->get(),
-            $factor,
+            $metalFactor,
             $level
         );
 
         $crystal = self::calculateCumulativeCostForResource(
             $base_price->resources->crystal->get(),
-            $factor,
+            $crystalFactor,
             $level
         );
 
         $deuterium = self::calculateCumulativeCostForResource(
             $base_price->resources->deuterium->get(),
-            $factor,
+            $deuteriumFactor,
             $level
         );
 
@@ -808,6 +1160,18 @@ class ObjectService
                     if ($player->getResearchLevel($requirement->object_machine_name) < $requirement->level) {
                         return true;
                     }
+                } elseif ($object->type === GameObjectType::LifeformBuilding) {
+                    $lifeformService = app(LifeformService::class);
+                    $level = $lifeformService->getBuildingLevel($planet->getPlanet(), $object->id);
+                    if ($level < $requirement->level) {
+                        return true;
+                    }
+                } elseif ($object->type === GameObjectType::LifeformTech) {
+                    $lifeformService = app(LifeformService::class);
+                    $level = $lifeformService->getTechLevel($planet->getPlanet(), $object->id);
+                    if ($level < $requirement->level) {
+                        return true;
+                    }
                 } else {
                     // Check if requirements are met with existing buildings.
                     if ($planet->getObjectLevel($requirement->object_machine_name) < $requirement->level) {
@@ -850,6 +1214,18 @@ class ObjectService
                     if (!$player->isResearchingTech($requirement->object_machine_name, $requirement->level)) {
                         return true;
                     }
+                } elseif ($object->type === GameObjectType::LifeformBuilding) {
+                    $lifeformService = app(LifeformService::class);
+                    $level = $lifeformService->getBuildingLevel($planet->getPlanet(), $object->id);
+                    if ($level < $requirement->level) {
+                        return true;
+                    }
+                } elseif ($object->type === GameObjectType::LifeformTech) {
+                    $lifeformService = app(LifeformService::class);
+                    $level = $lifeformService->getTechLevel($planet->getPlanet(), $object->id);
+                    if ($level < $requirement->level) {
+                        return true;
+                    }
                 } else {
                     // Check if the requirements are met by the items in the building queue.
                     // The building queue is checked only for building queue objects, not for unit queue objects.
@@ -884,6 +1260,12 @@ class ObjectService
             }
 
             $current_level = $player->getResearchLevel($object->machine_name);
+        } elseif ($object->type === GameObjectType::LifeformBuilding) {
+            $lifeformService = app(LifeformService::class);
+            $current_level = $lifeformService->getBuildingLevel($planet->getPlanet(), $object->id);
+        } elseif ($object->type === GameObjectType::LifeformTech) {
+            $lifeformService = app(LifeformService::class);
+            $current_level = $lifeformService->getTechLevel($planet->getPlanet(), $object->id);
         } else {
             $current_level = $planet->getObjectLevel($object->machine_name);
         }
@@ -914,6 +1296,12 @@ class ObjectService
         // Check prior levels from queues.
         if ($object->type === GameObjectType::Research) {
             $current_level = $player->getResearchLevel($object->machine_name);
+        } elseif ($object->type === GameObjectType::LifeformBuilding) {
+            $lifeformService = app(LifeformService::class);
+            $current_level = $lifeformService->getBuildingLevel($planet->getPlanet(), $object->id);
+        } elseif ($object->type === GameObjectType::LifeformTech) {
+            $lifeformService = app(LifeformService::class);
+            $current_level = $lifeformService->getTechLevel($planet->getPlanet(), $object->id);
         } else {
             $current_level = $planet->getObjectLevel($object->machine_name);
         }
@@ -958,7 +1346,11 @@ class ObjectService
     }
 
     /**
-     * Check if a building can be downgraded (no other buildings/research require it at current level).
+     * Check if a building can be downgraded.
+     *
+     * Requirements are only checked when a building or research is started. Objects that are
+     * already built or researched stay in place and keep working when a building they once
+     * required is torn down, so existing objects never block a downgrade.
      *
      * @param string $machine_name
      * @param PlanetService $planet
@@ -981,8 +1373,8 @@ class ObjectService
                 return false;
             }
 
-            // Special case: Terraformer cannot be downgraded once built
-            if ($machine_name === 'terraformer') {
+            // Some buildings are permanent and can never be torn down once built.
+            if (!$object->canBeTornDown) {
                 return false;
             }
 
@@ -996,50 +1388,7 @@ class ObjectService
                 }
             }
 
-            // Check all buildings, stations, and research objects for requirements
-            $allObjects = [...self::getBuildingObjects(), ...self::getStationObjects(), ...self::getResearchObjects()];
-
-            foreach ($allObjects as $checkObject) {
-                // Skip checking requirements for the same object
-                if ($checkObject->machine_name === $machine_name) {
-                    continue;
-                }
-
-                // Check if this object has requirements
-                if (empty($checkObject->requirements)) {
-                    continue;
-                }
-
-                // Check each requirement
-                foreach ($checkObject->requirements as $requirement) {
-                    // If this requirement matches the building we want to downgrade
-                    if ($requirement->object_machine_name === $machine_name) {
-                        // Check if the requirement level matches or exceeds current level
-                        if ($requirement->level >= $current_level) {
-                            // Get the current level of the requiring object
-                            $requiring_object_level = 0;
-                            if ($checkObject->type === GameObjectType::Research) {
-                                $player = $planet->getPlayer();
-                                if ($player === null) {
-                                    throw new Exception('Planet has no owner.');
-                                }
-
-                                $requiring_object_level = $player->getResearchLevel($checkObject->machine_name);
-                            } else {
-                                $requiring_object_level = $planet->getObjectLevel($checkObject->machine_name);
-                            }
-
-                            // If the requiring object exists at a level that needs this building at current level or higher
-                            // Only block if the requiring object's level meets or exceeds the requirement level
-                            if ($requiring_object_level >= $requirement->level) {
-                                return false; // Cannot downgrade, dependency exists
-                            }
-                        }
-                    }
-                }
-            }
-
-            return true; // No dependencies found, can downgrade
+            return true;
         } catch (Exception $e) {
             return false; // On error, don't allow downgrade
         }

@@ -9,10 +9,12 @@ use OGame\GameMissions\BattleEngine\Models\TacticalRetreatDecision;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\Planet\Coordinate;
 use OGame\Services\FleetMissionService;
+use OGame\Services\HonorPointsService;
 use OGame\Services\NPCPlayerService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
+use OGame\Services\SettingsService;
 
 /**
  * Evaluates OGame tactical retreat (fleet flee) before combat rounds.
@@ -105,7 +107,9 @@ class TacticalRetreatService
             // Defenses and anything else: ignored.
         }
 
-        return (int)floor($resourcesSpent / 1000);
+        $settingsService = app(SettingsService::class);
+        $divisor = 1000 * max(1, $settingsService->economySpeed());
+        return (int)floor($resourcesSpent / $divisor);
     }
 
     /**
@@ -233,6 +237,21 @@ class TacticalRetreatService
         if ($defenderPlayer instanceof NPCPlayerService || $defenderPlayer->getId() <= 0) {
             $decision->blockedReason = 'npc';
             return $decision;
+        }
+
+        // Bandits can never tactically retreat / flee (Issue #1560).
+        if ($defenderPlayer->isOutlaw()) {
+            $decision->blockedReason = 'bandit';
+            return $decision;
+        }
+
+        // In honourable combats, the defending fleet cannot flee (Issue #1560).
+        $honorPointsService = resolve(HonorPointsService::class);
+        foreach ($attackers as $attacker) {
+            if ($honorPointsService->isHonorableCombat($attacker->player, $defenderPlayer)) {
+                $decision->blockedReason = 'honorable_combat';
+                return $decision;
+            }
         }
 
         $threshold = $this->resolveRetreatThreshold($defenderPlayer);

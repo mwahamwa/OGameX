@@ -7,6 +7,7 @@ use OGame\Models\User;
 use OGame\Services\AllianceService;
 use OGame\Services\BuddyService;
 use OGame\Services\ChatService;
+use OGame\Services\SettingsService;
 use Tests\IsolatedAccountTestCase;
 
 /**
@@ -14,6 +15,18 @@ use Tests\IsolatedAccountTestCase;
  */
 class ChatTest extends IsolatedAccountTestCase
 {
+    /**
+     * Ensure CSRF token is provided for all POST requests in ChatTest.
+     */
+    public function post($uri, array $data = [], array $headers = [])
+    {
+        if (!isset($data['_token'])) {
+            $data['_token'] = csrf_token();
+        }
+
+        return parent::post($uri, $data, $headers);
+    }
+
     /**
      * Create an alliance for the current user via the AllianceService.
      */
@@ -400,9 +413,6 @@ class ChatTest extends IsolatedAccountTestCase
     {
         $alliance = $this->createAllianceForCurrentUser();
 
-        // Re-fetch and re-authenticate so the user's alliance_id is reflected in auth.
-        $this->be(User::findOrFail($this->currentUserId));
-
         $response = $this->post('/chat/send', [
             'mode' => 3,
             'associationId' => $alliance->id,
@@ -452,9 +462,6 @@ class ChatTest extends IsolatedAccountTestCase
         $chatService = resolve(ChatService::class);
         $chatService->sendAllianceMessage($this->currentUserId, $alliance->id, 'Alliance test');
 
-        // Re-fetch and re-authenticate so the user's alliance_id is reflected in auth.
-        $this->be(User::findOrFail($this->currentUserId));
-
         $response = $this->post('/chat/history', [
             'mode' => 4,
             'associationId' => $alliance->id,
@@ -474,9 +481,6 @@ class ChatTest extends IsolatedAccountTestCase
     public function testChatPageShowsAllianceThread(): void
     {
         $alliance = $this->createAllianceForCurrentUser();
-
-        // Re-fetch and re-authenticate so the user's alliance_id is reflected in auth.
-        $this->be(User::findOrFail($this->currentUserId));
 
         $response = $this->get('/chat?allianceId=' . $alliance->id);
         $response->assertStatus(200);
@@ -629,5 +633,60 @@ class ChatTest extends IsolatedAccountTestCase
         $data = $response->json();
         $this->assertArrayHasKey('chatItems', $data);
         $this->assertCount(4, $data['chatItemsByDateAsc']);
+    }
+
+    /**
+     * Issue #1374: User can report another player's chat message and admin can review/dismiss it.
+     */
+    public function testUserCanReportOtherPlayerChatMessageAndAdminCanDismiss(): void
+    {
+        $sender = User::factory()->create();
+        $chatService = resolve(ChatService::class);
+        $incomingMsg = $chatService->sendDirectMessage($sender->id, $this->currentUserId, 'Reported offensive message content');
+
+        // Chat page renders report icon for incoming messages
+        $chatPageResponse = $this->get(route('chat.index', ['playerId' => $sender->id]));
+        $chatPageResponse->assertStatus(200);
+        $chatPageResponse->assertSee('chat_report_btn', false);
+
+        // First report succeeds
+        $reportResponse = $this->post(route('chat.report'), [
+            'message_id' => $incomingMsg->id,
+        ]);
+        $reportResponse->assertStatus(200);
+        $reportResponse->assertJson(['status' => 'OK']);
+
+        // Duplicate report by same user returns ALREADY_REPORTED
+        $duplicateResponse = $this->post(route('chat.report'), [
+            'message_id' => $incomingMsg->id,
+        ]);
+        $duplicateResponse->assertStatus(200);
+        $duplicateResponse->assertJson(['status' => 'ALREADY_REPORTED']);
+
+        // Cannot report own message
+        $ownMsg = $chatService->sendDirectMessage($this->currentUserId, $sender->id, 'My own chat message');
+        $ownReportResponse = $this->post(route('chat.report'), [
+            'message_id' => $ownMsg->id,
+        ]);
+        $ownReportResponse->assertStatus(422);
+        $ownReportResponse->assertJson(['status' => 'CANNOT_REPORT_OWN']);
+
+        // Admin sees the reported message on Server Administration and can dismiss it
+        $this->artisan('ogamex:admin:assign-role', ['username' => $this->currentUsername]);
+
+        $adminIndexResponse = $this->get(route('admin.server-administration.index'));
+        $adminIndexResponse->assertStatus(200);
+        $adminIndexResponse->assertSee('Reported offensive message content');
+        $adminIndexResponse->assertSee($sender->username);
+
+        $dismissResponse = $this->post(route('admin.server-administration.chat-report.dismiss'), [
+            'message_id' => $incomingMsg->id,
+        ]);
+        $dismissResponse->assertRedirect(route('admin.server-administration.index'));
+
+        $settingsService = resolve(SettingsService::class);
+        $remainingReports = json_decode((string) $settingsService->get('reported_chat_messages', '[]'), true);
+        $this->assertIsArray($remainingReports);
+        $this->assertCount(0, $remainingReports);
     }
 }

@@ -36,13 +36,19 @@ class LootService
      */
     public function calculateLootCapacityConstrained(): Resources
     {
-        // Determine loot: max 50% of the resources are stolen.
-        // Add sanity check to prevent negative values.
+        // Determine loot: max 50% (or class/bandit percentage) of the unprotected resources are stolen.
+        // Against bandits (100% loot), underground storage protection does not apply.
         $resources = $this->defenderPlanet->getResources();
+        $protected = $this->lootPercentage >= 100 ? new Resources() : $this->defenderPlanet->getProtectedResources();
+
+        $plunderableMetal = max(0, $resources->metal->get() - $protected->metal->get());
+        $plunderableCrystal = max(0, $resources->crystal->get() - $protected->crystal->get());
+        $plunderableDeuterium = max(0, $resources->deuterium->get() - $protected->deuterium->get());
+
         $loot = new Resources(
-            max(0, $resources->metal->get()) * ($this->lootPercentage / 100),
-            max(0, $resources->crystal->get()) * ($this->lootPercentage / 100),
-            max(0, $resources->deuterium->get()) * ($this->lootPercentage / 100),
+            $plunderableMetal * ($this->lootPercentage / 100),
+            $plunderableCrystal * ($this->lootPercentage / 100),
+            $plunderableDeuterium * ($this->lootPercentage / 100),
             0
         );
 

@@ -247,9 +247,10 @@ class BuildQueueTest extends IsolatedAccountTestCase
      */
     public function testBuildingProductionTimeHighSpeed(): void
     {
-        // Set the universe speed to 8x for this test.
+        // Set the universe speed to 8x for this test and enable minimum construction time.
         $settingsService = resolve(SettingsService::class);
         $settingsService->set('economy_speed', 8);
+        $settingsService->set('minimum_construction_time_on', 1);
 
         // Set robot factory to level 99 to get very fast building construction times.
         $this->planetSetObjectLevel('robot_factory', 99);
@@ -431,6 +432,128 @@ class BuildQueueTest extends IsolatedAccountTestCase
     }
 
     /**
+     * Verify that a Research Lab can be torn down while research that required it is already
+     * completed. Requirements are only checked when a research is started, so completed research
+     * keeps working and never blocks the tear down.
+     *
+     * Regression test for issue #1624.
+     * @throws Exception
+     */
+    public function testDowngradeResearchLabWithCompletedResearch(): void
+    {
+        // Set the universe speed to 8x for this test.
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 8);
+
+        // Hyperspace Technology requires Research Lab level 7 and is already researched.
+        $this->planetSetObjectLevel('research_lab', 7);
+        $this->playerSetResearchLevel('hyperspace_technology', 8);
+
+        $downgrade_price = ObjectService::getObjectDowngradePrice('research_lab', $this->planetService);
+        $this->planetAddResources(new Resources(
+            $downgrade_price->metal->get() + 10000,
+            $downgrade_price->crystal->get() + 10000,
+            $downgrade_price->deuterium->get() + 10000,
+            0
+        ));
+
+        $object = ObjectService::getObjectByMachineName('research_lab');
+        $response = $this->post('/facilities/downgrade', [
+            '_token' => csrf_token(),
+            'technologyId' => $object->id,
+        ]);
+        $response->assertStatus(200);
+        $response->assertJson([
+            'status' => 'success',
+        ]);
+
+        // Travel forward in time to complete the tear down.
+        $downgrade_time = $this->planetService->getBuildingDowngradeTime('research_lab');
+        $this->travel($downgrade_time + 1)->seconds();
+
+        $response = $this->get('/facilities');
+        $this->assertObjectLevelOnPage($response, 'research_lab', 6, 'Research Lab should be at level 6 after tear down completes.');
+    }
+
+    /**
+     * Verify that a Research Lab cannot be torn down while research is in progress.
+     * @throws Exception
+     */
+    public function testDowngradeResearchLabBlockedWhileResearching(): void
+    {
+        // Set the universe speed to 8x for this test.
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 8);
+
+        $this->planetSetObjectLevel('research_lab', 7);
+
+        $downgrade_price = ObjectService::getObjectDowngradePrice('research_lab', $this->planetService);
+        $this->planetAddResources(new Resources(
+            $downgrade_price->metal->get() + 100000,
+            $downgrade_price->crystal->get() + 100000,
+            $downgrade_price->deuterium->get() + 100000,
+            0
+        ));
+
+        // Start a research so the lab is locked.
+        $this->addResearchBuildRequest('energy_technology');
+
+        $object = ObjectService::getObjectByMachineName('research_lab');
+        $response = $this->post('/facilities/downgrade', [
+            '_token' => csrf_token(),
+            'technologyId' => $object->id,
+        ]);
+        $response->assertStatus(200);
+        $response->assertJson([
+            'success' => false,
+        ]);
+
+        // The lab should still be at level 7 and no tear down should be queued.
+        $response = $this->get('/facilities');
+        $this->assertObjectLevelOnPage($response, 'research_lab', 7, 'Research Lab should still be at level 7 while research is in progress.');
+    }
+
+    /**
+     * Verify that research cannot be started while the Research Lab is being torn down. A lab that
+     * is being torn down is under construction just like one that is being upgraded.
+     * @throws Exception
+     */
+    public function testDowngradingResearchLabPreventsResearching(): void
+    {
+        // Set the universe speed to 8x for this test.
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 8);
+
+        $this->planetSetObjectLevel('research_lab', 7);
+
+        $downgrade_price = ObjectService::getObjectDowngradePrice('research_lab', $this->planetService);
+        $this->planetAddResources(new Resources(
+            $downgrade_price->metal->get() + 100000,
+            $downgrade_price->crystal->get() + 100000,
+            $downgrade_price->deuterium->get() + 100000,
+            0
+        ));
+
+        // Start tearing down the Research Lab.
+        $object = ObjectService::getObjectByMachineName('research_lab');
+        $response = $this->post('/facilities/downgrade', [
+            '_token' => csrf_token(),
+            'technologyId' => $object->id,
+        ]);
+        $response->assertStatus(200);
+        $response->assertJson([
+            'status' => 'success',
+        ]);
+
+        // Research should not be startable while the lab is in the building queue.
+        $this->addResearchBuildRequest('energy_technology');
+
+        $response = $this->get('/research');
+        $response->assertStatus(200);
+        $this->assertObjectNotInQueue($response, 'energy_technology', 'Energy Technology is in the research queue but the Research Lab is being torn down.');
+    }
+
+    /**
      * Verify that downgrading with Ion technology bonus reduces cost.
      * @throws Exception
      */
@@ -457,6 +580,116 @@ class BuildQueueTest extends IsolatedAccountTestCase
 
         // Verify the cost is reduced by Ion technology bonus
         $this->assertEquals($expected_metal, $downgrade_price->metal->get());
+    }
+
+    /**
+     * Test chaining multiple downgrades in the building queue.
+     * Scenario: Metal mine at level 5, downgrade to 4, 3, and 2 in queue.
+     *
+     * @throws Exception
+     */
+    public function testChainedMultipleDowngradesInQueue(): void
+    {
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 8);
+
+        // Set building to level 5 with plenty of resources
+        $this->planetSetObjectLevel('metal_mine', 5);
+        $this->planetAddResources(new Resources(1000000, 1000000, 1000000, 0));
+
+        $object = ObjectService::getObjectByMachineName('metal_mine');
+
+        // Queue 1st downgrade (5 -> 4)
+        $response = $this->post('/resources/downgrade', [
+            '_token' => csrf_token(),
+            'technologyId' => $object->id,
+        ]);
+        $response->assertStatus(200);
+        $response->assertJson(['status' => 'success']);
+
+        // Queue 2nd downgrade (4 -> 3)
+        $response = $this->post('/resources/downgrade', [
+            '_token' => csrf_token(),
+            'technologyId' => $object->id,
+        ]);
+        $response->assertStatus(200);
+        $response->assertJson(['status' => 'success']);
+
+        // Queue 3rd downgrade (3 -> 2)
+        $response = $this->post('/resources/downgrade', [
+            '_token' => csrf_token(),
+            'technologyId' => $object->id,
+        ]);
+        $response->assertStatus(200);
+        $response->assertJson(['status' => 'success']);
+
+        // Verify ajax details calculate target level 1 for the 4th downgrade
+        $response = $this->get('/ajax/resources?technology=' . $object->id);
+        $response->assertStatus(200);
+
+        // Fast forward through all 3 downgrades
+        // 1st downgrade
+        $time1 = $this->planetService->getBuildingDowngradeTime('metal_mine', 5);
+        $this->travel($time1 + 1)->seconds();
+        $response = $this->get('/resources');
+        $this->assertObjectLevelOnPage($response, 'metal_mine', 4);
+
+        // 2nd downgrade
+        $time2 = $this->planetService->getBuildingDowngradeTime('metal_mine', 4);
+        $this->travel($time2 + 1)->seconds();
+        $response = $this->get('/resources');
+        $this->assertObjectLevelOnPage($response, 'metal_mine', 3);
+
+        // 3rd downgrade
+        $time3 = $this->planetService->getBuildingDowngradeTime('metal_mine', 3);
+        $this->travel($time3 + 1)->seconds();
+        $response = $this->get('/resources');
+        $this->assertObjectLevelOnPage($response, 'metal_mine', 2);
+    }
+
+    /**
+     * Test downgrade after upgrade in building queue.
+     * Scenario: Metal mine at level 5, upgrade to 6, then downgrade back to 5.
+     *
+     * @throws Exception
+     */
+    public function testDowngradeAfterUpgradeInQueue(): void
+    {
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 8);
+
+        // Set building to level 5 with plenty of resources
+        $this->planetSetObjectLevel('metal_mine', 5);
+        $this->planetAddResources(new Resources(1000000, 1000000, 1000000, 0));
+
+        $object = ObjectService::getObjectByMachineName('metal_mine');
+
+        // Queue upgrade (5 -> 6)
+        $response = $this->post('/resources/add-buildrequest', [
+            '_token' => csrf_token(),
+            'technologyId' => $object->id,
+        ]);
+        $response->assertStatus(200);
+
+        // Queue downgrade (6 -> 5)
+        $response = $this->post('/resources/downgrade', [
+            '_token' => csrf_token(),
+            'technologyId' => $object->id,
+        ]);
+        $response->assertStatus(200);
+        $response->assertJson(['status' => 'success']);
+
+        // Fast forward through upgrade
+        $upgrade_time = $this->planetService->getBuildingConstructionTime('metal_mine');
+        $this->travel($upgrade_time + 1)->seconds();
+        $response = $this->get('/resources');
+        $this->assertObjectLevelOnPage($response, 'metal_mine', 6);
+
+        // Fast forward through downgrade
+        $downgrade_time = $this->planetService->getBuildingDowngradeTime('metal_mine', 6);
+        $this->travel($downgrade_time + 1)->seconds();
+        $response = $this->get('/resources');
+        $this->assertObjectLevelOnPage($response, 'metal_mine', 5);
     }
 
     /**
@@ -670,5 +903,43 @@ class BuildQueueTest extends IsolatedAccountTestCase
         $this->travel(1)->hours();
         $response = $this->get('/resources');
         $response->assertStatus(200);
+    }
+
+    /**
+     * Verify that adding a building with amount > 1 queues multiple consecutive levels.
+     *
+     * @throws Exception
+     */
+    public function testBuildQueueMultiLevelAmount(): void
+    {
+        $this->planetService->addResources(new Resources(100000, 100000, 100000, 100000));
+
+        $metalMine = ObjectService::getObjectByMachineName('metal_mine');
+
+        $response = $this->post('/resources/add-buildrequest', [
+            '_token' => csrf_token(),
+            'technologyId' => $metalMine->id,
+            'amount' => 3,
+        ]);
+
+        $response->assertStatus(200);
+        $responseData = $response->json();
+        $this->assertEquals('success', $responseData['status']);
+
+        // Check queue items for metal_mine
+        $queueEntries = BuildingQueue::where('planet_id', $this->planetService->getPlanetId())
+            ->where('object_id', $metalMine->id)
+            ->where('processed', 0)
+            ->where('canceled', 0)
+            ->orderBy('id', 'asc')
+            ->get();
+
+        $this->assertCount(3, $queueEntries);
+        $this->assertNotNull($queueEntries[0]);
+        $this->assertNotNull($queueEntries[1]);
+        $this->assertNotNull($queueEntries[2]);
+        $this->assertEquals(1, $queueEntries[0]->object_level_target);
+        $this->assertEquals(2, $queueEntries[1]->object_level_target);
+        $this->assertEquals(3, $queueEntries[2]->object_level_target);
     }
 }

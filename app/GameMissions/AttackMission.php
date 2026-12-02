@@ -2,12 +2,17 @@
 
 namespace OGame\GameMissions;
 
+use Modules\DailyTasks\Services\DailyTaskService;
+use Modules\Tournaments\Services\TournamentService;
+use OGame\Enums\AllianceClass;
 use OGame\Enums\FleetMissionStatus;
 use OGame\Enums\FleetSpeedType;
 use OGame\GameMessages\DebrisFieldHarvest;
 use OGame\GameMessages\FleetLostContact;
 use OGame\GameMissions\Abstracts\GameMission;
+use OGame\GameMissions\BattleEngine\Models\AttackerFleet;
 use OGame\GameMissions\BattleEngine\Models\BattleResult;
+use OGame\GameMissions\BattleEngine\Models\DefenderFleet;
 use OGame\GameMissions\BattleEngine\PhpBattleEngine;
 use OGame\GameMissions\BattleEngine\RustBattleEngine;
 use OGame\GameMissions\BattleEngine\Services\LootService;
@@ -18,12 +23,17 @@ use OGame\Models\Enums\PlanetType;
 use OGame\Models\FleetMission;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
+use OGame\Services\AllianceWarService;
 use OGame\Services\CharacterClassService;
 use OGame\Services\DebrisFieldService;
+use OGame\Services\HallOfFameService;
+use OGame\Services\HonorPointsService;
+use OGame\Services\MilitaryStatisticsService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
 use OGame\Services\WreckFieldService;
+use OGame\Support\FleetMissionPlanetFormatter;
 use RuntimeException;
 use Throwable;
 
@@ -77,8 +87,31 @@ class AttackMission extends GameMission
             return $adminCheck;
         }
 
+        // Target player under newbie protection cannot be attacked
+        if ($noobCheck = $this->checkNewbieProtection($planet, $targetPlanet)) {
+            return $noobCheck;
+        }
+
         // If all checks pass, the mission is possible.
         return new MissionPossibleStatus(true);
+    }
+
+    /**
+     * @inheritdoc
+     */
+    public function start(PlanetService $planet, Coordinate $targetCoordinate, PlanetType $targetType, UnitCollection $units, Resources $resources, float $speedPercent, int $holdingHours = 0, int $parentId = 0, bool $retreatAfterDefenderRetreat = false): FleetMission
+    {
+        // If an attacker launches an attack against a strong player, attacker becomes an Outlaw for 7 days
+        $targetPlanet = $this->planetServiceFactory->makeForCoordinate($targetCoordinate, true, $targetType);
+        if ($targetPlanet !== null && !$targetPlanet->isDestroyed()) {
+            $targetPlayer = $targetPlanet->getPlayer();
+            $originPlayer = $planet->getPlayer();
+            if ($originPlayer !== null && $targetPlayer !== null && $targetPlayer->isStrong($originPlayer)) {
+                $originPlayer->getUser()->setOutlaw(7);
+            }
+        }
+
+        return parent::start($planet, $targetCoordinate, $targetType, $units, $resources, $speedPercent, $holdingHours, $parentId, $retreatAfterDefenderRetreat);
     }
 
     /**
@@ -139,6 +172,20 @@ class AttackMission extends GameMission
             throw new RuntimeException('Attack mission has no origin planet.');
         }
         $battleResult->attackerPlanetId = $mission->planet_id_from;
+
+        // Calculate and award honor points for attacker and defender
+        $honorPointsService = resolve(HonorPointsService::class);
+        $honorResult = $honorPointsService->calculateBattleHonorPoints(
+            $attackerPlayer,
+            $defenderPlayer,
+            $battleResult->attackerResourceLoss->sum(),
+            $battleResult->defenderResourceLoss->sum()
+        );
+        $attackerPlayer->addHonorPoints($honorResult['attacker']);
+        $defenderPlayer->addHonorPoints($honorResult['defender']);
+
+        // Update military statistics for both players
+        $this->updateMilitaryStatistics($attackerPlayer, $defenderPlayer, $battleResult);
 
         // Deduct loot from the target planet.
         $defenderPlanet->deductResources($battleResult->loot);
@@ -202,13 +249,21 @@ class AttackMission extends GameMission
 
                         // Zero out all ship columns first (covers ship types fully destroyed in battle)
                         foreach ($originalUnits->units as $unit) {
-                            $defendMission->{$unit->unitObject->machine_name} = 0;
+                            if (!($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_'))) {
+                                $defendMission->{$unit->unitObject->machine_name} = 0;
+                            }
                         }
 
                         // Set surviving ship counts
+                        $customShips = [];
                         foreach ($fleetResult->unitsResult->units as $unit) {
-                            $defendMission->{$unit->unitObject->machine_name} = $unit->amount;
+                            if ($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_')) {
+                                $customShips[$unit->unitObject->id] = $unit->amount;
+                            } else {
+                                $defendMission->{$unit->unitObject->machine_name} = $unit->amount;
+                            }
                         }
+                        $defendMission->custom_ships = !empty($customShips) ? $customShips : null;
 
                         // Update resources to the proportionally surviving amounts
                         $defendMission->metal = max(0, (int)($defendMission->metal * $survivalRate));
@@ -219,6 +274,90 @@ class AttackMission extends GameMission
                     }
                 }
             }
+        }
+
+        // Initialize debris field and precompute attacker Reaper automatic debris collection
+        // (supports both single-attacker and multi-attacker ACS battles).
+        $debrisFieldService = resolve(DebrisFieldService::class);
+        $debrisFieldService->loadOrCreateForCoordinates($defenderPlanet->getPlanetCoordinates());
+
+        $attackerCollectedDebris = new Resources(0, 0, 0, 0);
+        $defenderCollectedDebris = new Resources(0, 0, 0, 0);
+        $attackerFleetCollectedDebris = [];
+        $qualifyingReaperFleets = [];
+        $characterClassService = app(CharacterClassService::class);
+        $reaperObject = ObjectService::getShipObjectByMachineName('reaper');
+
+        $maxAttackerCollectionPct = 0.0;
+        $totalEffectiveReaperCap = 0;
+
+        foreach ($battleResult->attackerFleetResults as $fleetResult) {
+            if ($fleetResult->completelyDestroyed || !$fleetResult->hasSurvivors()) {
+                continue;
+            }
+
+            $fleetOwner = $this->playerServiceFactory->make($fleetResult->playerId);
+            $collectionPct = $characterClassService->getReaperDebrisCollectionPercentage($fleetOwner->getUser());
+            $reaperCount = $fleetResult->unitsResult->getAmountByMachineName('reaper');
+
+            if ($collectionPct > 0 && $reaperCount > 0) {
+                $reaperCap = (int) ($reaperObject->properties->capacity->calculate($fleetOwner)->totalValue * $reaperCount);
+                $totalFleetCargo = $fleetResult->unitsResult->getTotalCargoCapacity($fleetOwner);
+                $freeCargo = max(0, (int) ($totalFleetCargo - $fleetResult->survivingCargo->sum() - $fleetResult->lootShare->sum()));
+                $effectiveCap = min($reaperCap, $freeCargo);
+
+                if ($effectiveCap > 0) {
+                    $qualifyingReaperFleets[$fleetResult->fleetMissionId] = [
+                        'fleetResult' => $fleetResult,
+                        'owner' => $fleetOwner,
+                        'pct' => $collectionPct,
+                        'reaperCount' => $reaperCount,
+                        'reaperCap' => $reaperCap,
+                        'effectiveCap' => $effectiveCap,
+                    ];
+                    $maxAttackerCollectionPct = max($maxAttackerCollectionPct, $collectionPct);
+                    $totalEffectiveReaperCap += $effectiveCap;
+                }
+            }
+        }
+
+        if (!empty($qualifyingReaperFleets) && $battleResult->debris->sum() > 0 && $totalEffectiveReaperCap > 0) {
+            $maxPool = new Resources(
+                (int) ($battleResult->debris->metal->get() * $maxAttackerCollectionPct),
+                (int) ($battleResult->debris->crystal->get() * $maxAttackerCollectionPct),
+                (int) ($battleResult->debris->deuterium->get() * $maxAttackerCollectionPct),
+                0
+            );
+
+            $collectedMetal = 0;
+            $collectedCrystal = 0;
+            $collectedDeuterium = 0;
+            $qualifyingCount = count($qualifyingReaperFleets);
+
+            foreach ($qualifyingReaperFleets as $missionId => $entry) {
+                if ($qualifyingCount === 1) {
+                    $fleetPool = $maxPool;
+                } else {
+                    $ratio = $entry['effectiveCap'] / $totalEffectiveReaperCap;
+                    $fleetPool = new Resources(
+                        (int) floor($maxPool->metal->get() * $ratio),
+                        (int) floor($maxPool->crystal->get() * $ratio),
+                        (int) floor($maxPool->deuterium->get() * $ratio),
+                        0
+                    );
+                }
+
+                $collected = $fleetPool->sum() <= $entry['effectiveCap']
+                    ? $fleetPool
+                    : LootService::distributeLoot($fleetPool, $entry['effectiveCap']);
+
+                $attackerFleetCollectedDebris[$missionId] = $collected;
+                $collectedMetal += (int) $collected->metal->get();
+                $collectedCrystal += (int) $collected->crystal->get();
+                $collectedDeuterium += (int) $collected->deuterium->get();
+            }
+
+            $attackerCollectedDebris = new Resources($collectedMetal, $collectedCrystal, $collectedDeuterium, 0);
         }
 
         // Process attacker fleet results (handle multi-fleet ACS battles)
@@ -247,12 +386,11 @@ class AttackMission extends GameMission
                     // Fleet survived - create return mission with survivors
                     $fleetOwner = $this->playerServiceFactory->make($fleetResult->playerId);
 
-                    // TODO: Include Reaper-collected debris share for multi-attacker battles.
-                    // Currently Reaper debris collection only works for single-attacker path.
+                    $fleetCollectedDebris = $attackerFleetCollectedDebris[$fleetResult->fleetMissionId] ?? new Resources(0, 0, 0, 0);
                     $totalResources = new Resources(
-                        $fleetResult->survivingCargo->metal->get() + $fleetResult->lootShare->metal->get(),
-                        $fleetResult->survivingCargo->crystal->get() + $fleetResult->lootShare->crystal->get(),
-                        $fleetResult->survivingCargo->deuterium->get() + $fleetResult->lootShare->deuterium->get(),
+                        $fleetResult->survivingCargo->metal->get() + $fleetResult->lootShare->metal->get() + $fleetCollectedDebris->metal->get(),
+                        $fleetResult->survivingCargo->crystal->get() + $fleetResult->lootShare->crystal->get() + $fleetCollectedDebris->crystal->get(),
+                        $fleetResult->survivingCargo->deuterium->get() + $fleetResult->lootShare->deuterium->get() + $fleetCollectedDebris->deuterium->get(),
                         0
                     );
 
@@ -260,6 +398,13 @@ class AttackMission extends GameMission
                     $remainingCargoCapacity = $fleetResult->unitsResult->getTotalCargoCapacity($fleetOwner);
                     if ($totalResources->sum() > $remainingCargoCapacity) {
                         $totalResources = LootService::distributeLoot($totalResources, $remainingCargoCapacity);
+                    }
+
+                    // Increment raid_resources daily task
+                    $looted = $fleetResult->lootShare->sum();
+                    if ($looted > 0 && app()->bound(DailyTaskService::class)) {
+                        $dailyTaskService = resolve(DailyTaskService::class);
+                        $dailyTaskService->incrementProgress($fleetOwner->getUser(), 'raid_resources', (int) $looted);
                     }
 
                     // Calculate natural return duration based on surviving ships and owner's tech.
@@ -294,59 +439,6 @@ class AttackMission extends GameMission
                     $fleetMission->save();
                     $this->startReturn($fleetMission, $totalResources, $fleetResult->unitsResult, 0, $attackerWreckFieldData, $naturalReturnDuration);
                 }
-            }
-        }
-
-        // Create or append debris field.
-        // TODO: we could change this debris field append logic to do everything in a single query to
-        // prevent race conditions. Check this later when looking into reducing chance of race conditions occurring.
-        $debrisFieldService = resolve(DebrisFieldService::class);
-        $debrisFieldService->loadOrCreateForCoordinates($defenderPlanet->getPlanetCoordinates());
-
-        // Check if attacker has Reaper ships for automatic debris collection (General class only)
-        $attackerCollectedDebris = new Resources(0, 0, 0, 0);
-        $defenderCollectedDebris = new Resources(0, 0, 0, 0);
-        $characterClassService = app(CharacterClassService::class);
-
-        // Attacker Reaper collection
-        $attackerDebrisCollectionPercentage = $characterClassService->getReaperDebrisCollectionPercentage($attackerPlayer->getUser());
-        if ($attackerDebrisCollectionPercentage > 0 && $battleResult->attackerUnitsResult->getAmountByMachineName('reaper') > 0) {
-            // Calculate 30% of the debris to be collected automatically
-            $collectionAmount = new Resources(
-                (int)($battleResult->debris->metal->get() * $attackerDebrisCollectionPercentage),
-                (int)($battleResult->debris->crystal->get() * $attackerDebrisCollectionPercentage),
-                (int)($battleResult->debris->deuterium->get() * $attackerDebrisCollectionPercentage),
-                0
-            );
-
-            // Calculate Reaper cargo capacity
-            $reaperObject = ObjectService::getShipObjectByMachineName('reaper');
-            $reaperCount = $battleResult->attackerUnitsResult->getAmountByMachineName('reaper');
-            $reaperCargoCapacity = $reaperObject->properties->capacity->calculate($attackerPlayer)->totalValue * $reaperCount;
-
-            // Limit collected debris to Reaper cargo capacity
-            // (Can collect maximum 30% of debris OR Reaper capacity, whichever is lower)
-            if ($collectionAmount->sum() <= $reaperCargoCapacity) {
-                $attackerCollectedDebris = $collectionAmount;
-            } else {
-                // Distribute the 30% debris amount across Reaper capacity
-                $attackerCollectedDebris = LootService::distributeLoot($collectionAmount, $reaperCargoCapacity);
-            }
-        }
-
-        // For single-attacker battles, loot and carried resources already occupy part of the
-        // surviving fleet cargo. Cap automatic Reaper collection to only the remaining free
-        // space so excess debris stays in the debris field instead of disappearing.
-        if (count($battleResult->attackerFleetResults) === 1 && $attackerCollectedDebris->sum() > 0) {
-            $singleFleetResult = $battleResult->attackerFleetResults[0];
-            $remainingCargoCapacity = $battleResult->attackerUnitsResult->getTotalCargoCapacity($attackerPlayer);
-            $availableForCollectedDebris = max(
-                0,
-                (int)($remainingCargoCapacity - $singleFleetResult->survivingCargo->sum() - $singleFleetResult->lootShare->sum())
-            );
-
-            if ($attackerCollectedDebris->sum() > $availableForCollectedDebris) {
-                $attackerCollectedDebris = LootService::distributeLoot($attackerCollectedDebris, $availableForCollectedDebris);
             }
         }
 
@@ -395,17 +487,14 @@ class AttackMission extends GameMission
             0
         );
 
-        // Add debris to the field (minus what was collected by both attacker and defender Reapers)
+        // Add debris to the field atomically (minus what was collected by both attacker and defender Reapers)
         $remainingDebris = new Resources(
             $debrisAfterAttackerCollection->metal->get() - $defenderCollectedDebris->metal->get(),
             $debrisAfterAttackerCollection->crystal->get() - $defenderCollectedDebris->crystal->get(),
             $debrisAfterAttackerCollection->deuterium->get() - $defenderCollectedDebris->deuterium->get(),
             0
         );
-        $debrisFieldService->appendResources($remainingDebris);
-
-        // Save the debris field
-        $debrisFieldService->save();
+        $debrisFieldService->appendResourcesAtomic($defenderPlanet->getPlanetCoordinates(), $remainingDebris);
 
         // Create or extend wreck field at defender's location if conditions are met
         // Note: If attacker is General class, a separate wreck field will be created at the attacker's
@@ -444,46 +533,67 @@ class AttackMission extends GameMission
             }
         }
 
-        // TODO: In multi-attacker ACS battles, send battle report to all participating players,
-        // not just the initiator. Currently only the initiator and defender receive it.
+        $notifiedRecipientIds = [];
+        $notifyBattleReport = function (PlayerService $recipient, int $battleReportId) use (&$notifiedRecipientIds): void {
+            $recipientId = $recipient->getId();
+            if ($recipientId <= 0 || isset($notifiedRecipientIds[$recipientId])) {
+                return;
+            }
+            $notifiedRecipientIds[$recipientId] = true;
+            $this->messageService->sendBattleReportMessageToPlayer($recipient, $battleReportId);
+        };
+
+        $reportId = $this->createBattleReport($attackerPlayer, $defenderPlanet, $battleResult, $collectedDebris, $attackerCollectedDebris, $defenderCollectedDebris, $honorResult, $attackerFleets, $defenders);
+
         if ($attackerDestroyedFirstRound) {
-            // Send simplified "fleet lost contact" message to attacker (no fleet or tech info)
+            // Send simplified "fleet lost contact" message to initiator (other destroyed ACS fleets are notified above)
             $coordinates = '[coordinates]' . $defenderPlanet->getPlanetCoordinates()->asString() . '[/coordinates]';
             $this->messageService->sendSystemMessageToPlayer($attackerPlayer, FleetLostContact::class, [
                 'coordinates' => $coordinates,
             ]);
-
-            // Send full battle report to defender
-            $reportId = $this->createBattleReport($attackerPlayer, $defenderPlanet, $battleResult, $collectedDebris, $attackerCollectedDebris, $defenderCollectedDebris);
-            $this->messageService->sendBattleReportMessageToPlayer($defenderPlayer, $reportId);
         } else {
-            // Normal behavior: send battle report to both attacker and defender
-            $reportId = $this->createBattleReport($attackerPlayer, $defenderPlanet, $battleResult, $collectedDebris, $attackerCollectedDebris, $defenderCollectedDebris);
-            // Send to attacker.
-            $this->messageService->sendBattleReportMessageToPlayer($attackerPlayer, $reportId);
-            // Send to defender.
-            $this->messageService->sendBattleReportMessageToPlayer($defenderPlayer, $reportId);
+            // Send battle report to all participating attackers
+            $notifyBattleReport($attackerPlayer, $reportId);
+            foreach ($battleResult->attackerFleetResults as $attackerFleetResult) {
+                if ($attackerFleetResult->playerId > 0) {
+                    $notifyBattleReport($this->playerServiceFactory->make($attackerFleetResult->playerId), $reportId);
+                }
+            }
         }
 
-        // Send Reaper auto-collection message to attacker if debris was collected
-        if ($attackerCollectedDebris->sum() > 0) {
-            $reaperObject = ObjectService::getShipObjectByMachineName('reaper');
-            $reaperCount = $battleResult->attackerUnitsResult->getAmountByMachineName('reaper');
-            $reaperCargoCapacity = $reaperObject->properties->capacity->calculate($attackerPlayer)->totalValue * $reaperCount;
+        // Send full battle report to planet defender and any stationed ACS defenders
+        $notifyBattleReport($defenderPlayer, $reportId);
+        foreach ($battleResult->defenderFleetResults as $defenderFleetResult) {
+            if ($defenderFleetResult->ownerId > 0) {
+                $notifyBattleReport($this->playerServiceFactory->make($defenderFleetResult->ownerId), $reportId);
+            }
+        }
 
-            $this->messageService->sendSystemMessageToPlayer($attackerPlayer, DebrisFieldHarvest::class, [
-                'from' => '[planet]' . $mission->planet_id_from . '[/planet]',
-                'to' => '[debrisfield]' . $defenderPlanet->getPlanetCoordinates()->asString(). '[/debrisfield]',
+        // Send Reaper auto-collection message to each qualifying attacking fleet owner
+        foreach ($qualifyingReaperFleets as $missionId => $entry) {
+            $fleetHarvested = $attackerFleetCollectedDebris[$missionId] ?? null;
+            if ($fleetHarvested === null || $fleetHarvested->sum() <= 0) {
+                continue;
+            }
+
+            $sourceMission = $missionId === $mission->id ? $mission : FleetMission::find($missionId);
+            $fromTag = $sourceMission !== null
+                ? FleetMissionPlanetFormatter::tag($sourceMission, 'from')
+                : FleetMissionPlanetFormatter::tag($mission, 'from');
+
+            $this->messageService->sendSystemMessageToPlayer($entry['owner'], DebrisFieldHarvest::class, [
+                'from' => $fromTag,
+                'to' => '[debrisfield]' . $defenderPlanet->getPlanetCoordinates()->asString() . '[/debrisfield]',
                 'coordinates' => '[coordinates]' . $defenderPlanet->getPlanetCoordinates()->asString() . '[/coordinates]',
                 'ship_name' => $reaperObject->title,
-                'ship_amount' => $reaperCount,
-                'storage_capacity' => $reaperCargoCapacity,
+                'ship_amount' => $entry['reaperCount'],
+                'storage_capacity' => $entry['reaperCap'],
                 'metal' => $battleResult->debris->metal->get(),
                 'crystal' => $battleResult->debris->crystal->get(),
                 'deuterium' => $battleResult->debris->deuterium->get(),
-                'harvested_metal' => $attackerCollectedDebris->metal->get(),
-                'harvested_crystal' => $attackerCollectedDebris->crystal->get(),
-                'harvested_deuterium' => $attackerCollectedDebris->deuterium->get(),
+                'harvested_metal' => $fleetHarvested->metal->get(),
+                'harvested_crystal' => $fleetHarvested->crystal->get(),
+                'harvested_deuterium' => $fleetHarvested->deuterium->get(),
             ]);
         }
 
@@ -533,6 +643,13 @@ class AttackMission extends GameMission
             // this point, so only edge-case rounding should ever hit this.
             if ($totalResources->sum() > $remainingCargoCapacity) {
                 $totalResources = LootService::distributeLoot($totalResources, $remainingCargoCapacity);
+            }
+
+            // Increment raid_resources daily task
+            $looted = $singleFleetResult->lootShare->sum();
+            if ($looted > 0 && app()->bound(DailyTaskService::class)) {
+                $dailyTaskService = resolve(DailyTaskService::class);
+                $dailyTaskService->incrementProgress($attackerPlayer->getUser(), 'raid_resources', (int) $looted);
             }
 
             // Calculate wreck field for General class attacker
@@ -662,10 +779,22 @@ class AttackMission extends GameMission
      * @param Resources $collectedDebris Total debris collected automatically by Reaper ships (attacker + defender).
      * @param Resources $attackerCollectedDebris Debris collected by attacker's Reaper ships.
      * @param Resources $defenderCollectedDebris Debris collected by defender's Reaper ships.
+     * @param array{attacker: int, defender: int} $honorResult Honor points gained/lost by attacker and defender.
+     * @param array<AttackerFleet> $attackerFleets Participating attacking fleets.
+     * @param array<DefenderFleet> $defenderFleets Participating defending fleets.
      * @return int
      */
-    private function createBattleReport(PlayerService $attackPlayer, PlanetService $defenderPlanet, BattleResult $battleResult, Resources $collectedDebris, Resources $attackerCollectedDebris, Resources $defenderCollectedDebris): int
-    {
+    private function createBattleReport(
+        PlayerService $attackPlayer,
+        PlanetService $defenderPlanet,
+        BattleResult $battleResult,
+        Resources $collectedDebris,
+        Resources $attackerCollectedDebris,
+        Resources $defenderCollectedDebris,
+        array $honorResult,
+        array $attackerFleets = [],
+        array $defenderFleets = []
+    ): int {
         $defenderPlayer = $defenderPlanet->getPlayer();
         if ($defenderPlayer === null) {
             throw new RuntimeException('Battle report defender planet has no owner.');
@@ -685,6 +814,10 @@ class AttackMission extends GameMission
             'moon_chance' => $battleResult->moonChance,
             'moon_created' => $battleResult->moonCreated,
             'hamill_manoeuvre_triggered' => $battleResult->hamillManoeuvreTriggered,
+            'honor' => [
+                ['side' => 'defender', 'points' => $honorResult['defender']],
+                ['side' => 'attacker', 'points' => $honorResult['attacker']],
+            ],
             'tactical_retreat' => [
                 'ratio' => $battleResult->tacticalRetreatRatio,
                 'attacker_points' => $battleResult->tacticalRetreatAttackerPoints,
@@ -703,7 +836,37 @@ class AttackMission extends GameMission
         $attackerCharacterClass = $characterClassService->getCharacterClass($attackPlayer->getUser());
         $defenderCharacterClass = $characterClassService->getCharacterClass($defenderPlayer->getUser());
 
-        $report->attacker = [
+        $attackerFleetsByMission = [];
+        foreach ($attackerFleets as $af) {
+            $attackerFleetsByMission[$af->fleetMissionId] = $af;
+        }
+        $attackerFleetEntries = [];
+        foreach ($battleResult->attackerFleetResults as $fleetResult) {
+            $af = $attackerFleetsByMission[$fleetResult->fleetMissionId] ?? null;
+            $fleetPlayer = $af !== null ? $af->player : $this->playerServiceFactory->make($fleetResult->playerId, true);
+            $fleetUser = $fleetPlayer->getUser();
+            $fleetCombatBonus = $characterClassService->getAdditionalCombatResearchLevels($fleetUser);
+            if ($fleetPlayer->hasAllianceClass(AllianceClass::WARRIOR)) {
+                $fleetCombatBonus += 1;
+            }
+            $originPlanetId = ($af !== null && $af->fleetMission !== null) ? $af->fleetMission->planet_id_from : $battleResult->attackerPlanetId;
+            $attackerFleetEntries[] = array_merge([
+                'fleet_mission_id' => $fleetResult->fleetMissionId,
+                'player_id' => $fleetResult->playerId,
+                'player_name' => $fleetPlayer->getUsername(false),
+                'character_class' => $characterClassService->getCharacterClass($fleetUser)?->getName(),
+                'weapon_technology' => $fleetPlayer->getResearchLevel('weapon_technology') + $fleetCombatBonus,
+                'shielding_technology' => $fleetPlayer->getResearchLevel('shielding_technology') + $fleetCombatBonus,
+                'armor_technology' => $fleetPlayer->getResearchLevel('armor_technology') + $fleetCombatBonus,
+                'resource_loss' => $fleetResult->resourceLoss->sum(),
+                'units' => $fleetResult->unitsStart->toArray(),
+                'units_lost' => $fleetResult->unitsLost->toArray(),
+                'units_result' => $fleetResult->unitsResult->toArray(),
+                'planet_id' => $originPlanetId,
+            ], $this->buildAttackerPlanetSnapshot($originPlanetId));
+        }
+
+        $report->attacker = array_merge([
             'player_id' => $attackPlayer->getId(),
             'resource_loss' => $battleResult->attackerResourceLoss->sum(),
             'units' => $battleResult->attackerUnitsStart->toArray(),
@@ -712,17 +875,51 @@ class AttackMission extends GameMission
             'armor_technology' => $battleResult->attackerArmorLevel,
             'planet_id' => $battleResult->attackerPlanetId,
             'character_class' => $attackerCharacterClass?->getName(),
-        ];
+            'honor_points' => $honorResult['attacker'],
+            'fleets' => $attackerFleetEntries,
+        ], $this->buildAttackerPlanetSnapshot($battleResult->attackerPlanetId));
 
-        // TODO: Enhance battle reports to show individual participating fleets/defenders
-        // Currently shows aggregated defender data (combined units, planet owner's tech, single player_id)
-        // Should show:
-        // - Combined fleet totals (current behavior)
-        // - Dropdown/expandable sections for each participating fleet:
-        //   - Planet owner's stationary forces (ships + defenses with their tech levels)
-        //   - Each ACS Defend fleet (units, owner, tech levels)
-        // - Per-fleet losses and survivors
-        // Data available in: $battleResult->defenderFleetResults
+        $defenderFleetsByMission = [];
+        foreach ($defenderFleets as $df) {
+            $defenderFleetsByMission[$df->fleetMissionId] = $df;
+        }
+        $defenderFleetEntries = [];
+        foreach ($battleResult->defenderFleetResults as $fleetResult) {
+            $df = $defenderFleetsByMission[$fleetResult->fleetMissionId] ?? null;
+            $fleetPlayer = $df !== null ? $df->player : $this->playerServiceFactory->make($fleetResult->ownerId, true);
+            $fleetUser = $fleetPlayer->getUser();
+            $fleetCombatBonus = $characterClassService->getAdditionalCombatResearchLevels($fleetUser);
+            if ($fleetPlayer->hasAllianceClass(AllianceClass::WARRIOR)) {
+                $fleetCombatBonus += 1;
+            }
+            if ($fleetResult->fleetMissionId === 0) {
+                $planetSnapshot = [
+                    'planet_id' => $defenderPlanet->getPlanetId(),
+                    'planet_name' => $defenderPlanet->getPlanetName(),
+                    'planet_coords' => $defenderPlanet->getPlanetCoordinates()->asString(),
+                    'planet_type' => $defenderPlanet->getPlanetType() === PlanetType::Moon ? 'Moon' : 'Planet',
+                ];
+            } else {
+                $planetSnapshot = array_merge(
+                    ['planet_id' => $df?->fleetMission?->planet_id_from],
+                    $this->buildAttackerPlanetSnapshot($df?->fleetMission?->planet_id_from)
+                );
+            }
+            $defenderFleetEntries[] = array_merge([
+                'fleet_mission_id' => $fleetResult->fleetMissionId,
+                'player_id' => $fleetResult->ownerId,
+                'player_name' => $fleetPlayer->getUsername(false),
+                'character_class' => $characterClassService->getCharacterClass($fleetUser)?->getName(),
+                'weapon_technology' => $fleetPlayer->getResearchLevel('weapon_technology') + $fleetCombatBonus,
+                'shielding_technology' => $fleetPlayer->getResearchLevel('shielding_technology') + $fleetCombatBonus,
+                'armor_technology' => $fleetPlayer->getResearchLevel('armor_technology') + $fleetCombatBonus,
+                'resource_loss' => $fleetResult->unitsLost->toResources()->sum(),
+                'units' => $fleetResult->unitsStart->toArray(),
+                'units_lost' => $fleetResult->unitsLost->toArray(),
+                'units_result' => $fleetResult->unitsResult->toArray(),
+            ], $planetSnapshot);
+        }
+
         $report->defender = [
             'player_id' => $defenderPlayer->getId(),
             'resource_loss' => $battleResult->defenderResourceLoss->sum(),
@@ -731,6 +928,8 @@ class AttackMission extends GameMission
             'shielding_technology' => $battleResult->defenderShieldLevel,
             'armor_technology' => $battleResult->defenderArmorLevel,
             'character_class' => $defenderCharacterClass?->getName(),
+            'honor_points' => $honorResult['defender'],
+            'fleets' => $defenderFleetEntries,
         ];
 
         $report->loot = [
@@ -808,6 +1007,67 @@ class AttackMission extends GameMission
         $report->rounds = $rounds;
         $report->save();
 
+        // Evaluate and record to Hall of Fame if eligible
+        $hallOfFameService = resolve(HallOfFameService::class);
+        $combatType = !empty($battleResult->isAcsAttack) ? 'attack_acs' : (!empty($battleResult->isAcsDefend) ? 'acs_defend' : 'attack_solo');
+        $hallOfFameService->evaluateAndRecord($report, $combatType);
+
+        // Record to Tournament and Alliance War
+        $attackerLosses = (int) $battleResult->attackerResourceLoss->sum();
+        $defenderLosses = (int) $battleResult->defenderResourceLoss->sum();
+        $metalLoot = (float) $battleResult->loot->metal->get();
+        $crystalLoot = (float) $battleResult->loot->crystal->get();
+        $deuteriumLoot = (float) $battleResult->loot->deuterium->get();
+
+        if (app()->bound(TournamentService::class)) {
+            $tournamentService = resolve(TournamentService::class);
+            $tournamentService->recordDestruction($attackPlayer->getUser(), $defenderLosses);
+            $tournamentService->recordDestruction($defenderPlayer->getUser(), $attackerLosses);
+            $tournamentService->recordRaid($attackPlayer->getUser(), $metalLoot, $crystalLoot, $deuteriumLoot);
+        }
+
+        $attackerAlliance = $attackPlayer->getAlliance();
+        $defenderAlliance = $defenderPlayer->getAlliance();
+        if ($attackerAlliance !== null && $defenderAlliance !== null && $attackerAlliance->id !== $defenderAlliance->id) {
+            $allianceWarService = resolve(AllianceWarService::class);
+            $allianceWarService->recordBattleLosses(
+                $attackerAlliance->id,
+                $defenderAlliance->id,
+                $defenderLosses,
+                $attackerLosses,
+                $metalLoot,
+                $crystalLoot,
+                $deuteriumLoot
+            );
+        }
+
         return $report->id;
+    }
+
+    /**
+     * Update military statistics for both attacker and defender after battle.
+     * Tracks destroyed and lost military units for highscore purposes.
+     *
+     * @param PlayerService $attackerPlayer The attacking player
+     * @param PlayerService $defenderPlayer The defending player
+     * @param BattleResult $battleResult The battle result containing unit losses
+     * @return void
+     */
+    private function updateMilitaryStatistics(PlayerService $attackerPlayer, PlayerService $defenderPlayer, BattleResult $battleResult): void
+    {
+        $militaryStatisticsService = resolve(MilitaryStatisticsService::class);
+
+        $attackerLostPoints = $militaryStatisticsService->calculateMilitaryPoints($battleResult->attackerUnitsLost);
+        $defenderLostPoints = $militaryStatisticsService->calculateMilitaryPoints($battleResult->defenderUnitsLost);
+
+        // Update attacker statistics
+        $attackerUser = $attackerPlayer->getUser();
+        $militaryStatisticsService->addDestroyedPoints($attackerUser, $defenderLostPoints);
+        $militaryStatisticsService->addLostPoints($attackerUser, $attackerLostPoints);
+
+        // Update defender statistics
+        $defenderUser = $defenderPlayer->getUser();
+        $militaryStatisticsService->addDestroyedPoints($defenderUser, $attackerLostPoints);
+        $militaryStatisticsService->addLostPoints($defenderUser, $defenderLostPoints);
     }
 }

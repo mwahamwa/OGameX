@@ -7,6 +7,12 @@
             {{ session('status') }}
         </div>
     @endif
+    @if (session('success'))
+        <script>fadeBox(@json(session('success')), false);</script>
+    @endif
+    @if (session('error'))
+        <script>fadeBox(@json(session('error')), true);</script>
+    @endif
 
     <div id="resourcesettingscomponent" class="maincontent">
         <div id="planet" class="shortHeader">
@@ -48,6 +54,22 @@
                                 </div>
                             </div>
                             <div class="fieldwrapper">
+                                <label class="styled textBeefy">{{ __('t_ingame.admin.construction_speed') }}</label>
+                                <div class="thefield">
+                                    <input type="text" pattern="[0-9]*" class="textInput w50 textCenter textBeefy" value="{{ $construction_speed }}" size="2" maxlength="9" name="construction_speed">
+                                </div>
+                            </div>
+                            <div class="fieldwrapper">
+                                <label class="styled textBeefy">{{ __('t_ingame.admin.minimum_construction_time_on') }}</label>
+                                <div class="thefield">
+                                    <square-checkbox class="square-checkbox">
+                                        <input type="checkbox" id="square-checkMinimumConstructionTime" name="minimum_construction_time_on" value="1" {{ $minimum_construction_time_on ? 'checked' : '' }}>
+                                        <label for="square-checkMinimumConstructionTime"></label>
+                                    </square-checkbox>
+                                </div>
+                                <div class="smallFont">{{ __('t_ingame.admin.minimum_construction_time_desc') }}</div>
+                            </div>
+                            <div class="fieldwrapper">
                                 <label class="styled textBeefy">{{ __('t_ingame.admin.fleet_speed_war') }}</label>
                                 <div class="thefield">
                                     <input type="text" pattern="[0-9]*" class="textInput w50 textCenter textBeefy" value="{{ $fleet_speed_war }}" size="2" maxlength="9" name="fleet_speed_war">
@@ -64,6 +86,29 @@
                                 <div class="thefield">
                                     <input type="text" pattern="[0-9]*" class="textInput w50 textCenter textBeefy" value="{{ $fleet_speed_peaceful }}" size="2" maxlength="9" name="fleet_speed_peaceful">
                                 </div>
+                            </div>
+                            <div class="fieldwrapper">
+                                <label class="styled textBeefy">{{ __('t_ingame.admin.deuterium_consumption') }}</label>
+                                <div class="thefield">
+                                    <select name="deuterium_consumption" class="w130" data-value="{{ $deuterium_consumption }}">
+                                        @foreach (\OGame\Services\SettingsService::DEUTERIUM_CONSUMPTION_OPTIONS as $option)
+                                            <option value="{{ $option }}"{{ abs((float)$deuterium_consumption - $option) < 0.001 ? ' selected' : '' }}>
+                                                {{ (int)($option * 100) }}% ({{ $option }})
+                                            </option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                                <div class="smallFont">{{ __('t_ingame.admin.deuterium_consumption_desc') }}</div>
+                            </div>
+                            <div class="fieldwrapper">
+                                <label class="styled textBeefy">{{ __('t_ingame.admin.espionage_probe_capacity') }}</label>
+                                <div class="thefield">
+                                    <square-checkbox class="square-checkbox">
+                                        <input type="checkbox" id="square-checkEspionageProbeCapacity" name="espionage_probe_capacity_on" value="1" {{ $espionage_probe_capacity_on ? 'checked' : '' }}>
+                                        <label for="square-checkEspionageProbeCapacity"></label>
+                                    </square-checkbox>
+                                </div>
+                                <div class="smallFont">{{ __('t_ingame.admin.espionage_probe_capacity_desc') }}</div>
                             </div>
                             <div class="fieldwrapper">
                                 <label class="styled textBeefy">{{ __('t_ingame.admin.planet_fields_bonus') }}</label>
@@ -153,6 +198,18 @@
                                 <div class="thefield">
                                     <input type="text" pattern="[0-9]*" class="textInput w100 textCenter textBeefy" value="{{ $dark_matter_regen_period }}" size="10" name="dark_matter_regen_period">
                                 </div>
+                            </div>
+                        </div>
+
+                        <p class="box_highlight textCenter no_buddies">{{ __('t_ingame.admin.section_player_deletion') }}</p>
+
+                        <div class="group bborder" style="display: block;">
+                            <div class="fieldwrapper">
+                                <label class="styled textBeefy">{{ __('t_ingame.admin.inactive_player_deletion_days') }}</label>
+                                <div class="thefield">
+                                    <input type="text" pattern="[0-9]*" class="textInput w50 textCenter textBeefy" value="{{ $inactive_player_deletion_days }}" size="6" name="inactive_player_deletion_days" id="inactive_player_deletion_days">
+                                </div>
+                                <div class="smallFont">{{ __('t_ingame.admin.inactive_player_deletion_days_desc') }}</div>
                             </div>
                         </div>
 
@@ -468,10 +525,11 @@
                                     </square-checkbox>
                                 </div>
                             </div>
-                            <div class="fieldwrapper" style="margin-bottom: 50px;">
+                            <div class="fieldwrapper">
                                 <label class="styled textBeefy">{{ __('t_ingame.admin.galaxy_count') }}</label>
                                 <div class="thefield">
                                     <select name="number_of_galaxies" class="w130" data-value="{{ $number_of_galaxies }}">
+                                        <option value="4"{{ $number_of_galaxies == 4 ? ' selected' : '' }}>4</option>
                                         <option value="5"{{ $number_of_galaxies == 5 ? ' selected' : '' }}>5</option>
                                         <option value="6"{{ $number_of_galaxies == 6 ? ' selected' : '' }}>6</option>
                                         <option value="7"{{ $number_of_galaxies == 7 ? ' selected' : '' }}>7</option>
@@ -479,6 +537,28 @@
                                         <option value="9"{{ $number_of_galaxies == 9 ? ' selected' : '' }}>9</option>
                                     </select>
                                 </div>
+                            </div>
+                            <div class="fieldwrapper" style="margin-bottom: 20px;">
+                                <label class="styled textBeefy">{{ __('t_ingame.admin.number_of_systems') }}</label>
+                                <div class="thefield">
+                                    <input type="text" pattern="[0-9]*" class="textInput w50 textCenter textBeefy" value="{{ $number_of_systems }}" size="4" maxlength="4" name="number_of_systems">
+                                </div>
+                                <div class="smallFont">{{ __('t_ingame.admin.number_of_systems_desc') }}</div>
+                            </div>
+                        </div>
+
+                        <p class="box_highlight textCenter no_buddies">{{ __('t_admin.server_settings.security_bots') }}</p>
+
+                        <div class="group bborder" style="display: block;">
+                            <div class="fieldwrapper" style="margin-bottom: 30px;">
+                                <label class="styled textBeefy">{{ __('t_admin.server_settings.protect_admin_bots') }}</label>
+                                <div class="thefield">
+                                    <square-checkbox class="square-checkbox">
+                                        <input type="checkbox" id="square-checkBotProtectAdmins" name="bot_protect_admins" value="1" {{ $bot_protect_admins ? 'checked' : '' }}>
+                                        <label for="square-checkBotProtectAdmins"></label>
+                                    </square-checkbox>
+                                </div>
+                                <div class="smallFont">{{ __('t_admin.server_settings.protect_admin_bots_desc') }}</div>
                             </div>
                         </div>
                     </div>
@@ -494,6 +574,31 @@
         <script language="javascript">
             initBBCodes();
             initOverlays();
+
+            // Confirm before saving a non-zero inactive-player deletion threshold, since it
+            // permanently deletes accounts with no undo. Uses the in-game Caution overlay
+            // (errorBoxDecision) rather than a native browser confirm dialog.
+            document.form.addEventListener('submit', function (event) {
+                var field = document.getElementById('inactive_player_deletion_days');
+                if (!field || parseInt(field.value, 10) <= 0) {
+                    return;
+                }
+
+                // Hold the submit until the admin confirms via the overlay. A native
+                // form.submit() (fired from the confirm handler) does not re-trigger this
+                // listener, so there is no risk of a confirmation loop.
+                event.preventDefault();
+
+                errorBoxDecision(
+                    LocalizationStrings.attention,
+                    @json(__('Enabling inactive player deletion will PERMANENTLY delete inactive accounts and abandon their planets. This action cannot be undone. Are you sure you want to continue?')),
+                    LocalizationStrings.yes,
+                    LocalizationStrings.no,
+                    function () {
+                        document.form.submit();
+                    }
+                );
+            });
         </script>
     </div>
 

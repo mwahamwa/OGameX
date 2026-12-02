@@ -39,18 +39,22 @@ class PlanetListService
      */
     public function __construct(private PlayerService $player, private PlanetServiceFactory $planetServiceFactory)
     {
-        // Get all active (non-destroyed) planets and moons of user.
-        $planets = Planet::where('user_id', $this->player->getId())
-            ->where('destroyed', 0)
-            ->get();
-        foreach ($planets as $planetModel) {
-            $planetService = $this->planetServiceFactory->makeFromModel($planetModel, $this->player);
+        if ($this->player->getId() > 0) {
+            // Get all active (non-destroyed) planets and moons of user.
+            $planets = Planet::where('user_id', $this->player->getId())
+                ->where('destroyed', 0)
+                ->get();
+            foreach ($planets as $planetModel) {
+                $planetService = $this->planetServiceFactory->makeFromModel($planetModel, $this->player);
 
-            if ($planetService->getPlanetType() === PlanetType::Planet) {
-                $this->planets[] = $planetService;
-            } elseif ($planetService->getPlanetType() === PlanetType::Moon) {
-                $this->moons[] = $planetService;
+                if ($planetService->getPlanetType() === PlanetType::Planet) {
+                    $this->planets[] = $planetService;
+                } elseif ($planetService->getPlanetType() === PlanetType::Moon) {
+                    $this->moons[] = $planetService;
+                }
             }
+
+            $this->sortPlanets();
         }
     }
 
@@ -181,9 +185,10 @@ class PlanetListService
         foreach ($this->planets as $planet) {
             $result[] = $planet;
 
-            // Check if this planet has a moon
-            if ($planet->hasMoon()) {
-                $result[] = $planet->moon();
+            // Check if this planet has a moon in the already-loaded moons list
+            $moon = $this->getMoonByCoordinates($planet->getPlanetCoordinates());
+            if ($moon !== null) {
+                $result[] = $moon;
             }
         }
 
@@ -247,5 +252,66 @@ class PlanetListService
     public function allCount(): int
     {
         return count($this->planets) + count($this->moons);
+    }
+
+    /**
+     * Sort planets according to player's preferences.
+     */
+    private function sortPlanets(): void
+    {
+        if (count($this->planets) <= 1) {
+            return;
+        }
+
+        $sort = $this->player->getPlanetSort();
+        $order = $this->player->getPlanetSortOrder();
+
+        usort($this->planets, function (PlanetService $a, PlanetService $b) use ($sort, $order): int {
+            $cmp = 0;
+            switch ($sort) {
+                case 1: // Coordinates: Galaxy -> System -> Position
+                    $coordA = $a->getPlanetCoordinates();
+                    $coordB = $b->getPlanetCoordinates();
+                    $cmp = $coordA->galaxy <=> $coordB->galaxy;
+                    if ($cmp === 0) {
+                        $cmp = $coordA->system <=> $coordB->system;
+                    }
+                    if ($cmp === 0) {
+                        $cmp = $coordA->position <=> $coordB->position;
+                    }
+                    break;
+
+                case 2: // Alphabet: Planet Name (case-insensitive)
+                    $cmp = strcasecmp($a->getPlanetName(), $b->getPlanetName());
+                    if ($cmp === 0) {
+                        $cmp = $a->getPlanetId() <=> $b->getPlanetId();
+                    }
+                    break;
+
+                case 3: // Size: Diameter / Max Fields
+                    $cmp = $a->getPlanetDiameter() <=> $b->getPlanetDiameter();
+                    if ($cmp === 0) {
+                        $cmp = $a->getPlanetFieldMax() <=> $b->getPlanetFieldMax();
+                    }
+                    if ($cmp === 0) {
+                        $cmp = $a->getPlanetId() <=> $b->getPlanetId();
+                    }
+                    break;
+
+                case 4: // Used fields: Building count
+                    $cmp = $a->getBuildingCount() <=> $b->getBuildingCount();
+                    if ($cmp === 0) {
+                        $cmp = $a->getPlanetId() <=> $b->getPlanetId();
+                    }
+                    break;
+
+                case 0: // Emergence (creation order by ID)
+                default:
+                    $cmp = $a->getPlanetId() <=> $b->getPlanetId();
+                    break;
+            }
+
+            return $order === 1 ? -$cmp : $cmp;
+        });
     }
 }

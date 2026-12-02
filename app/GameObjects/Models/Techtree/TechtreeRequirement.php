@@ -22,8 +22,9 @@ class TechtreeRequirement
      * @param GameObject $gameObject
      * @param int $levelRequired
      * @param int $levelCurrent
+     * @param int|null $nodeLevel Canonical rendered node level when edge level differs from merged node level.
      */
-    public function __construct(public int $depth, public int $column, public TechtreeRequirement|null $parent, public GameObject $gameObject, public int $levelRequired, public int $levelCurrent)
+    public function __construct(public int $depth, public int $column, public TechtreeRequirement|null $parent, public GameObject $gameObject, public int $levelRequired, public int $levelCurrent, public int|null $nodeLevel = null)
     {
     }
 }

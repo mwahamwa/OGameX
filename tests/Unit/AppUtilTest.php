@@ -70,4 +70,41 @@ class AppUtilTest extends TestCase
             $this->assertSame('first', AppUtil::selectWeightedRandom(['first' => 0, 'second' => 0, 'third' => 0]));
         }
     }
+
+    /**
+     * Test formatDateTimeDuration() across seconds, minutes, hours, days, and weeks.
+     */
+    public function testFormatDateTimeDuration(): void
+    {
+        $this->assertSame('PT', AppUtil::formatDateTimeDuration(0));
+        $this->assertSame('PT45S', AppUtil::formatDateTimeDuration(45));
+        $this->assertSame('PT2M5S', AppUtil::formatDateTimeDuration(125));
+        $this->assertSame('PT3H4M5S', AppUtil::formatDateTimeDuration(3 * 3600 + 4 * 60 + 5));
+        $this->assertSame('PT2D3H4M5S', AppUtil::formatDateTimeDuration(2 * 86400 + 3 * 3600 + 4 * 60 + 5));
+        $this->assertSame('PT1W2D3H4M5S', AppUtil::formatDateTimeDuration(604800 + 2 * 86400 + 3 * 3600 + 4 * 60 + 5));
+    }
+
+    /**
+     * Test float durations do not trigger PHP 8.5 float-to-int modulo deprecations.
+     */
+    public function testFormatDurationAcceptsFloatSecondsWithoutDeprecation(): void
+    {
+        $deprecations = [];
+        set_error_handler(static function (int $errno, string $errstr) use (&$deprecations): bool {
+            if ($errno === E_DEPRECATED || $errno === E_USER_DEPRECATED) {
+                $deprecations[] = $errstr;
+                return true;
+            }
+            return false;
+        });
+
+        try {
+            $this->assertSame('3h 31m', AppUtil::formatTimeDuration(12675.383333333333));
+            $this->assertSame('PT3H31M15S', AppUtil::formatDateTimeDuration(12675.383333333333));
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $deprecations);
+    }
 }

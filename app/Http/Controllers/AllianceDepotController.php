@@ -7,6 +7,7 @@ use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use OGame\Factories\PlanetServiceFactory;
+use OGame\Factories\PlayerServiceFactory;
 use OGame\Models\FleetMission;
 use OGame\Models\Resources;
 use OGame\Services\AllianceDepotService;
@@ -19,7 +20,8 @@ class AllianceDepotController extends OGameController
 {
     public function __construct(
         private AllianceDepotService $allianceDepotService,
-        private PlanetServiceFactory $planetServiceFactory
+        private PlanetServiceFactory $planetServiceFactory,
+        private PlayerServiceFactory $playerServiceFactory
     ) {
     }
 
@@ -63,7 +65,7 @@ class AllianceDepotController extends OGameController
             $ships = $this->getFleetShips($outboundMission);
 
             // Get sender player name
-            $senderPlayer = new PlayerService($outboundMission->user_id);
+            $senderPlayer = $this->playerServiceFactory->make($outboundMission->user_id);
             $senderPlayerName = strip_tags($senderPlayer->getUsername());
 
             // Get sender planet coordinates
@@ -105,7 +107,7 @@ class AllianceDepotController extends OGameController
                 $ships = $this->getFleetShips($outboundMission);
 
                 // Get sender player name
-                $senderPlayer = new PlayerService($outboundMission->user_id);
+                $senderPlayer = $this->playerServiceFactory->make($outboundMission->user_id);
                 $senderPlayerName = strip_tags($senderPlayer->getUsername());
 
                 // Get sender planet coordinates
@@ -299,7 +301,7 @@ class AllianceDepotController extends OGameController
         // Calculate the new return departure time
         $newReturnDeparture = $returnMission
             ? $returnMission->time_departure
-            : $outboundMission->time_arrival + $outboundMission->time_holding;
+            : $outboundMission->time_arrival;
 
         return response()->json([
             'success' => true,

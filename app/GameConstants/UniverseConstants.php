@@ -40,4 +40,19 @@ final class UniverseConstants
      * It's one position beyond the last planet position.
      */
     public const int EXPEDITION_POSITION = 16;
+
+    /**
+     * Cargo capacity granted to espionage probes when the universe setting is enabled.
+     */
+    public const int ESPIONAGE_PROBE_CARGO_CAPACITY = 5;
+
+    /**
+     * Maximum number of additional buildings allowed in the build queue (excluding the active item).
+     */
+    public const int MAX_BUILD_QUEUE_COUNT = 4;
+
+    /**
+     * Maximum total items in a build/research queue (1 active + MAX_BUILD_QUEUE_COUNT queued).
+     */
+    public const int MAX_BUILD_QUEUE_TOTAL_ITEMS = 5;
 }

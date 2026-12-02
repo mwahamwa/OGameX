@@ -83,6 +83,12 @@ abstract class IsolatedAccountTestCase extends TestCase
         // into this one. Without this, e.g. ResearchQueueTest sets research_speed=2 which
         // then changes timing in unrelated tests like VacationModeTest (see #1021).
         $settingsService->set('research_speed', 1);
+        $settingsService->set('construction_speed', 1);
+        $settingsService->set('minimum_construction_time_on', 1);
+        $settingsService->set('fleet_speed', 1);
+        $settingsService->set('fleet_speed_peaceful', 1);
+        $settingsService->set('fleet_speed_war', 1);
+        $settingsService->set('fleet_speed_holding', 1);
 
         // Set amount of planets to be created for the user because planet switching
         // is a part of the test suite.

@@ -152,8 +152,8 @@ class ResourceProductionTest extends UnitTestCase
         // basic: metal = 30 * 8 = 240, crystal = 15 * 8 = 120, deuterium = 0
         // metal mine lv 20 = 30 * 8 * 20 * 1.1 ** 20 = 32_292
         // crystal mine lv 20 = 20 * 8 * 20 * 1.1 ** 20 = 21_528
-        // deuterium mine lv 20 = 8 * 10 * 20 * 1.1 ** 20 * (1.44 - 0.004 * 47) = 13_477
-        //      planet avg temp = (27 + 67) / 2 = 47
+        // deuterium mine lv 20 = 8 * 10 * 20 * 1.1 ** 20 * (1.44 - 0.004 * 67) = 12_615
+        //      planet max temp = 67
 
         // +35% metal production (basic + mine), +12% plasma tech
         $this->createAndSetPlanetModel([
@@ -172,7 +172,7 @@ class ResourceProductionTest extends UnitTestCase
 
         $this->assertEquals(49_149, $this->planetService->getMetalProductionPerHour());
         $this->assertEquals(23_353, $this->planetService->getCrystalProductionPerHour());
-        $this->assertEquals(14_010, $this->planetService->getDeuteriumProductionPerHour());
+        $this->assertEquals(13_115, $this->planetService->getDeuteriumProductionPerHour());
 
         // +40% crystal production, +7.92% (1+0.0066*12) plasma tech
         $this->createAndSetPlanetModel([
@@ -191,7 +191,7 @@ class ResourceProductionTest extends UnitTestCase
 
         $this->assertEquals(36_407, $this->planetService->getMetalProductionPerHour());
         $this->assertEquals(32_694, $this->planetService->getCrystalProductionPerHour());
-        $this->assertEquals(14_010, $this->planetService->getDeuteriumProductionPerHour());
+        $this->assertEquals(13_115, $this->planetService->getDeuteriumProductionPerHour());
     }
 
     /**
@@ -282,8 +282,8 @@ class ResourceProductionTest extends UnitTestCase
         $this->assertEquals(33, $metal_production, 'Metal mine level 1 should produce 33/hour at 1x speed');
         // Crystal: 20 * 1 * 1.1^1 = 22
         $this->assertEquals(22, $crystal_production, 'Crystal mine level 1 should produce 22/hour at 1x speed');
-        // Deuterium: 10 * 1 * 1.1^1 * (1.44 - 0.004 * 47) = 13.772 -> ceil(13.772) = 14
-        $this->assertEquals(14, $deuterium_production, 'Deuterium synthesizer level 1 should produce 14/hour (ceil) at 1x speed');
+        // Deuterium: 10 * 1 * 1.1^1 * (1.44 - 0.004 * 67) = 12.892 -> ceil(12.892) = 13
+        $this->assertEquals(13, $deuterium_production, 'Deuterium synthesizer level 1 should produce 13/hour (ceil) at 1x speed');
     }
 
     /**
@@ -330,14 +330,14 @@ class ResourceProductionTest extends UnitTestCase
 
         // Test Deuterium Synthesizer at levels 1-3
         $this->createAndSetPlanetModel(['planet' => 5, 'deuterium_synthesizer' => 1, 'deuterium_synthesizer_percent' => 10, 'solar_plant' => 10, 'solar_plant_percent' => 10, 'temp_min' => 27, 'temp_max' => 67]);
-        $this->assertEquals(14, $this->planetService->getObjectProduction('deuterium_synthesizer', 1)->deuterium->get());
+        $this->assertEquals(13, $this->planetService->getObjectProduction('deuterium_synthesizer', 1)->deuterium->get());
 
         $this->createAndSetPlanetModel(['planet' => 5, 'deuterium_synthesizer' => 2, 'deuterium_synthesizer_percent' => 10, 'solar_plant' => 10, 'solar_plant_percent' => 10, 'temp_min' => 27, 'temp_max' => 67]);
-        // Actual calculation: 10 * 2 * 1.1^2 * (1.44 - 0.004 * 47) = 30.509... -> ceil = 31
-        $this->assertEquals(31, $this->planetService->getObjectProduction('deuterium_synthesizer', 2)->deuterium->get());
+        // Actual calculation: 10 * 2 * 1.1^2 * (1.44 - 0.004 * 67) = 28.3624 -> ceil = 29
+        $this->assertEquals(29, $this->planetService->getObjectProduction('deuterium_synthesizer', 2)->deuterium->get());
 
         $this->createAndSetPlanetModel(['planet' => 5, 'deuterium_synthesizer' => 3, 'deuterium_synthesizer_percent' => 10, 'solar_plant' => 10, 'solar_plant_percent' => 10, 'temp_min' => 27, 'temp_max' => 67]);
-        $this->assertEquals(50, $this->planetService->getObjectProduction('deuterium_synthesizer', 3)->deuterium->get());
+        $this->assertEquals(47, $this->planetService->getObjectProduction('deuterium_synthesizer', 3)->deuterium->get());
     }
 
     /**
@@ -394,13 +394,13 @@ class ResourceProductionTest extends UnitTestCase
         $this->assertEquals(1254, $this->planetService->getObjectProduction('crystal_mine', 15)->crystal->get());
 
         // Test Deuterium Synthesizer at levels 5, 10 (with temperature dependency)
-        // Level 5: 10 * 5 * 1.1^5 * (1.44 - 0.004 * 47) = 101.5... -> with floor operations yields 101
+        // Level 5: 10 * 5 * 1.1^5 * (1.44 - 0.004 * 67) = 94.375... -> with floor operations yields 95
         $this->createAndSetPlanetModel(['planet' => 5, 'deuterium_synthesizer' => 5, 'deuterium_synthesizer_percent' => 10, 'solar_plant' => 30, 'solar_plant_percent' => 10, 'temp_min' => 27, 'temp_max' => 67]);
-        $this->assertEquals(101, $this->planetService->getObjectProduction('deuterium_synthesizer', 5)->deuterium->get());
+        $this->assertEquals(95, $this->planetService->getObjectProduction('deuterium_synthesizer', 5)->deuterium->get());
 
-        // Level 10: 10 * 10 * 1.1^10 * (1.44 - 0.004 * 47) = 325.9... -> with floor operations yields 325
+        // Level 10: 10 * 10 * 1.1^10 * (1.44 - 0.004 * 67) = 303.98... -> with floor operations yields 304
         $this->createAndSetPlanetModel(['planet' => 5, 'deuterium_synthesizer' => 10, 'deuterium_synthesizer_percent' => 10, 'solar_plant' => 30, 'solar_plant_percent' => 10, 'temp_min' => 27, 'temp_max' => 67]);
-        $this->assertEquals(325, $this->planetService->getObjectProduction('deuterium_synthesizer', 10)->deuterium->get());
+        $this->assertEquals(304, $this->planetService->getObjectProduction('deuterium_synthesizer', 10)->deuterium->get());
     }
 
     /**
@@ -486,6 +486,44 @@ class ResourceProductionTest extends UnitTestCase
     }
 
     /**
+     * Test that production factor (energy shortage) only affects resources and not energy.
+     */
+    public function testProductionFactorDoesNotAffectEnergy(): void
+    {
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 1);
+
+        // Create scenario with insufficient energy (production factor below 100%)
+        $this->createAndSetPlanetModel([
+            'planet' => 5, // Position 5 has no position bonuses
+            'metal_mine' => 10,
+            'metal_mine_percent' => 10,
+            'crystal_mine' => 10,
+            'crystal_mine_percent' => 10,
+            'deuterium_synthesizer' => 10,
+            'deuterium_synthesizer_percent' => 10,
+            'solar_plant' => 5, // Not enough energy
+            'solar_plant_percent' => 10,
+            'temp_min' => 27,
+            'temp_max' => 67,
+        ]);
+
+        $production_factor = $this->planetService->getResourceProductionFactor();
+        $this->assertLessThan(100, $production_factor, 'Production factor should be less than 100% with insufficient energy');
+
+        // Energy consumption of a mine must be the same with and without production factor applied.
+        $metal_mine_production = $this->planetService->getObjectProduction('metal_mine');
+        $metal_mine_production_nominal = $this->planetService->getObjectProduction('metal_mine', null, true);
+        $this->assertEquals($metal_mine_production_nominal->energy->get(), $metal_mine_production->energy->get(), 'Mine energy consumption should not be reduced by production factor');
+        $this->assertLessThan($metal_mine_production_nominal->metal->get(), $metal_mine_production->metal->get(), 'Mine metal production should be reduced by production factor');
+
+        // Energy production of a solar plant must be the same with and without production factor applied.
+        $solar_plant_production = $this->planetService->getObjectProduction('solar_plant');
+        $solar_plant_production_nominal = $this->planetService->getObjectProduction('solar_plant', null, true);
+        $this->assertEquals($solar_plant_production_nominal->energy->get(), $solar_plant_production->energy->get(), 'Solar plant energy production should not be reduced by production factor');
+    }
+
+    /**
      * Test deuterium production at different temperatures.
      */
     public function testDeuteriumProductionTemperatureDependency(): void
@@ -499,8 +537,8 @@ class ResourceProductionTest extends UnitTestCase
         ]);
 
         // Test at cold temperature (higher production)
-        // Temp avg = (0 + 10) / 2 = 5
-        // Formula: 10 * 1 * 1.1^1 * (1.44 - 0.004 * 5) = 15.51 -> ceil = 16
+        // Temp max = 10
+        // Formula: 10 * 1 * 1.1^1 * (1.44 - 0.004 * 10) = 15.4 -> ceil = 16
         $this->createAndSetPlanetModel([
             'planet' => 5, // Position 5 has no position bonuses
             'deuterium_synthesizer' => 1,
@@ -514,8 +552,8 @@ class ResourceProductionTest extends UnitTestCase
         $this->assertEquals(16, $cold_production);
 
         // Test at hot temperature (lower production)
-        // Temp avg = (100 + 120) / 2 = 110
-        // Formula: 10 * 1 * 1.1^1 * (1.44 - 0.004 * 110) = 10.692 -> ceil = 11
+        // Temp max = 120
+        // Formula: 10 * 1 * 1.1^1 * (1.44 - 0.004 * 120) = 10.56 -> ceil = 11
         $this->createAndSetPlanetModel([
             'planet' => 5, // Position 5 has no position bonuses
             'deuterium_synthesizer' => 1,
@@ -530,6 +568,36 @@ class ResourceProductionTest extends UnitTestCase
 
         // Cold planets should produce more deuterium than hot planets
         $this->assertGreaterThan($hot_production, $cold_production, 'Cold planets should produce more deuterium than hot planets');
+    }
+
+    /**
+     * Test that solar satellite energy production scales with planet max temperature.
+     */
+    public function testSolarSatelliteEnergyScalingByTemperature(): void
+    {
+        // Hot planet (position near sun, temp_max = 100) -> floor((100 + 140) / 6) = 40 energy per satellite
+        $this->createAndSetPlanetModel([
+            'solar_satellite' => 10,
+            'solar_satellite_percent' => 10,
+            'temp_max' => 100,
+        ]);
+        $this->assertEquals(400, $this->planetService->energyProduction()->get());
+
+        // Cold planet (position far from sun, temp_max = -50) -> floor((-50 + 140) / 6) = 15 energy per satellite
+        $this->createAndSetPlanetModel([
+            'solar_satellite' => 10,
+            'solar_satellite_percent' => 10,
+            'temp_max' => -50,
+        ]);
+        $this->assertEquals(150, $this->planetService->energyProduction()->get());
+
+        // Extreme subzero planet (temp_max = -150) -> clamped to 0 energy
+        $this->createAndSetPlanetModel([
+            'solar_satellite' => 10,
+            'solar_satellite_percent' => 10,
+            'temp_max' => -150,
+        ]);
+        $this->assertEquals(0, $this->planetService->energyProduction()->get());
     }
 
     /**

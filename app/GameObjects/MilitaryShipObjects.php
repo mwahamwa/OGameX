@@ -117,6 +117,7 @@ class MilitaryShipObjects
             new GameObjectRapidfire('espionage_probe', 5),
             new GameObjectRapidfire('solar_satellite', 5),
             new GameObjectRapidfire('crawler', 5),
+            new GameObjectRapidfire('pathfinder', 5),
         ];
         $battleship->properties = new GameObjectProperties($battleship, 60000, 200, 1000, 10000, 1500, 500);
         $battleship->assets = new GameObjectAssets();
@@ -271,21 +272,19 @@ class MilitaryShipObjects
         $reaper->description = __('t_resources.reaper.description');
         $reaper->description_long = __('t_resources.reaper.description_long');
         $reaper->requirements = [
-            new GameObjectRequirement('shipyard', 6),
-            new GameObjectRequirement('impulse_drive', 6),
-            new GameObjectRequirement('hyperspace_drive', 4),
-            new GameObjectRequirement('weapon_technology', 8),
+            new GameObjectRequirement('shipyard', 10),
+            new GameObjectRequirement('hyperspace_technology', 6),
+            new GameObjectRequirement('hyperspace_drive', 7),
             new GameObjectRequirement('shielding_technology', 6),
         ];
         $reaper->price = new GameObjectPrice(85000, 55000, 20000, 0);
         $reaper->rapidfire = [
             new GameObjectRapidfire('espionage_probe', 5),
             new GameObjectRapidfire('solar_satellite', 5),
-            new GameObjectRapidfire('light_fighter', 4),
-            new GameObjectRapidfire('heavy_fighter', 3),
-            new GameObjectRapidfire('small_cargo', 3),
-            new GameObjectRapidfire('large_cargo', 3),
             new GameObjectRapidfire('crawler', 5),
+            new GameObjectRapidfire('battle_ship', 7),
+            new GameObjectRapidfire('bomber', 4),
+            new GameObjectRapidfire('destroyer', 3),
         ];
         $reaper->properties = new GameObjectProperties($reaper, 140000, 700, 2800, 7000, 10000, 1100);
         // Use hyperspace drive

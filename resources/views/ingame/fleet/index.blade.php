@@ -27,138 +27,7 @@
             var FLEET_DEUTERIUM_SAVE_FACTOR = 0.5;
             var maxNumberOfPlanets = 2;
 
-            // TODO: make ships data dynamic based on GameObject data for proper
-            // fuel consumption and cargo capacity value calculations.
-            var shipsData = {
-                "204": {
-                    "id": 204,
-                    "name": "Light Fighter",
-                    "baseFuelCapacity": 50,
-                    "baseCargoCapacity": 50,
-                    "fuelConsumption": 7,
-                    "speed": 31250
-                },
-                "205": {
-                    "id": 205,
-                    "name": "Heavy Fighter",
-                    "baseFuelCapacity": 100,
-                    "baseCargoCapacity": 100,
-                    "fuelConsumption": 27,
-                    "speed": 26000
-                },
-                "206": {
-                    "id": 206,
-                    "name": "Cruiser",
-                    "baseFuelCapacity": 800,
-                    "baseCargoCapacity": 800,
-                    "fuelConsumption": 112,
-                    "speed": 39000
-                },
-                "207": {
-                    "id": 207,
-                    "name": "Battleship",
-                    "baseFuelCapacity": 1500,
-                    "baseCargoCapacity": 1500,
-                    "fuelConsumption": 187,
-                    "speed": 20000
-                },
-                "215": {
-                    "id": 215,
-                    "name": "Battlecruiser",
-                    "baseFuelCapacity": 750,
-                    "baseCargoCapacity": 750,
-                    "fuelConsumption": 93,
-                    "speed": 20000
-                },
-                "211": {
-                    "id": 211,
-                    "name": "Bomber",
-                    "baseFuelCapacity": 500,
-                    "baseCargoCapacity": 500,
-                    "fuelConsumption": 262,
-                    "speed": 10400
-                },
-                "213": {
-                    "id": 213,
-                    "name": "Destroyer",
-                    "baseFuelCapacity": 2000,
-                    "baseCargoCapacity": 2000,
-                    "fuelConsumption": 375,
-                    "speed": 10000
-                },
-                "214": {
-                    "id": 214,
-                    "name": "Deathstar",
-                    "baseFuelCapacity": 1000000,
-                    "baseCargoCapacity": 1000000,
-                    "fuelConsumption": 1,
-                    "speed": 100
-                },
-                "218": {
-                    "id": 218,
-                    "name": "Reaper",
-                    "baseFuelCapacity": 10000,
-                    "baseCargoCapacity": 10000,
-                    "fuelConsumption": 412,
-                    "speed": 14000
-                },
-                "219": {
-                    "id": 219,
-                    "name": "Pathfinder",
-                    "baseFuelCapacity": 12000,
-                    "baseCargoCapacity": 12000,
-                    "fuelConsumption": 112,
-                    "speed": 24000
-                },
-                "202": {
-                    "id": 202,
-                    "name": "Small Cargo",
-                    "baseFuelCapacity": 5000,
-                    "baseCargoCapacity": 5000,
-                    "fuelConsumption": 3,
-                    "speed": 7500
-                },
-                "203": {
-                    "id": 203,
-                    "name": "Large Cargo",
-                    "baseFuelCapacity": 25000,
-                    "baseCargoCapacity": 25000,
-                    "fuelConsumption": 18,
-                    "speed": 11250
-                },
-                "208": {
-                    "id": 208,
-                    "name": "Colony Ship",
-                    "baseFuelCapacity": 7500,
-                    "baseCargoCapacity": 7500,
-                    "fuelConsumption": 375,
-                    "speed": 4000
-                },
-                "209": {
-                    "id": 209,
-                    "name": "Recycler",
-                    "baseFuelCapacity": 24000,
-                    "baseCargoCapacity": 24000,
-                    "fuelConsumption": 112,
-                    "speed": 5000
-                },
-                "210": {
-                    "id": 210,
-                    "name": "Espionage Probe",
-                    "baseFuelCapacity": 5,
-                    "baseCargoCapacity": 0,
-                    "fuelConsumption": 1,
-                    "speed": 150000000
-                },
-                "217": {
-                    "id": 217,
-                    "name": "Crawler",
-                    "baseFuelCapacity": 0,
-                    "baseCargoCapacity": 0,
-                    "fuelConsumption": 1,
-                    "speed": 0
-                }
-            };
+            var shipsData = @json($ships_data);
 
             var speed = 100
 
@@ -196,45 +65,48 @@
                 "MISSION_RECYCLE": 8,
                 "MISSION_DESTROY": 9,
                 "MISSION_MISSILEATTACK": 10,
-                "MISSION_EXPEDITION": 15
+                "MISSION_EXPEDITION": 15,
+                "MISSION_ORION_ANOMALY": 19
             };
             var orderNames = {
-                "15": "{{ __('t_ingame.fleet.mission_expedition') }}",
-                "7": "{{ __('t_ingame.fleet.mission_colonise') }}",
-                "8": "{{ __('t_ingame.fleet.mission_recycle') }}",
-                "3": "{{ __('t_ingame.fleet.mission_transport') }}",
-                "4": "{{ __('t_ingame.fleet.mission_deploy') }}",
-                "6": "{{ __('t_ingame.fleet.mission_espionage') }}",
-                "5": "{{ __('t_ingame.fleet.mission_acs_defend') }}",
-                "1": "{{ __('t_ingame.fleet.mission_attack') }}",
-                "2": "{{ __('t_ingame.fleet.mission_acs_attack') }}",
-                "9": "{{ __('t_ingame.fleet.mission_destroy_moon') }}"
+                "19": {!! json_encode(__('projectorion::t_orion.mission_visit_anomaly')) !!},
+                "15": {!! json_encode(__('t_ingame.fleet.mission_expedition')) !!},
+                "7": {!! json_encode(__('t_ingame.fleet.mission_colonise')) !!},
+                "8": {!! json_encode(__('t_ingame.fleet.mission_recycle')) !!},
+                "3": {!! json_encode(__('t_ingame.fleet.mission_transport')) !!},
+                "4": {!! json_encode(__('t_ingame.fleet.mission_deploy')) !!},
+                "6": {!! json_encode(__('t_ingame.fleet.mission_espionage')) !!},
+                "5": {!! json_encode(__('t_ingame.fleet.mission_acs_defend')) !!},
+                "1": {!! json_encode(__('t_ingame.fleet.mission_attack')) !!},
+                "2": {!! json_encode(__('t_ingame.fleet.mission_acs_attack')) !!},
+                "9": {!! json_encode(__('t_ingame.fleet.mission_destroy_moon')) !!}
             };
             var orderDescriptions = {
-                "1": "{{ __('t_ingame.fleet.desc_attack') }}",
-                "2": "{{ __('t_ingame.fleet.desc_acs_attack') }}",
-                "3": "{{ __('t_ingame.fleet.desc_transport') }}",
-                "4": "{{ __('t_ingame.fleet.desc_deploy') }}",
-                "5": "{{ __('t_ingame.fleet.desc_acs_defend') }}",
-                "6": "{{ __('t_ingame.fleet.desc_espionage') }}",
-                "7": "{{ __('t_ingame.fleet.desc_colonise') }}",
-                "8": "{{ __('t_ingame.fleet.desc_recycle') }}",
-                "9": "{{ __('t_ingame.fleet.desc_destroy_moon') }}",
-                "15": "{{ __('t_ingame.fleet.desc_expedition') }}"
+                "1": {!! json_encode(__('t_ingame.fleet.desc_attack')) !!},
+                "2": {!! json_encode(__('t_ingame.fleet.desc_acs_attack')) !!},
+                "3": {!! json_encode(__('t_ingame.fleet.desc_transport')) !!},
+                "4": {!! json_encode(__('t_ingame.fleet.desc_deploy')) !!},
+                "5": {!! json_encode(__('t_ingame.fleet.desc_acs_defend')) !!},
+                "6": {!! json_encode(__('t_ingame.fleet.desc_espionage')) !!},
+                "7": {!! json_encode(__('t_ingame.fleet.desc_colonise')) !!},
+                "8": {!! json_encode(__('t_ingame.fleet.desc_recycle')) !!},
+                "9": {!! json_encode(__('t_ingame.fleet.desc_destroy_moon')) !!},
+                "15": {!! json_encode(__('t_ingame.fleet.desc_expedition')) !!},
+                "19": {!! json_encode(__('projectorion::t_orion.mission_visit_anomaly_desc')) !!}
             };
 
             var currentPlanet = {
                 "galaxy": {{ $planet->getPlanetCoordinates()->galaxy }},
                 "system": {{ $planet->getPlanetCoordinates()->system }},
                 "position": {{ $planet->getPlanetCoordinates()->position }},
-                "type": {{ $planet->getPlanetType() }},
+                "type": {{ $planet->getPlanetType()->value }},
                 "name": "{{ $planet->getPlanetName() }}"
             };
             var targetPlanet = {
                 "galaxy": {{ $galaxy ?? $planet->getPlanetCoordinates()->galaxy }},
                 "system": {{ $system ?? $planet->getPlanetCoordinates()->system }},
                 "position": {{ $position ?? $planet->getPlanetCoordinates()->position }},
-                "type": {{ $type ?? $planet->getPlanetType() }},
+                "type": {{ is_object($type ?? null) ? $type->value : ($type ?? $planet->getPlanetType()->value) }},
                 "name": "{{ $targetPlanetName ?? $planet->getPlanetName() }}"
             };
 
@@ -244,14 +116,25 @@
             var shipsOnPlanet = [@foreach ($units as $unitGroup)@foreach ($unitGroup as $unit)@if($unit->amount > 0){
                 "id": {{ $unit->object->id }},
                 "number": {{ $unit->amount }}
-            },@endif @endforeach @endforeach];
+            },@endif @endforeach @endforeach
+            @if (!empty($custom_units))
+                @foreach ($custom_units as $cu)
+                @if ($cu['amount'] > 0)
+                {
+                    "id": {{ $cu['id'] }},
+                    "number": {{ $cu['amount'] }}
+                },
+                @endif
+                @endforeach
+            @endif
+            ];
             var useHalfSteps = true;
-            var shipsToSend = [];
+            var shipsToSend = @json($shipsToSend ?? []);
             var planets = [{
                 "galaxy": {{ $planet->getPlanetCoordinates()->galaxy }},
                 "system": {{ $planet->getPlanetCoordinates()->system }},
                 "position": {{ $planet->getPlanetCoordinates()->position }},
-                "type": {{ $planet->getPlanetType() }},
+                "type": {{ $planet->getPlanetType()->value }},
                 "name": "{{ $planet->getPlanetName() }}"
             }];
             var standardFleets = [];
@@ -289,124 +172,135 @@
             var explorationCount = 1;
 
             var loca = {
-                "LOCA_FLEET_TITLE_MOVEMENTS": "{{ __('t_ingame.fleet.to_movement') }}",
-                "LOCA_FLEET_MOVEMENT": "{{ __('t_ingame.fleet.movement_title') }}",
-                "LOCA_FLEET_EDIT_STANDARTFLEET": "{{ __('t_ingame.fleet.edit_standard_fleets') }}",
-                "LOCA_FLEET_STANDARD": "{{ __('t_ingame.fleet.standard_fleets') }}",
-                "LOCA_FLEET_HEADLINE_ONE": "{{ __('t_ingame.fleet.dispatch_1_title') }}",
-                "LOCA_FLEET_TOOLTIPP_SLOTS": "{{ __('t_ingame.fleet.tooltip_slots') }}",
-                "LOCA_FLEET_FLEETSLOTS": "{{ __('t_ingame.fleet.fleets') }}",
-                "LOCA_FLEET_NO_FREE_SLOTS": "{{ __('t_ingame.fleet.no_free_slots') }}",
-                "LOCA_FLEETSENDING_NO_TARGET": "{{ __('t_ingame.fleet.no_target') }}",
-                "LOCA_FLEET_TOOLTIPP_EXP_SLOTS": "{{ __('t_ingame.fleet.tooltip_exp_slots') }}",
-                "LOCA_FLEET_EXPEDITIONS": "{{ __('t_ingame.fleet.expeditions') }}",
-                "LOCA_ALL_NEVER": "{{ __('t_ingame.fleet.never') }}",
-                "LOCA_FLEET_SEND_NOTAVAILABLE": "{{ __('t_ingame.fleet.dispatch_impossible') }}",
-                "LOCA_FLEET_NO_SHIPS_ON_PLANET": "{{ __('t_ingame.fleet.no_ships') }}",
-                "LOCA_SHIPYARD_HEADLINE_BATTLESHIPS": "{{ __('t_ingame.fleet.combat_ships') }}",
-                "LOCA_SHIPYARD_HEADLINE_CIVILSHIPS": "{{ __('t_ingame.fleet.civil_ships') }}",
-                "LOCA_FLEET_SELECT_SHIPS_ALL": "{{ __('t_ingame.fleet.select_all_ships') }}",
-                "LOCA_FLEET_SELECTION_RESET": "{{ __('t_ingame.fleet.reset_choice') }}",
-                "LOCA_API_FLEET_DATA": "{{ __('t_ingame.fleet.api_data') }}",
-                "LOCA_ALL_BUTTON_FORWARD": "{{ __('t_ingame.fleet.continue') }}",
-                "LOCA_FLEET_NO_SELECTION": "{{ __('t_ingame.fleet.no_selection') }}",
-                "LOCA_ALL_TACTICAL_RETREAT": "{{ __('t_ingame.fleet.tactical_retreat') }}",
-                "LOCA_FLEET1_TACTICAL_RETREAT_CONSUMPTION_TOOLTIP": "{{ __('t_ingame.fleet.tactical_retreat_tooltip') }}",
-                "LOCA_FLEET_FUEL_CONSUMPTION": "{{ __('t_ingame.fleet.deuterium_consumption') }}",
-                "LOCA_FLEET_ERROR_OWN_VACATION": "{{ __('t_ingame.fleet.vacation_error') }}",
-                "LOCA_FLEET_CURRENTLY_OCCUPIED": "{{ __('t_ingame.fleet.in_combat') }}",
-                "LOCA_FLEET_FREE_MARKET_SLOTS": "{{ __('t_ingame.fleet.market_slots') }}",
-                "LOCA_FLEET_TOOLTIPP_FREE_MARKET_SLOTS": "{{ __('t_ingame.fleet.tooltip_market_slots') }}",
-                "LOCA_FLEET_HEADLINE_TWO": "{{ __('t_ingame.fleet.dispatch_2_title') }}",
-                "LOCA_FLEET_TAKEOFF_PLACE": "{{ __('t_ingame.fleet.origin') }}",
-                "LOCA_FLEET_TARGET_PLACE": "{{ __('t_ingame.fleet.destination') }}",
-                "LOCA_ALL_PLANET": "{{ __('t_ingame.fleet.planet') }}",
-                "LOCA_ALL_MOON": "{{ __('t_ingame.fleet.moon') }}",
-                "LOCA_FLEET_COORDINATES": "{{ __('t_ingame.fleet.coordinates') }}",
-                "LOCA_FLEET_DISTANCE": "{{ __('t_ingame.fleet.distance') }}",
-                "LOCA_FLEET_DEBRIS": "{{ __('t_ingame.fleet.debris_field_lower') }}",
-                "LOCA_FLEET_SHORTLINKS": "{{ __('t_ingame.fleet.shortcuts') }}",
-                "LOCA_FLEET_FIGHT_ASSOCIATION": "{{ __('t_ingame.fleet.combat_forces') }}",
-                "LOCA_FLEET_BRIEFING": "{{ __('t_ingame.fleet.briefing') }}",
-                "LOCA_FLEET_DURATION_ONEWAY": "{{ __('t_ingame.fleet.flight_duration') }}",
-                "LOCA_FLEET_SPEED": "{{ __('t_ingame.fleet.speed') }}",
-                "LOCA_FLEET_SPEED_MAX_SHORT": "{{ __('t_ingame.fleet.max_abbr') }}",
-                "LOCA_FLEET_ARRIVAL": "{{ __('t_ingame.fleet.arrival') }}",
-                "LOCA_FLEET_TIME_CLOCK": "{{ __('t_ingame.fleet.clock') }}",
-                "LOCA_FLEET_RETURN": "{{ __('t_ingame.fleet.return_trip') }}",
-                "LOCA_FLEET_HOLD_FREE": "{{ __('t_ingame.fleet.empty_cargobays') }}",
-                "LOCA_ALL_BUTTON_BACK": "{{ __('t_ingame.fleet.back') }}",
-                "LOCA_FLEET_PLANET_UNHABITATED": "{{ __('t_ingame.fleet.uninhabited_planet') }}",
-                "LOCA_FLEET_NO_DEBIRS_FIELD": "{{ __('t_ingame.fleet.no_debris_field') }}",
-                "LOCA_FLEET_PLAYER_UMODE": "{{ __('t_ingame.fleet.player_vacation') }}",
-                "LOCA_FLEET_ADMIN": "{{ __('t_ingame.fleet.admin_gm') }}",
-                "LOCA_ALL_NOOBSECURE": "{{ __('t_ingame.fleet.noob_protection') }}",
-                "LOCA_GALAXY_ERROR_STRONG": "{{ __('t_ingame.fleet.player_too_strong') }}",
-                "LOCA_FLEET_NO_MOON": "{{ __('t_ingame.fleet.no_moon') }}",
-                "LOCA_FLEET_NO_RECYCLER": "{{ __('t_ingame.fleet.no_recycler') }}",
-                "LOCA_ALL_NO_EVENT": "{{ __('t_ingame.fleet.no_events') }}",
-                "LOCA_PLANETMOVE_ERROR_ALREADY_RESERVED": "{{ __('t_ingame.fleet.planet_already_reserved') }}",
-                "LOCA_FLEET_ERROR_TARGET_MSG": "{{ __('t_ingame.fleet.cannot_send_to_target') }}",
-                "LOCA_FLEETSENDING_NOT_ENOUGH_FOIL": "{{ __('t_ingame.fleet.not_enough_deuterium') }}",
-                "LOCA_FLEET_HEADLINE_THREE": "{{ __('t_ingame.fleet.dispatch_3_title') }}",
-                "LOCA_FLEET_TARGET_FOR_MISSION": "{{ __('t_ingame.fleet.select_mission') }}",
-                "LOCA_FLEET_MISSION": "{{ __('t_ingame.fleet.mission_label') }}",
-                "LOCA_FLEET_RESOURCE_LOAD": "{{ __('t_ingame.fleet.load_resources') }}",
-                "LOCA_FLEET_SELECTION_NOT_AVAILABLE": "{{ __('t_ingame.fleet.cannot_start_mission') }}",
-                "LOCA_FLEET_RETREAT_AFTER_DEFENDER_RETREAT_TOOLTIP": "{{ __('t_ingame.fleet.retreat_tooltip') }}",
-                "LOCA_FLEET_RETREAT_AFTER_DEFENDER_RETREAT": "{{ __('t_ingame.fleet.retreat_on_defender') }}",
-                "LOCA_FLEET_TARGET": "{{ __('t_ingame.fleet.target_label') }}",
-                "LOCA_FLEET_DURATION_FEDERATION": "{{ __('t_ingame.fleet.federation_duration') }}",
-                "LOCA_ALL_TIME_HOUR": "{{ __('t_ingame.fleet.hour_abbr') }}",
-                "LOCA_FLEET_HOLD_TIME": "{{ __('t_ingame.fleet.hold_time') }}",
-                "LOCA_FLEET_EXPEDITION_TIME": "{{ __('t_ingame.fleet.expedition_duration') }}",
-                "LOCA_ALL_METAL": "{{ __('t_ingame.fleet.metal') }}",
-                "LOCA_ALL_CRYSTAL": "{{ __('t_ingame.fleet.crystal') }}",
-                "LOCA_ALL_DEUTERIUM": "{{ __('t_ingame.fleet.deuterium') }}",
+                "LOCA_FLEET_TITLE_MOVEMENTS": {!! json_encode(__('t_ingame.fleet.to_movement')) !!},
+                "LOCA_FLEET_MOVEMENT": {!! json_encode(__('t_ingame.fleet.movement_title')) !!},
+                "LOCA_FLEET_EDIT_STANDARTFLEET": {!! json_encode(__('t_ingame.fleet.edit_standard_fleets')) !!},
+                "LOCA_FLEET_STANDARD": {!! json_encode(__('t_ingame.fleet.standard_fleets')) !!},
+                "LOCA_FLEET_HEADLINE_ONE": {!! json_encode(__('t_ingame.fleet.dispatch_1_title')) !!},
+                "LOCA_FLEET_TOOLTIPP_SLOTS": {!! json_encode(__('t_ingame.fleet.tooltip_slots')) !!},
+                "LOCA_FLEET_FLEETSLOTS": {!! json_encode(__('t_ingame.fleet.fleets')) !!},
+                "LOCA_FLEET_NO_FREE_SLOTS": {!! json_encode(__('t_ingame.fleet.no_free_slots')) !!},
+                "LOCA_FLEETSENDING_NO_TARGET": {!! json_encode(__('t_ingame.fleet.no_target')) !!},
+                "LOCA_FLEET_TOOLTIPP_EXP_SLOTS": {!! json_encode(__('t_ingame.fleet.tooltip_exp_slots')) !!},
+                "LOCA_FLEET_EXPEDITIONS": {!! json_encode(__('t_ingame.fleet.expeditions')) !!},
+                "LOCA_ALL_NEVER": {!! json_encode(__('t_ingame.fleet.never')) !!},
+                "LOCA_FLEET_SEND_NOTAVAILABLE": {!! json_encode(__('t_ingame.fleet.dispatch_impossible')) !!},
+                "LOCA_FLEET_NO_SHIPS_ON_PLANET": {!! json_encode(__('t_ingame.fleet.no_ships')) !!},
+                "LOCA_SHIPYARD_HEADLINE_BATTLESHIPS": {!! json_encode(__('t_ingame.fleet.combat_ships')) !!},
+                "LOCA_SHIPYARD_HEADLINE_CIVILSHIPS": {!! json_encode(__('t_ingame.fleet.civil_ships')) !!},
+                "LOCA_FLEET_SELECT_SHIPS_ALL": {!! json_encode(__('t_ingame.fleet.select_all_ships')) !!},
+                "LOCA_FLEET_SELECTION_RESET": {!! json_encode(__('t_ingame.fleet.reset_choice')) !!},
+                "LOCA_API_FLEET_DATA": {!! json_encode(__('t_ingame.fleet.api_data')) !!},
+                "LOCA_ALL_BUTTON_FORWARD": {!! json_encode(__('t_ingame.fleet.continue')) !!},
+                "LOCA_FLEET_NO_SELECTION": {!! json_encode(__('t_ingame.fleet.no_selection')) !!},
+                "LOCA_ALL_TACTICAL_RETREAT": {!! json_encode(__('t_ingame.fleet.tactical_retreat')) !!},
+                "LOCA_FLEET1_TACTICAL_RETREAT_CONSUMPTION_TOOLTIP": {!! json_encode(__('t_ingame.fleet.tactical_retreat_tooltip')) !!},
+                "LOCA_FLEET_FUEL_CONSUMPTION": {!! json_encode(__('t_ingame.fleet.deuterium_consumption')) !!},
+                "LOCA_FLEET_ERROR_OWN_VACATION": {!! json_encode(__('t_ingame.fleet.vacation_error')) !!},
+                "LOCA_FLEET_CURRENTLY_OCCUPIED": {!! json_encode(__('t_ingame.fleet.in_combat')) !!},
+                "LOCA_FLEET_FREE_MARKET_SLOTS": {!! json_encode(__('t_ingame.fleet.market_slots')) !!},
+                "LOCA_FLEET_TOOLTIPP_FREE_MARKET_SLOTS": {!! json_encode(__('t_ingame.fleet.tooltip_market_slots')) !!},
+                "LOCA_FLEET_HEADLINE_TWO": {!! json_encode(__('t_ingame.fleet.dispatch_2_title')) !!},
+                "LOCA_FLEET_TAKEOFF_PLACE": {!! json_encode(__('t_ingame.fleet.origin')) !!},
+                "LOCA_FLEET_TARGET_PLACE": {!! json_encode(__('t_ingame.fleet.destination')) !!},
+                "LOCA_ALL_PLANET": {!! json_encode(__('t_ingame.fleet.planet')) !!},
+                "LOCA_ALL_MOON": {!! json_encode(__('t_ingame.fleet.moon')) !!},
+                "LOCA_FLEET_COORDINATES": {!! json_encode(__('t_ingame.fleet.coordinates')) !!},
+                "LOCA_FLEET_DISTANCE": {!! json_encode(__('t_ingame.fleet.distance')) !!},
+                "LOCA_FLEET_DEBRIS": {!! json_encode(__('t_ingame.fleet.debris_field_lower')) !!},
+                "LOCA_FLEET_SHORTLINKS": {!! json_encode(__('t_ingame.fleet.shortcuts')) !!},
+                "LOCA_FLEET_FIGHT_ASSOCIATION": {!! json_encode(__('t_ingame.fleet.combat_forces')) !!},
+                "LOCA_FLEET_BRIEFING": {!! json_encode(__('t_ingame.fleet.briefing')) !!},
+                "LOCA_FLEET_DURATION_ONEWAY": {!! json_encode(__('t_ingame.fleet.flight_duration')) !!},
+                "LOCA_FLEET_SPEED": {!! json_encode(__('t_ingame.fleet.speed')) !!},
+                "LOCA_FLEET_SPEED_MAX_SHORT": {!! json_encode(__('t_ingame.fleet.max_abbr')) !!},
+                "LOCA_FLEET_ARRIVAL": {!! json_encode(__('t_ingame.fleet.arrival')) !!},
+                "LOCA_FLEET_TIME_CLOCK": {!! json_encode(__('t_ingame.fleet.clock')) !!},
+                "LOCA_FLEET_RETURN": {!! json_encode(__('t_ingame.fleet.return_trip')) !!},
+                "LOCA_FLEET_HOLD_FREE": {!! json_encode(__('t_ingame.fleet.empty_cargobays')) !!},
+                "LOCA_ALL_BUTTON_BACK": {!! json_encode(__('t_ingame.fleet.back')) !!},
+                "LOCA_FLEET_PLANET_UNHABITATED": {!! json_encode(__('t_ingame.fleet.uninhabited_planet')) !!},
+                "LOCA_FLEET_NO_DEBIRS_FIELD": {!! json_encode(__('t_ingame.fleet.no_debris_field')) !!},
+                "LOCA_FLEET_PLAYER_UMODE": {!! json_encode(__('t_ingame.fleet.player_vacation')) !!},
+                "LOCA_FLEET_ADMIN": {!! json_encode(__('t_ingame.fleet.admin_gm')) !!},
+                "LOCA_ALL_NOOBSECURE": {!! json_encode(__('t_ingame.fleet.noob_protection')) !!},
+                "LOCA_GALAXY_ERROR_STRONG": {!! json_encode(__('t_ingame.fleet.player_too_strong')) !!},
+                "LOCA_FLEET_NO_MOON": {!! json_encode(__('t_ingame.fleet.no_moon')) !!},
+                "LOCA_FLEET_NO_RECYCLER": {!! json_encode(__('t_ingame.fleet.no_recycler')) !!},
+                "LOCA_ALL_NO_EVENT": {!! json_encode(__('t_ingame.fleet.no_events')) !!},
+                "LOCA_PLANETMOVE_ERROR_ALREADY_RESERVED": {!! json_encode(__('t_ingame.fleet.planet_already_reserved')) !!},
+                "LOCA_FLEET_ERROR_TARGET_MSG": {!! json_encode(__('t_ingame.fleet.cannot_send_to_target')) !!},
+                "LOCA_FLEETSENDING_NOT_ENOUGH_FOIL": {!! json_encode(__('t_ingame.fleet.not_enough_deuterium')) !!},
+                "LOCA_FLEET_HEADLINE_THREE": {!! json_encode(__('t_ingame.fleet.dispatch_3_title')) !!},
+                "LOCA_FLEET_TARGET_FOR_MISSION": {!! json_encode(__('t_ingame.fleet.select_mission')) !!},
+                "LOCA_FLEET_MISSION": {!! json_encode(__('t_ingame.fleet.mission_label')) !!},
+                "LOCA_FLEET_RESOURCE_LOAD": {!! json_encode(__('t_ingame.fleet.load_resources')) !!},
+                "LOCA_FLEET_SELECTION_NOT_AVAILABLE": {!! json_encode(__('t_ingame.fleet.cannot_start_mission')) !!},
+                "LOCA_FLEET_RETREAT_AFTER_DEFENDER_RETREAT_TOOLTIP": {!! json_encode(__('t_ingame.fleet.retreat_tooltip')) !!},
+                "LOCA_FLEET_RETREAT_AFTER_DEFENDER_RETREAT": {!! json_encode(__('t_ingame.fleet.retreat_on_defender')) !!},
+                "LOCA_FLEET_TARGET": {!! json_encode(__('t_ingame.fleet.target_label')) !!},
+                "LOCA_FLEET_DURATION_FEDERATION": {!! json_encode(__('t_ingame.fleet.federation_duration')) !!},
+                "LOCA_ALL_TIME_HOUR": {!! json_encode(__('t_ingame.fleet.hour_abbr')) !!},
+                "LOCA_FLEET_HOLD_TIME": {!! json_encode(__('t_ingame.fleet.hold_time')) !!},
+                "LOCA_FLEET_EXPEDITION_TIME": {!! json_encode(__('t_ingame.fleet.expedition_duration')) !!},
+                "LOCA_ALL_METAL": {!! json_encode(__('t_ingame.fleet.metal')) !!},
+                "LOCA_ALL_CRYSTAL": {!! json_encode(__('t_ingame.fleet.crystal')) !!},
+                "LOCA_ALL_DEUTERIUM": {!! json_encode(__('t_ingame.fleet.deuterium')) !!},
                 // "LOCA_ALL_FOOD": "Food",
-                "LOCA_FLEET_LOAD_ROOM": "{{ __('t_ingame.fleet.cargo_bay') }}",
-                "LOCA_FLEET_CARGO_SPACE": "{{ __('t_ingame.fleet.cargo_space') }}",
-                "LOCA_FLEET_SEND": "{{ __('t_ingame.fleet.send_fleet') }}",
-                "LOCA_ALL_NETWORK_ATTENTION": "{{ __('t_ingame.shared.caution') }}",
-                "LOCA_PLANETMOVE_BREAKUP_WARNING": "{{ __('t_ingame.buildings.planet_move_warning') }}",
-                "LOCA_ALL_YES": "{{ __('t_ingame.shared.yes') }}",
-                "LOCA_ALL_NO": "{{ __('t_ingame.shared.no') }}",
-                "LOCA_ALL_NOTICE": "{{ __('t_ingame.buildings.loca_notice') }}",
-                "LOCA_FLEETSENDING_MAX_PLANET_WARNING": "{{ __('t_ingame.fleet.max_planet_warning') }}",
-                "LOCA_ALL_PLAYER": "{{ __('t_ingame.fleet.player_label') }}",
-                "LOCA_FLEET_RESOURCES_ALL_LOAD": "{{ __('t_ingame.fleet.load_all_resources') }}",
-                "LOCA_FLEET_RESOURCES_ALL": "{{ __('t_ingame.fleet.all_resources') }}",
-                "LOCA_NETWORK_USERNAME": "{{ __('t_ingame.fleet.player_name') }}",
-                "LOCA_EVENTH_ENEMY_INFINITELY_SPACE": "{{ __('t_ingame.fleet.deep_space') }}",
-                "LOCA_FLEETSENDING_NO_MISSION_SELECTED": "{{ __('t_ingame.fleet.no_mission_selected') }}",
-                "LOCA_EMPTY_SYSTEMS": "{{ __('t_ingame.fleet.empty_systems') }}",
-                "LOCA_INACTIVE_SYSTEMS": "{{ __('t_ingame.fleet.inactive_systems') }}",
-                "LOCA_NETWORK_ON": "{{ __('t_ingame.fleet.network_on') }}",
-                "LOCA_NETWORK_OFF": "{{ __('t_ingame.fleet.network_off') }}",
+                "LOCA_FLEET_LOAD_ROOM": {!! json_encode(__('t_ingame.fleet.cargo_bay')) !!},
+                "LOCA_FLEET_CARGO_SPACE": {!! json_encode(__('t_ingame.fleet.cargo_space')) !!},
+                "LOCA_FLEET_SEND": {!! json_encode(__('t_ingame.fleet.send_fleet')) !!},
+                "LOCA_ALL_NETWORK_ATTENTION": {!! json_encode(__('t_ingame.shared.caution')) !!},
+                "LOCA_PLANETMOVE_BREAKUP_WARNING": {!! json_encode(__('t_ingame.buildings.planet_move_warning')) !!},
+                "LOCA_ALL_YES": {!! json_encode(__('t_ingame.shared.yes')) !!},
+                "LOCA_ALL_NO": {!! json_encode(__('t_ingame.shared.no')) !!},
+                "LOCA_ALL_NOTICE": {!! json_encode(__('t_ingame.buildings.loca_notice')) !!},
+                "LOCA_FLEETSENDING_MAX_PLANET_WARNING": {!! json_encode(__('t_ingame.fleet.max_planet_warning')) !!},
+                "LOCA_ALL_PLAYER": {!! json_encode(__('t_ingame.fleet.player_label')) !!},
+                "LOCA_FLEET_RESOURCES_ALL_LOAD": {!! json_encode(__('t_ingame.fleet.load_all_resources')) !!},
+                "LOCA_FLEET_RESOURCES_ALL": {!! json_encode(__('t_ingame.fleet.all_resources')) !!},
+                "LOCA_NETWORK_USERNAME": {!! json_encode(__('t_ingame.fleet.player_name')) !!},
+                "LOCA_EVENTH_ENEMY_INFINITELY_SPACE": {!! json_encode(__('t_ingame.fleet.deep_space')) !!},
+                "LOCA_FLEETSENDING_NO_MISSION_SELECTED": {!! json_encode(__('t_ingame.fleet.no_mission_selected')) !!},
+                "LOCA_EMPTY_SYSTEMS": {!! json_encode(__('t_ingame.fleet.empty_systems')) !!},
+                "LOCA_INACTIVE_SYSTEMS": {!! json_encode(__('t_ingame.fleet.inactive_systems')) !!},
+                "LOCA_NETWORK_ON": {!! json_encode(__('t_ingame.fleet.network_on')) !!},
+                "LOCA_NETWORK_OFF": {!! json_encode(__('t_ingame.fleet.network_off')) !!},
+                "LOCA_FLEET_LOAD_SMALL_CARGOS": {!! json_encode(__('t_ingame.fleet.load_small_cargos')) !!},
+                "LOCA_FLEET_LOAD_LARGE_CARGOS": {!! json_encode(__('t_ingame.fleet.load_large_cargos')) !!},
+                "LOCA_FLEET_LOAD_OPTIMAL_CARGOS": {!! json_encode(__('t_ingame.fleet.load_optimal_cargos')) !!},
                 // "LOCA_LOOT_FOOD": "Plunder food",
-                "LOCA_BASHING_SYSTEM_LIMIT_REACHED_ATTACK_MISSIONS_DISABLED": "{{ __('t_ingame.fleet.bashing_disabled') }}"
+                "LOCA_BASHING_SYSTEM_LIMIT_REACHED_ATTACK_MISSIONS_DISABLED": {!! json_encode(__('t_ingame.fleet.bashing_disabled')) !!},
+                "LOCA_FLEET_NO_TEMPLATES": {!! json_encode(__('t_ingame.fleet.no_templates_saved')) !!},
+                "LOCA_FLEET_CONFIRM_DELETE": {!! json_encode(__('t_ingame.fleet.confirm_delete_template')) !!},
+                "LOCA_FLEET_EDIT_TPL": {!! json_encode(__('t_ingame.fleet.edit_template')) !!},
+                "LOCA_FLEET_DELETE_TPL": {!! json_encode(__('t_ingame.fleet.delete_btn')) !!},
+                "LOCA_FLEET_ENTER_NAME": {!! json_encode(__('t_ingame.fleet.tpl_name_required')) !!},
+                "LOCA_FLEET_ADD_SHIP": {!! json_encode(__('t_ingame.fleet.tpl_min_ships')) !!},
+                "LOCA_FLEET_TPL_SAVE_FAILED": {!! json_encode(__('t_ingame.fleet.tpl_save_error')) !!},
+                "LOCA_FLEET_TPL_DELETE_FAILED": {!! json_encode(__('t_ingame.fleet.tpl_delete_error')) !!}
             };
             var locadyn = {
-                "locaAllOutlawWarning": "{{ __('t_ingame.layout.js_outlaw_warning') }}",
-                "localBashWarning": "{{ __('t_ingame.fleet.bash_warning') }}",
-                "locaOfficerbonusTooltipp": "{{ __('t_ingame.fleet.admiral_slot_bonus') }}"
+                "locaAllOutlawWarning": {!! json_encode(__('t_ingame.layout.js_outlaw_warning')) !!},
+                "localBashWarning": {!! json_encode(__('t_ingame.fleet.bash_warning')) !!},
+                "locaOfficerbonusTooltipp": {!! json_encode(__('t_ingame.fleet.admiral_slot_bonus')) !!}
             };
             var errorCodeMap = {
-                "601": "{{ __('t_ingame.fleet.err_generic') }}",
-                "602": "{{ __('t_ingame.fleet.err_no_moon') }}",
-                "603": "{{ __('t_ingame.fleet.err_newbie_protection') }}",
-                "604": "{{ __('t_ingame.fleet.err_too_strong') }}",
-                "605": "{{ __('t_ingame.fleet.err_vacation_mode') }}",
-                "606": "{{ __('t_ingame.fleet.err_own_vacation') }}",
-                "610": "{{ __('t_ingame.fleet.err_not_enough_ships') }}",
-                "611": "{{ __('t_ingame.fleet.err_no_ships') }}",
-                "612": "{{ __('t_ingame.fleet.err_no_slots') }}",
-                "613": "{{ __('t_ingame.fleet.err_no_deuterium') }}",
-                "614": "{{ __('t_ingame.fleet.err_no_planet') }}",
-                "615": "{{ __('t_ingame.fleet.err_no_cargo') }}",
-                "616": "{{ __('t_ingame.fleet.err_multi_alarm') }}",
-                "617": "{{ __('t_ingame.fleet.admin_gm') }}",
-                "618": "{{ __('t_ingame.fleet.err_attack_ban') }}"
+                "601": {!! json_encode(__('t_ingame.fleet.err_generic')) !!},
+                "602": {!! json_encode(__('t_ingame.fleet.err_no_moon')) !!},
+                "603": {!! json_encode(__('t_ingame.fleet.err_newbie_protection')) !!},
+                "604": {!! json_encode(__('t_ingame.fleet.err_too_strong')) !!},
+                "605": {!! json_encode(__('t_ingame.fleet.err_vacation_mode')) !!},
+                "606": {!! json_encode(__('t_ingame.fleet.err_own_vacation')) !!},
+                "610": {!! json_encode(__('t_ingame.fleet.err_not_enough_ships')) !!},
+                "611": {!! json_encode(__('t_ingame.fleet.err_no_ships')) !!},
+                "612": {!! json_encode(__('t_ingame.fleet.err_no_slots')) !!},
+                "613": {!! json_encode(__('t_ingame.fleet.err_no_deuterium')) !!},
+                "614": {!! json_encode(__('t_ingame.fleet.err_no_planet')) !!},
+                "615": {!! json_encode(__('t_ingame.fleet.err_no_cargo')) !!},
+                "616": {!! json_encode(__('t_ingame.fleet.err_multi_alarm')) !!},
+                "617": {!! json_encode(__('t_ingame.fleet.admin_gm')) !!},
+                "618": {!! json_encode(__('t_ingame.fleet.err_attack_ban')) !!}
             };
 
             var fleetDispatcher = null;
@@ -417,6 +311,35 @@
             var lootFoodOnAttack = false;
 
             $(function () {
+                if (typeof FleetHelper !== 'undefined') {
+                    var origSpeedFaktor = FleetHelper.prototype.getFleetSpeedFaktor;
+                    FleetHelper.prototype.getFleetSpeedFaktor = function (mission) {
+                        if (Number(mission) === 19) {
+                            return this.SPEEDFAKTOR_FLEET_HOLDING;
+                        }
+                        return origSpeedFaktor.call(this, mission);
+                    };
+
+                    var origIsMissionValid = FleetHelper.prototype.isMissionValid;
+                    FleetHelper.prototype.isMissionValid = function (mission) {
+                        if (Number(mission) === 19) {
+                            return true;
+                        }
+                        return origIsMissionValid.call(this, mission);
+                    };
+                }
+
+                if (typeof FleetDispatcher !== 'undefined') {
+                    var origRefreshMissions = FleetDispatcher.prototype.refreshMissions;
+                    FleetDispatcher.prototype.refreshMissions = function () {
+                        origRefreshMissions.call(this);
+                        if (Number(this.mission) === 19) {
+                            $('#holdtimeline').show();
+                        }
+                        $('#abutton').toggleClass('active', Boolean(this.orders && this.orders[19]));
+                    };
+                }
+
                 fleetDispatcher = new FleetDispatcher(window);
                 fleetDispatcher.init();
             });
@@ -462,6 +385,11 @@
                     "406": {"amount": 0, "weapon": 0, "shield": 0, "armor": 0, "cargo": 0, "speed": 0, "fuel": 0},
                     "407": {"amount": 0, "weapon": 0, "shield": 0, "armor": 0, "cargo": 0, "speed": 0, "fuel": 0},
                     "408": {"amount": 0, "weapon": 0, "shield": 0, "armor": 0, "cargo": 0, "speed": 0, "fuel": 0}
+                    @if (!empty($custom_units))
+                        @foreach ($custom_units as $cu)
+                            , "{{ $cu['id'] }}": {"amount": {{ $cu['amount'] }}, "weapon": 0, "shield": 0, "armor": 0, "cargo": {{ $cu['capacity'] }}, "speed": {{ $cu['speed'] }}, "fuel": {{ $cu['fuel_consumption'] }}}
+                        @endforeach
+                    @endif
                 },
                 "missiles": {"502": {"amount": 0}, "503": {"amount": 0}},
                 "bonuses": {
@@ -477,7 +405,13 @@
             var apiCommonData = [["coords", "{{ $planet->getPlanetCoordinates()->asString() }}"], ["characterClassId", {{ $player->getUser()->character_class ?? 0 }}]];
             var apiTechData = [[109, 1], [115, 5], [110, 0], [117, 3], [111, 6], [118, 0], [114, 0]];
             var apiDefenseData = [[401, 1], [402, 1]];
-            var apiShipBaseData = [[202, 0], [204, 0], [205, 1], [208, 0], [210, 6], [212, 2], [217, 0]];
+            var apiShipBaseData = [[202, 0], [204, 0], [205, 1], [208, 0], [210, 6], [212, 2], [217, 0]
+            @if (!empty($custom_units))
+                @foreach ($custom_units as $cu)
+                    , [{{ $cu['id'] }}, {{ $cu['amount'] }}]
+                @endforeach
+            @endif
+            ];
         </script>
 
         <div id="fleet1">
@@ -489,11 +423,11 @@
                                 <tbody>
                                 <tr class="separator alt">
                                     <th class="textCenter fleet_id">#</th>
-                                    <th class="fleet_name">Name</th>
-                                    <th class="fleet_actions">Actions</th>
+                                    <th class="fleet_name">{{ __('t_ingame.fleet.name') }}</th>
+                                    <th class="fleet_actions">{{ __('t_ingame.galaxy.action') }}</th>
                                     <th class="textCenter fleet_id">#</th>
-                                    <th class="fleet_name">Name</th>
-                                    <th class="fleet_actions">Actions</th>
+                                    <th class="fleet_name">{{ __('t_ingame.fleet.name') }}</th>
+                                    <th class="fleet_actions">{{ __('t_ingame.galaxy.action') }}</th>
                                 </tr>
                                 <tr>
                                     <td colspan="3"></td>
@@ -515,7 +449,7 @@
                                 <input type="hidden" name="open_std" value="1">
                                 <input type="hidden" name="template_id" id="template_id" value="0">
                                 <input type="hidden" name="mode" value="save">
-                                <label class="fleet_tpl_name">Name</label>
+                                <label class="fleet_tpl_name">{{ __('t_ingame.fleet.name') }}</label>
                                 <input size="20" maxlength="30" type="text" class="w200 textinput" name="template_name"
                                        id="template_name">
                                 <table cellpadding="0" cellspacing="0" class="list ship_selection_table" id="mail">
@@ -523,11 +457,11 @@
                                     <tr class="alt">
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech204" width="28" height="28" alt="Light Fighter" title="Light Fighter"
+                                                <img class="tech204" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(204)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(204)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Light Fighter
+                                                {{ \OGame\Services\ObjectService::getObjectById(204)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -538,11 +472,11 @@
                                         </td>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech205" width="28" height="28" alt="Heavy Fighter" title="Heavy Fighter"
+                                                <img class="tech205" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(205)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(205)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Heavy Fighter
+                                                {{ \OGame\Services\ObjectService::getObjectById(205)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -555,11 +489,11 @@
                                     <tr>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech206" width="28" height="28" alt="Cruiser" title="Cruiser"
+                                                <img class="tech206" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(206)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(206)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Cruiser
+                                                {{ \OGame\Services\ObjectService::getObjectById(206)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -570,11 +504,11 @@
                                         </td>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech207" width="28" height="28" alt="Battleship" title="Battleship"
+                                                <img class="tech207" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(207)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(207)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Battleship
+                                                {{ \OGame\Services\ObjectService::getObjectById(207)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -587,11 +521,11 @@
                                     <tr class="alt">
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech215" width="28" height="28" alt="Battlecruiser" title="Battlecruiser"
+                                                <img class="tech215" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(215)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(215)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Battlecruiser
+                                                {{ \OGame\Services\ObjectService::getObjectById(215)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -602,11 +536,11 @@
                                         </td>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech211" width="28" height="28" alt="Bomber" title="Bomber"
+                                                <img class="tech211" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(211)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(211)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Bomber
+                                                {{ \OGame\Services\ObjectService::getObjectById(211)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -619,11 +553,11 @@
                                     <tr>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech213" width="28" height="28" alt="Destroyer" title="Destroyer"
+                                                <img class="tech213" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(213)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(213)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Destroyer
+                                                {{ \OGame\Services\ObjectService::getObjectById(213)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -634,11 +568,11 @@
                                         </td>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech214" width="28" height="28" alt="Deathstar" title="Deathstar"
+                                                <img class="tech214" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(214)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(214)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Deathstar
+                                                {{ \OGame\Services\ObjectService::getObjectById(214)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -651,11 +585,11 @@
                                     <tr class="alt">
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech218" width="28" height="28" alt="Reaper" title="Reaper"
+                                                <img class="tech218" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(218)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(218)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Reaper
+                                                {{ \OGame\Services\ObjectService::getObjectById(218)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -666,11 +600,11 @@
                                         </td>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech219" width="28" height="28" alt="Pathfinder" title="Pathfinder"
+                                                <img class="tech219" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(219)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(219)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Pathfinder
+                                                {{ \OGame\Services\ObjectService::getObjectById(219)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -683,11 +617,11 @@
                                     <tr>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech202" width="28" height="28" alt="Small Cargo" title="Small Cargo"
+                                                <img class="tech202" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(202)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(202)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Small Cargo
+                                                {{ \OGame\Services\ObjectService::getObjectById(202)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -698,11 +632,11 @@
                                         </td>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech203" width="28" height="28" alt="Large Cargo" title="Large Cargo"
+                                                <img class="tech203" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(203)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(203)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Large Cargo
+                                                {{ \OGame\Services\ObjectService::getObjectById(203)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -715,11 +649,11 @@
                                     <tr class="alt">
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech208" width="28" height="28" alt="Colony Ship" title="Colony Ship"
+                                                <img class="tech208" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(208)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(208)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Colony Ship
+                                                {{ \OGame\Services\ObjectService::getObjectById(208)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -730,11 +664,11 @@
                                         </td>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech209" width="28" height="28" alt="Recycler" title="Recycler"
+                                                <img class="tech209" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(209)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(209)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Recycler
+                                                {{ \OGame\Services\ObjectService::getObjectById(209)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -747,11 +681,11 @@
                                     <tr>
                                         <td class="ship_txt_row textLeft images">
                                             <div class="shipImage float_left">
-                                                <img class="tech210" width="28" height="28" alt="Espionage Probe" title="Espionage Probe"
+                                                <img class="tech210" width="28" height="28" alt="{{ \OGame\Services\ObjectService::getObjectById(210)->title }}" title="{{ \OGame\Services\ObjectService::getObjectById(210)->title }}"
                                                      src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
                                             </div>
                                             <p>
-                                                Espionage Probe
+                                                {{ \OGame\Services\ObjectService::getObjectById(210)->title }}
                                             </p>
                                         </td>
                                         <td class="ship_input_row shipValue">
@@ -765,12 +699,12 @@
                                         <td colspan="4" class="textRight name">
                                             <a href="javascript: void(0);"
                                                class="tooltip js_hideTipOnMobile standardFleetReset float_right icon_link"
-                                               title="Delete template/input">
+                                               title="{{ __('t_ingame.fleet.delete_template') }}">
                                                 <span class="icon icon_trash"></span>
                                             </a>
                                             <a href="javascript: void(0);"
                                                class="tooltip js_hideTipOnMobile standardFleetSubmit float_right icon_link"
-                                               title="Save template">
+                                               title="{{ __('t_ingame.fleet.save_template') }}">
                                                 <span class="icon icon_checkmark"></span>
                                             </a>
                                         </td>
@@ -881,14 +815,14 @@
                     <div id="buttonz">
                         <div class="content">
                             <form name="shipsChosen" id="shipsChosen" method="post"
-                                  action="{{ route('overview.index') }}#TODO_page=fleet2">
+                                  action="{{ route('fleet.index') }}">
                                 <div id="technologies">
                                     <div id="battleships">
                                         <div class="header"><h2>{{ __('t_ingame.fleet.combat_ships') }}</h2></div>
                                         <ul id="military" class="iconsUNUSED">
                                             @php /** @var OGame\ViewModels\UnitViewModel $object */ @endphp
                                             @foreach ($units[0] as $object)
-                                                <li class="technology {{ $object->object->class_name }} interactive hasDetails tooltip hideTooltipOnMouseenter js_hideTipOnMobile ipiHintable"
+                                                <li class="technology {{ $object->object->class_name }} interactive tooltip hideTooltipOnMouseenter js_hideTipOnMobile ipiHintable"
                                                     data-technology="{{ $object->object->id }}"
                                                     data-status="{{ $object->amount == 0 ? 'off' : 'on' }}"
                                                     data-is-spaceprovider="" aria-label="{{ $object->object->title }}"
@@ -901,7 +835,7 @@
                                                                 class="bonus"></span>
 													</span>
 												</span>
-                                                    <input type="text" name="{{ $object->object->class_name }}"
+                                                    <input type="text" inputmode="numeric" pattern="[0-9]*" name="{{ $object->object->class_name }}"
                                                            data-ipi-highlight-step="ipiFleetselect{{ $object->object->class_name }}" {{ $object->amount == 0 ? 'disabled' : '' }}>
                                                 </li>
                                             @endforeach
@@ -912,7 +846,7 @@
                                         <ul id="civil" class="iconsUNUSED">
                                             @php /** @var OGame\ViewModels\QueueUnitViewModel $object */ @endphp
                                             @foreach ($units[1] as $object)
-                                                <li class="technology {{ $object->object->class_name }} interactive hasDetails tooltip hideTooltipOnMouseenter js_hideTipOnMobile ipiHintable"
+                                                <li class="technology {{ $object->object->class_name }} interactive tooltip hideTooltipOnMouseenter js_hideTipOnMobile ipiHintable"
                                                     data-technology="{{ $object->object->id }}"
                                                     data-status="{{ $object->amount == 0 ? 'off' : 'on' }}"
                                                     data-is-spaceprovider="" aria-label="{{ $object->object->title }}"
@@ -928,29 +862,66 @@
             </span>
             </span>
 
-                                                    <input type="text" name="{{ $object->object->class_name }}"
+                                                    <input type="text" inputmode="numeric" pattern="[0-9]*" name="{{ $object->object->class_name }}"
                                                            data-ipi-highlight-step="ipiFleetselect{{ $object->object->class_name }}" {{ $object->amount == 0 ? 'disabled' : '' }}>
                                                 </li>
                                             @endforeach
                                         </ul>
                                     </div>
+                                    @if (!empty($custom_units))
+                                    <div id="customships">
+                                        <div class="header"><h2>{{ __('shiparchitect::t_ship_architect.menu_title') ?? 'Atelier de l\'Architecte Spatial' }}</h2></div>
+                                        <ul id="custom" class="iconsUNUSED">
+                                            @foreach ($custom_units as $cu)
+                                                <li class="technology customShip interactive tooltip hideTooltipOnMouseenter js_hideTipOnMobile ipiHintable"
+                                                    data-technology="{{ $cu['id'] }}"
+                                                    data-status="{{ $cu['amount'] == 0 ? 'off' : 'on' }}"
+                                                    data-is-spaceprovider="" aria-label="{{ $cu['name'] }}"
+                                                    title="{{ $cu['name'] }} ({{ $cu['amount'] }})"
+                                                    data-ipi-hint="ipiFleetselectCustom{{ $cu['id'] }}">
+                                                    <span class="icon sprite sprite_small small customShip"
+                                                          style="background-image: url('{{ asset('img/objects/buildings/ship_architect_micro.jpg') }}'); background-size: cover; background-position: center; border-radius: 4px; border: 1px solid #1a334c;">
+                                                        <span class="amount" data-value="{{ $cu['amount'] }}" data-bonus="0">
+                                                            <span>{{ \OGame\Facades\AppUtil::formatNumberShort($cu['amount']) }}</span>
+                                                            <span class="bonus"></span>
+                                                        </span>
+                                                    </span>
+                                                    <input type="text" inputmode="numeric" pattern="[0-9]*" name="{{ $cu['class_name'] }}"
+                                                           data-ipi-highlight-step="ipiFleetselectCustom{{ $cu['id'] }}" {{ $cu['amount'] == 0 ? 'disabled' : '' }}>
+                                                </li>
+                                            @endforeach
+                                        </ul>
+                                    </div>
+                                    @endif
                                 </div>
                             </form>
                             <div class="clearfloat"></div>
                             <div id="allornone" style="position:relative">
                                 <div class="allornonewrap">
                                     <div class="secondcol fleft">
-                                <span class="send_all">
-                                    <a id="sendall" class="tooltip js_hideTipOnMobile" title="{{ __('t_ingame.fleet.select_all_ships') }}">
-                                        <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
-                                    </a>
-                                </span>
+                                        <span class="send_all">
+                                            <a id="sendall" class="tooltip js_hideTipOnMobile" title="{{ __('t_ingame.fleet.select_all_ships') }}">
+                                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
+                                            </a>
+                                        </span>
                                         <span class="send_none">
-                                    <a id="resetall" class="tooltip js_hideTipOnMobile" title="{{ __('t_ingame.fleet.reset_choice') }}">
-                                        <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
-                                    </a>
-                                </span>
+                                            <a id="resetall" class="tooltip js_hideTipOnMobile" title="{{ __('t_ingame.fleet.reset_choice') }}">
+                                                <img src="/img/icons/3e567d6f16d040326c7a0ea29a4f41.gif">
+                                            </a>
+                                        </span>
                                         <div class="clearfloat"></div>
+                                    </div>
+                                    <div class="cargo_quick_select fleft" style="background: #13181d; border: 1px solid #030303; padding: 3px 8px; margin-right: 12px; height: 32px; display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box;">
+                                        <span style="color: #6f9fc8; font-size: 10px; font-weight: bold; text-transform: uppercase; margin-right: 2px;">{{ __('t_ingame.fleet.cargo_short') }}:</span>
+                                        <a id="loadOptimalCargos" class="tooltip js_hideTipOnMobile btn_blue" href="javascript:void(0);" title="{{ __('t_ingame.fleet.load_optimal_cargos') }}" style="display: inline-block; padding: 2px 7px; font-size: 11px; text-decoration: none; font-weight: bold; line-height: 18px; height: 18px; text-align: center;">
+                                            ALL
+                                        </a>
+                                        <a id="loadSmallCargos" class="tooltip js_hideTipOnMobile btn_blue" href="javascript:void(0);" title="{{ __('t_ingame.fleet.load_small_cargos') }}" style="display: inline-block; padding: 2px 7px; font-size: 11px; text-decoration: none; font-weight: bold; line-height: 18px; height: 18px; text-align: center;">
+                                            PT
+                                        </a>
+                                        <a id="loadLargeCargos" class="tooltip js_hideTipOnMobile btn_blue" href="javascript:void(0);" title="{{ __('t_ingame.fleet.load_large_cargos') }}" style="display: inline-block; padding: 2px 7px; font-size: 11px; text-decoration: none; font-weight: bold; line-height: 18px; height: 18px; text-align: center;">
+                                            GT
+                                        </a>
                                     </div>
                                     <div class="firstcol fleft">
                                         <a id="combatunits" class="overlay dark_highlight_tablet"
@@ -1054,16 +1025,19 @@
                                         <div class="coords">{{ __('t_ingame.fleet.distance') }}</div>
                                     </td>
                                     <td id="target" class="border5px">
-                                        <div class="planetname" id="targetPlanetName">{{ $planet->getPlanetName() }}</div>
+                                        <div class="planetname" id="targetPlanetName">{{ $targetPlanetName ?? $planet->getPlanetName() }}</div>
                                         <div class="target">
-                                            <a class="planet{{ $planet->isPlanet() ? '_selected' : '' }}" href="" id="pbutton">
+                                            <a class="planet{{ ($type !== null ? $type == 1 : $planet->isPlanet()) ? '_selected' : '' }}" href="" id="pbutton">
                                                 <span class="textlabel">{{ __('t_ingame.fleet.planet') }}</span>
                                             </a>
-                                            <a class="moon{{ $planet->isMoon() ? '_selected' : '' }}" href="" id="mbutton">
+                                            <a class="moon{{ ($type !== null ? $type == 3 : $planet->isMoon()) ? '_selected' : '' }}" href="" id="mbutton">
                                                 <span class="textlabel">{{ __('t_ingame.fleet.moon') }}</span>
                                             </a>
-                                            <a class="debris" href="" id="dbutton">
+                                            <a class="debris{{ ($type !== null ? $type == 2 : false) ? '_selected' : '' }}" href="" id="dbutton">
                                                 <span class="textlabel">{{ __('t_ingame.fleet.debris_field_lower') }}</span>
+                                            </a>
+                                            <a class="anomaly_target_btn" href="javascript:void(0);" id="abutton" title="{{ __('projectorion::t_orion.mission_visit_anomaly') }}">
+                                                <span class="textlabel">{{ __('projectorion::t_orion.mission_visit_anomaly') }}</span>
                                             </a>
                                             <br class="clearfloat">
                                         </div>
@@ -1073,17 +1047,17 @@
                                             <div class="coordsSection ipiHintable"
                                                  data-ipi-hint="ipiFleetDestinationCoordsSystem">
                                                 <input name="galaxy" id="galaxy" type="text" pattern="[0-9]*"
-                                                       class="galaxy hideNumberSpin" size="1" value="7">
+                                                       class="galaxy hideNumberSpin" size="1" value="{{ $galaxy ?? $planet->getPlanetCoordinates()->galaxy }}">
                                             </div>
                                             <div class="coordsSection ipiHintable"
                                                  data-ipi-hint="ipiFleetDestinationCoordsGalaxy">
                                                 <input name="system" id="system" type="text" pattern="[0-9]*"
-                                                       class="system hideNumberSpin" size="3" value="158">
+                                                       class="system hideNumberSpin" size="3" value="{{ $system ?? $planet->getPlanetCoordinates()->system }}">
                                             </div>
                                             <div class="coordsSection ipiHintable"
                                                  data-ipi-hint="ipiFleetDestinationCoordsPosition">
                                                 <input name="position" id="position" type="text" pattern="[0-9]*"
-                                                       class="planet hideNumberSpin" size="2" value="10"
+                                                       class="planet hideNumberSpin" size="2" value="{{ $position ?? $planet->getPlanetCoordinates()->position }}"
                                                        data-ipi-highlight-step="ipiFleetDestinationCoordsPosition">
                                             </div>
                                         </div>
@@ -1097,7 +1071,7 @@
                                                     @foreach ($player->planets->all() as $planet_record)
                                                         @if ($planet_record->getPlanetId() !== $planet->getPlanetId())
                                                         <option
-                                                            value="{{ $planet_record->getPlanetCoordinates()->galaxy }}#{{ $planet_record->getPlanetCoordinates()->system }}#{{ $planet_record->getPlanetCoordinates()->position }}#{{ $planet_record->getPlanetType() }}#{{ $planet_record->getPlanetName() }}"
+                                                            value="{{ $planet_record->getPlanetCoordinates()->galaxy }}#{{ $planet_record->getPlanetCoordinates()->system }}#{{ $planet_record->getPlanetCoordinates()->position }}#{{ $planet_record->getPlanetType()->value }}#{{ $planet_record->getPlanetName() }}"
                                                             data-html-prepend="<figure class=&quot;planetIcon {{ $planet_record->getPlanetType() === PlanetType::Planet ? 'planet' : 'moon' }} tooltip js_hideTipOnMobile&quot; title=&quot;{{ $planet_record->getPlanetType() === PlanetType::Planet ? __('t_ingame.fleet.planet') : __('t_ingame.fleet.moon') }}&quot;></figure>"
                                                             >
                                                             {{ $planet_record->getPlanetName() }} [{{ $planet_record->getPlanetCoordinates()->asString() }}]
@@ -1108,9 +1082,6 @@
                                             </div>
                                         </div>
                                         <div style="padding-top: 12px;">
-                                            {{-- TODO: show the player their synchronized arrival time when a union is
-                                                 selected. The live arrival time update logic is in ingame.js
-                                                 (FleetDispatcher.prototype refreshFleetTimes / MISSION_UNIONATTACK block). --}}
                                             <span id="combatunits tips">{{ __('t_ingame.fleet.combat_forces') }}:</span>
                                             <div class="glow">
                                                 <select size="1" class="combatunits" id="aksbox"
@@ -1150,6 +1121,12 @@
                                         class="icon icon_warning"></span> {{ __('t_ingame.fleet.bashing_disabled') }}
                             </div>
                             <ul id="missions">
+                                <li id="button19" class="off ipiHintable" data-ipi-hint="ipiFleetMission19">
+                                    <a id="missionButton19" href="" data-mission="19"
+                                       data-ipi-highlight-step="ipiFleetMission19">
+                                        <span class="textlabel">{{ __('projectorion::t_orion.mission_visit_anomaly') }}</span>
+                                    </a>
+                                </li>
                                 <li id="button15" class="off ipiHintable" data-ipi-hint="ipiFleetMission15">
                                     <a id="missionButton15" href="" data-mission="15"
                                        data-ipi-highlight-step="ipiFleetMission15">
@@ -1232,7 +1209,7 @@
                                 </div>
                             </div>
                             <form name="sendForm" method="post"
-                                  action="{{ route('overview.index') }}#TODO_page=ingame&amp;component=movement">
+                                  action="{{ route('fleet.movement') }}">
                                 <div id="mission">
                                     <div class="briefing_overlay">{{ __('t_ingame.fleet.cannot_start_mission') }}</div>
                                     <div style="display:none">
@@ -1275,6 +1252,10 @@
                                             <li>
                                                 {{ __('t_ingame.fleet.flight_duration') }}:
                                                 <span class="value" id="duration">0:00:00 h</span>
+                                            </li>
+                                            <li id="aks" style="display: none;">
+                                                {{ __('t_ingame.fleet.federation_duration') }}:
+                                                <span class="value" id="durationAKS">0:00:00 h</span>
                                             </li>
                                             <li>
                                                 {{ __('t_ingame.fleet.arrival') }}: <span class="value"><span
@@ -1330,7 +1311,7 @@
                                                     <input type="text" pattern="[0-9,.]*"
                                                            class="checkThousandSeparator hideNumberSpin" name="metal"
                                                            tabindex="1" id="metal"
-                                                           value="{{ $planet->metal()->get() }}">
+                                                           value="0">
                                                     <a id="selectMinMetal" class="min">
                                                         <img src="/img/icons/45494a6e18d52e5c60c8fb56dfbcc4.gif">
                                                     </a>
@@ -1345,7 +1326,7 @@
                                                 <div class="res">
                                                     <input type="text" pattern="[0-9,.]*"
                                                            class="checkThousandSeparator hideNumberSpin" name="crystal"
-                                                           id="crystal" value="{{ $planet->crystal()->get() }}"
+                                                           id="crystal" value="0"
                                                            tabindex="2">
                                                     <a id="selectMinCrystal" class="min">
                                                         <img src="/img/icons/45494a6e18d52e5c60c8fb56dfbcc4.gif">
@@ -1361,7 +1342,7 @@
                                                     <input type="text" pattern="[0-9,.]*"
                                                            class="checkThousandSeparator hideNumberSpin"
                                                            name="deuterium" id="deuterium"
-                                                           value="{{ $planet->deuterium()->get() }}" tabindex="3">
+                                                           value="0" tabindex="3">
                                                     <a id="selectMinDeuterium" class="min">
                                                         <img src="/img/icons/45494a6e18d52e5c60c8fb56dfbcc4.gif">
                                                     </a>

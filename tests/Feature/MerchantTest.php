@@ -1079,6 +1079,11 @@ class MerchantTest extends IsolatedAccountTestCase
      */
     public function testScrapMerchantHandlesCommaSeparatedInput(): void
     {
+        // Ensure storage has capacity for returned resources
+        $this->planetSetObjectLevel('metal_store', 15);
+        $this->planetSetObjectLevel('crystal_store', 15);
+        $this->planetService->updateResourceStorageStats();
+
         // Add ships to planet
         $smallCargoObject = ObjectService::getObjectByMachineName('small_cargo');
         $this->planetService->addUnit('small_cargo', 50);
@@ -1115,5 +1120,111 @@ class MerchantTest extends IsolatedAccountTestCase
         $returned = $response->json()['returned'];
         $expectedMetal = (int)floor($smallCargoObject->price->resources->metal->get() * 10 * 0.35);
         $this->assertEquals($expectedMetal, $returned['metal'], 'Resources should be calculated for 10 ships, not 1');
+    }
+
+    /**
+     * Bug #1226: Test that scrap merchant correctly handles period-separated and space-separated input values.
+     * Prevents truncation of European formatted numbers like "1.0" or "1 0" to "1".
+     */
+    public function testScrapMerchantHandlesPeriodAndSpaceSeparatedInput(): void
+    {
+        // Ensure storage has capacity for returned resources
+        $this->planetSetObjectLevel('metal_store', 15);
+        $this->planetSetObjectLevel('crystal_store', 15);
+        $this->planetService->updateResourceStorageStats();
+
+        // Add ships to planet
+        $smallCargoObject = ObjectService::getObjectByMachineName('small_cargo');
+        $this->planetService->addUnit('small_cargo', 50);
+        $this->planetService->save();
+
+        $initialAmount = $this->planetService->getObjectAmount('small_cargo');
+
+        // Test with period-separated input "1.0" representing 10
+        $response = $this->post('/merchant/scrap/execute', [
+            'items' => [
+                $smallCargoObject->id => '1.0',  // Period-separated input representing 10
+            ],
+            'confirmed' => true,
+            '_token' => csrf_token(),
+        ]);
+
+        $response->assertStatus(200);
+        $response->assertJson(['success' => true]);
+
+        // Verify that 10 ships were scrapped, not just 1
+        $this->planetService->reloadPlanet();
+        $finalAmount = $this->planetService->getObjectAmount('small_cargo');
+        $shipsScrapped = $initialAmount - $finalAmount;
+
+        $this->assertEquals(10, $shipsScrapped, 'Should scrap 10 ships (from "1.0"), not 1');
+
+        // Test with space-separated input "1 0" representing 10
+        $responseSpace = $this->post('/merchant/scrap/execute', [
+            'items' => [
+                $smallCargoObject->id => '1 0',  // Space-separated input representing 10
+            ],
+            'confirmed' => true,
+            '_token' => csrf_token(),
+        ]);
+
+        $responseSpace->assertStatus(200);
+        $responseSpace->assertJson(['success' => true]);
+
+        $this->planetService->reloadPlanet();
+        $afterSpaceAmount = $this->planetService->getObjectAmount('small_cargo');
+        $this->assertEquals(10, $finalAmount - $afterSpaceAmount, 'Should scrap 10 ships (from "1 0"), not 1');
+    }
+
+    /**
+     * Test that scrapping units tracks military statistics correctly.
+     */
+    public function testScrapTracksUnitLostStatistics(): void
+    {
+        // Ensure storage has capacity for returned resources
+        $this->planetSetObjectLevel('metal_store', 5);
+        $this->planetSetObjectLevel('crystal_store', 5);
+        $this->planetService->updateResourceStorageStats();
+
+        $user = $this->player()->getUser();
+
+        // Record initial lost points
+        $initialLostPoints = $user->military_units_lost_points;
+
+        // Add mixed units to planet (military ships, civil ships, defense)
+        $this->planetService->addUnit('light_fighter', 10);  // Military ship (100%)
+        $this->planetService->addUnit('small_cargo', 10);    // Civil ship (50%)
+        $this->planetService->addUnit('rocket_launcher', 10); // Defense (100%)
+        $this->planetService->save();
+
+        $lightFighterObject = ObjectService::getObjectByMachineName('light_fighter');
+        $smallCargoObject = ObjectService::getObjectByMachineName('small_cargo');
+        $rocketLauncherObject = ObjectService::getObjectByMachineName('rocket_launcher');
+
+        // Scrap all units
+        $response = $this->post('/merchant/scrap/execute', [
+            'items' => [
+                $lightFighterObject->id => 10,
+                $smallCargoObject->id => 10,
+                $rocketLauncherObject->id => 10,
+            ],
+            'confirmed' => true,
+            '_token' => csrf_token(),
+        ]);
+
+        $response->assertStatus(200);
+        $response->assertJson(['success' => true]);
+
+        // Calculate expected military points
+        // Light fighter: 3000 metal + 1000 crystal = 4000 * 10 * 100% / 1000 = 40 points
+        // Small cargo: 2000 metal + 2000 crystal = 4000 * 10 * 50% / 1000 = 20 points
+        // Rocket launcher: 2000 metal * 10 * 100% / 1000 = 20 points
+        // Total expected: 80 points
+        $expectedPoints = 80;
+
+        // Verify military statistics were updated
+        $user->refresh();
+        $actualGainedPoints = $user->military_units_lost_points - $initialLostPoints;
+        $this->assertEquals($expectedPoints, $actualGainedPoints, 'Scrapping should add correct military lost points');
     }
 }

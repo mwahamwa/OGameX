@@ -4,6 +4,7 @@ namespace OGame\GameObjects\Models\Units;
 
 use Exception;
 use InvalidArgumentException;
+use OGame\Enums\AllianceClass;
 use OGame\GameObjects\Models\UnitObject;
 use OGame\Models\Resources;
 use OGame\Services\PlayerService;
@@ -121,6 +122,9 @@ class UnitCollection
         $slowest = 0;
         foreach ($this->units as $entry) {
             $speed = $entry->unitObject->properties->speed->calculate($player)->totalValue;
+            if ($player->hasAllianceClass(AllianceClass::TRADER) && in_array($entry->unitObject->machine_name, ['small_cargo', 'large_cargo'], true)) {
+                $speed = (int) round($speed * 1.10);
+            }
             if ($slowest === 0 || $speed < $slowest) {
                 $slowest = $speed;
             }

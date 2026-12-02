@@ -27,25 +27,30 @@ class HalvingService
     private const MAX_COST_UNIT = 72000;
     private const COST_PER_30_MINUTES = 750;
 
+    private CharacterClassService $characterClassService;
+
     /**
      * HalvingService constructor.
      */
     public function __construct(
-        private DarkMatterTransactionService $transactionService
+        private DarkMatterTransactionService $transactionService,
+        CharacterClassService|null $characterClassService = null,
     ) {
+        $this->characterClassService = $characterClassService ?? resolve(CharacterClassService::class);
     }
 
     /**
      * Calculate halving cost based on REMAINING time.
      *
      * Formula: ceiling((remaining_time_in_minutes / 30) * 750) DM
-     * With min/max caps applied based on queue type.
+     * With min/max caps applied based on queue type, then character class discount (-10%).
      *
      * @param int $remainingTimeSeconds Remaining construction time in seconds
      * @param string $queueType 'building', 'research', or 'unit'
+     * @param User|null $user Optional user for character class discount calculation
      * @return int Cost in Dark Matter
      */
-    public function calculateHalvingCost(int $remainingTimeSeconds, string $queueType): int
+    public function calculateHalvingCost(int $remainingTimeSeconds, string $queueType, User|null $user = null): int
     {
         // Convert seconds to minutes
         $remainingTimeMinutes = $remainingTimeSeconds / 60;
@@ -64,7 +69,16 @@ class HalvingService
             default => self::MAX_COST_BUILDING,
         };
 
-        return min($cost, $maxCost);
+        $baseCost = min($cost, $maxCost);
+
+        if ($user !== null) {
+            $discount = $this->characterClassService->getSpeedupDiscount($user, $queueType);
+            if ($discount < 1.0) {
+                return (int)floor($baseCost * $discount);
+            }
+        }
+
+        return $baseCost;
     }
 
     /**
@@ -100,10 +114,11 @@ class HalvingService
      * @param int $timeEnd Current time_end value
      * @param int $timeDuration Original construction time in seconds
      * @param string $queueType 'building', 'research', or 'unit'
+     * @param User|null $user Optional user for character class discount calculation
      * @return array{remaining_time: int, new_time_end: int, cost: int}
      * @throws Exception If queue item already completed
      */
-    private function calculateNewTimeValues(int $timeEnd, int $timeDuration, string $queueType): array
+    private function calculateNewTimeValues(int $timeEnd, int $timeDuration, string $queueType, User|null $user = null): array
     {
         $currentTime = $this->getCurrentTimestamp();
         $remainingTime = $timeEnd - $currentTime;
@@ -113,7 +128,7 @@ class HalvingService
         }
 
         // Calculate cost based on REMAINING time
-        $cost = $this->calculateHalvingCost($remainingTime, $queueType);
+        $cost = $this->calculateHalvingCost($remainingTime, $queueType, $user);
 
         // Calculate time reduction: 50% of ORIGINAL construction time, capped at max reduction
         // Use intdiv for exact 50% (no rounding)
@@ -179,7 +194,8 @@ class HalvingService
             $timeValues = $this->calculateNewTimeValues(
                 (int)$queueItem->time_end,
                 (int)$queueItem->time_duration,
-                'building'
+                'building',
+                $lockedUser
             );
             $cost = $timeValues['cost'];
 
@@ -263,7 +279,7 @@ class HalvingService
                 throw new Exception('Queue item already completed');
             }
 
-            $cost = $this->calculateHalvingCost($remainingTime, 'building');
+            $cost = $this->calculateHalvingCost($remainingTime, 'building', $lockedUser);
 
             // Check balance
             if ($lockedUser->dark_matter < $cost) {
@@ -347,7 +363,8 @@ class HalvingService
             $timeValues = $this->calculateNewTimeValues(
                 (int)$queueItem->time_end,
                 (int)$queueItem->time_duration,
-                'research'
+                'research',
+                $lockedUser
             );
             $cost = $timeValues['cost'];
 
@@ -447,7 +464,7 @@ class HalvingService
             }
 
             // Calculate cost based on remaining time before halving
-            $cost = $this->calculateHalvingCost($remainingTime, 'unit');
+            $cost = $this->calculateHalvingCost($remainingTime, 'unit', $lockedUser);
 
             // Check balance
             if ($lockedUser->dark_matter < $cost) {
@@ -566,7 +583,7 @@ class HalvingService
                 throw new Exception('Queue item already completed');
             }
 
-            $cost = $this->calculateHalvingCost($remainingTime, 'unit');
+            $cost = $this->calculateHalvingCost($remainingTime, 'unit', $lockedUser);
 
             // Check balance
             if ($lockedUser->dark_matter < $cost) {
@@ -655,7 +672,7 @@ class HalvingService
             throw new Exception('Queue item already completed');
         }
 
-        return $this->calculateHalvingCost($remainingTime, $queueType);
+        return $this->calculateHalvingCost($remainingTime, $queueType, $context->getPlayer()?->getUser());
     }
 
     /**
@@ -690,7 +707,7 @@ class HalvingService
             throw new Exception('Queue item already completed');
         }
 
-        return $this->calculateHalvingCost($remainingTime, 'research');
+        return $this->calculateHalvingCost($remainingTime, 'research', $player->getUser());
     }
 
     /**
@@ -718,6 +735,7 @@ class HalvingService
                 'time_start' => DB::raw("time_start - {$timeReduction}"),
                 'time_end'   => DB::raw("time_end - {$timeReduction}"),
             ]);
+        UnitQueueService::clearCache($planetId);
     }
 
     /**
@@ -745,5 +763,6 @@ class HalvingService
                 'time_start' => DB::raw("time_start - {$timeReduction}"),
                 'time_end'   => DB::raw("time_end - {$timeReduction}"),
             ]);
+        BuildingQueueService::clearCache($planetId);
     }
 }

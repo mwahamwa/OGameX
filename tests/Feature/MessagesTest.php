@@ -233,11 +233,15 @@ class MessagesTest extends MoonTestCase
         // Try to open the espionage report message via full screen AJAX request.
         $response = $this->get('/ajax/messages/' . $battleReport->getId());
 
-        // Check that the response is successful and it contains the espionage report message.
+        // Check that the response is successful and it contains the battle report content.
         $response->assertStatus(200);
         $response->assertSee('Combat Report');
-
-        // TODO: add more assertions here to check the content of the battle report.
+        $response->assertSee($this->currentUsername);
+        $response->assertSee('Total loot');
+        $response->assertSee('Debris (new)');
+        $response->assertSee('1,000');
+        $response->assertSee('500');
+        $response->assertSee('100');
     }
 
     /**
@@ -437,6 +441,19 @@ class MessagesTest extends MoonTestCase
             'shielding_technology' => 0,
             'armor_technology' => 0,
         ];
+        $battleReport->defender = [
+            'player_id' => 99999998,
+            'resource_loss' => 10000,
+            'units' => [],
+            'weapon_technology' => 0,
+            'shielding_technology' => 0,
+            'armor_technology' => 0,
+        ];
+        $battleReport->rounds = [];
+        $battleReport->loot = ['percentage' => 50, 'metal' => 1000, 'crystal' => 500, 'deuterium' => 100];
+        $battleReport->debris = ['metal' => 1000, 'crystal' => 500];
+        $battleReport->repaired_defenses = [];
+        $battleReport->save();
 
         // Create message with this battle report
         $message = new Message();
@@ -448,5 +465,103 @@ class MessagesTest extends MoonTestCase
         // Assert the message shows "Unknown" for both players
         $response = $this->get('/ajax/messages/' . $message->id);
         $response->assertSee('Unknown');
+    }
+
+    /**
+     * Test BattleReport overlay uses localized labels (French) and deterministic pagination.
+     */
+    public function testBattleReportOverlayIsLocalizedInFrenchWithDeterministicPagination(): void
+    {
+        $prevLocale = app()->getLocale();
+        app()->setLocale('fr');
+
+        try {
+            $player = $this->planetService->getPlayer();
+            if ($player === null) {
+                $this->fail('Player not found.');
+            }
+
+            $messageService = resolve(MessageService::class);
+            $foreignPlanet = $this->createForeignPlanet();
+            $foreignPlayer = $foreignPlanet->getPlayer();
+            if ($foreignPlayer === null) {
+                $this->fail('Foreign player not found.');
+            }
+
+            $makeReport = function (int $lootMetal) use ($foreignPlanet, $foreignPlayer): int {
+                $br = new BattleReport();
+                $br->planet_galaxy = $foreignPlanet->getPlanetCoordinates()->galaxy;
+                $br->planet_system = $foreignPlanet->getPlanetCoordinates()->system;
+                $br->planet_position = $foreignPlanet->getPlanetCoordinates()->position;
+                $br->planet_user_id = $foreignPlayer->getId();
+                $br->attacker = [
+                    'player_id' => $this->currentUserId,
+                    'planet_id' => $this->planetService->getPlanetId(),
+                    'planet_name' => $this->planetService->getPlanetName(),
+                    'planet_coords' => $this->planetService->getPlanetCoordinates()->asString(),
+                    'planet_type' => 'Planet',
+                    'character_class' => 'Collector',
+                    'resource_loss' => 0,
+                    'units' => ['light_fighter' => 10],
+                    'weapon_technology' => 1,
+                    'shielding_technology' => 1,
+                    'armor_technology' => 1,
+                ];
+                $br->defender = [
+                    'player_id' => $foreignPlayer->getId(),
+                    'character_class' => 'General',
+                    'resource_loss' => 5000,
+                    'units' => ['espionage_probe' => 5],
+                    'weapon_technology' => 0,
+                    'shielding_technology' => 0,
+                    'armor_technology' => 0,
+                ];
+                $br->rounds = [[
+                    'full_strength_attacker' => 1000,
+                    'full_strength_defender' => 5,
+                    'absorbed_damage_attacker' => 0,
+                    'absorbed_damage_defender' => 0,
+                    'hits_attacker' => 5,
+                    'hits_defender' => 5,
+                    'attacker_ships' => ['light_fighter' => 10],
+                    'defender_ships' => ['espionage_probe' => 0],
+                    'attacker_losses' => [],
+                    'defender_losses' => ['espionage_probe' => 5],
+                    'attacker_losses_in_this_round' => [],
+                    'defender_losses_in_this_round' => ['espionage_probe' => 5],
+                ]];
+                $br->loot = ['percentage' => 50, 'metal' => $lootMetal, 'crystal' => 0, 'deuterium' => 0];
+                $br->debris = ['metal' => 0, 'crystal' => 0];
+                $br->repaired_defenses = [];
+                $br->save();
+
+                return $br->id;
+            };
+
+            $msgOld = $messageService->sendBattleReportMessageToPlayer($player, $makeReport(100));
+            $msgNew = $messageService->sendBattleReportMessageToPlayer($player, $makeReport(200));
+            $msgNew->created_at = $msgOld->created_at;
+            $msgNew->save();
+
+            $gameMsgNew = GameMessageFactory::createGameMessage($msgNew);
+            $footerHtml = $gameMsgNew->getFooterDetails();
+            $this->assertStringContainsString('Plus de détails', $footerHtml);
+            $this->assertStringNotContainsString('More details', $footerHtml);
+
+            $response = $this->withSession(['locale' => 'fr'])->get('/ajax/messages/' . $msgNew->id);
+            $response->assertStatus(200);
+            $response->assertSee('Planète');
+            $response->assertSee('Collecteur');
+            $response->assertSee('Général');
+            $response->assertSee('1/2');
+            $response->assertDontSee('de Planet');
+
+            $prevResponse = $this->withSession(['locale' => 'fr'])->get('/ajax/messages/' . $msgOld->id . '?tab=fleets&subtab=combat_reports');
+            $prevResponse->assertStatus(200);
+            $prevResponse->assertSee('2/2');
+            $prevResponse->assertSee('data-messageid="' . $msgNew->id . '"', false);
+        } finally {
+            app()->setLocale($prevLocale);
+        }
     }
 }

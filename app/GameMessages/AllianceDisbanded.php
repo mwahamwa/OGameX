@@ -10,7 +10,7 @@ class AllianceDisbanded extends GameMessage
     {
         $this->key = 'alliance_disbanded';
         $this->params = ['alliance_name', 'alliance_tag'];
-        $this->tab = 'alliance';
-        $this->subtab = 'management';
+        $this->tab = 'communication';
+        $this->subtab = 'information';
     }
 }

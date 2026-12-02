@@ -265,7 +265,8 @@ class PlanetMoveService
         $fleetSpeed = $settingsService->fleetSpeedPeaceful();
         $duration = (int) max(round((35000 / 10 * sqrt($distance * 10 / $slowestSpeed) + 10) / $fleetSpeed), 1);
 
-        $now = (int) Date::now()->timestamp;
+        $dispatchMoment = Date::now();
+        $now = (int) $dispatchMoment->timestamp;
 
         // Create the fleet mission record directly (bypasses GameMission::start()).
         $mission = new FleetMission();
@@ -283,6 +284,7 @@ class PlanetMoveService
         $mission->mission_type = 4; // Deployment
         $mission->time_departure = $now;
         $mission->time_arrival = $now + $duration;
+        $mission->time_arrival_ms = (int) $dispatchMoment->valueOf() + ($duration * 1000);
         $mission->metal = 0;
         $mission->crystal = 0;
         $mission->deuterium = 0;
@@ -291,8 +293,16 @@ class PlanetMoveService
         $mission->canceled = 0;
 
         // Populate ship columns from the unit collection.
+        $customShips = [];
         foreach ($shipUnits->units as $unit) {
-            $mission->{$unit->unitObject->machine_name} = $unit->amount;
+            if ($unit->unitObject->id >= 10000 || str_starts_with($unit->unitObject->machine_name, 'custom_ship_')) {
+                $customShips[$unit->unitObject->id] = $unit->amount;
+            } else {
+                $mission->{$unit->unitObject->machine_name} = $unit->amount;
+            }
+        }
+        if (!empty($customShips)) {
+            $mission->custom_ships = $customShips;
         }
 
         $mission->save();
@@ -357,18 +367,30 @@ class PlanetMoveService
      * Process all due moves (time_arrive <= now, not canceled, not processed).
      */
     public function processDueMoves(
-        PlanetServiceFactory $planetServiceFactory,
-        DarkMatterService $darkMatterService,
-        SettingsService $settingsService,
-        BuildingQueueService $buildingQueueService,
-        ResearchQueueService $researchQueueService,
-        UnitQueueService $unitQueueService,
-        FleetMissionService $fleetMissionService,
+        PlanetServiceFactory|null $planetServiceFactory = null,
+        DarkMatterService|null $darkMatterService = null,
+        SettingsService|null $settingsService = null,
+        BuildingQueueService|null $buildingQueueService = null,
+        ResearchQueueService|null $researchQueueService = null,
+        UnitQueueService|null $unitQueueService = null,
+        FleetMissionService|null $fleetMissionService = null,
     ): void {
         $dueMoves = PlanetMove::where('time_arrive', '<=', time())
             ->where('canceled', false)
             ->where('processed', false)
             ->get();
+
+        if ($dueMoves->isEmpty()) {
+            return;
+        }
+
+        $planetServiceFactory ??= resolve(PlanetServiceFactory::class);
+        $darkMatterService ??= resolve(DarkMatterService::class);
+        $settingsService ??= resolve(SettingsService::class);
+        $buildingQueueService ??= resolve(BuildingQueueService::class);
+        $researchQueueService ??= resolve(ResearchQueueService::class);
+        $unitQueueService ??= resolve(UnitQueueService::class);
+        $fleetMissionService ??= resolve(FleetMissionService::class);
 
         foreach ($dueMoves as $move) {
             $this->processMove(
@@ -386,19 +408,24 @@ class PlanetMoveService
 
     /**
      * Calculate a simple distance between two coordinates for ship transfer duration.
+     * Uses donut wrapping against configured universe size via CoordinateDistanceCalculator.
      */
     private function calculateCoordinateDistance(Coordinate $from, Coordinate $to): int
     {
+        /** @var CoordinateDistanceCalculator $calculator */
+        $calculator = resolve(CoordinateDistanceCalculator::class);
+
         $diffGalaxy = abs($from->galaxy - $to->galaxy);
         $diffSystem = abs($from->system - $to->system);
         $diffPlanet = abs($from->position - $to->position);
 
         if ($diffGalaxy != 0) {
-            return $diffGalaxy * 20000;
+            return $calculator->getGalaxyDistance($from->galaxy, $to->galaxy) * 20000;
         }
 
         if ($diffSystem != 0) {
-            return $diffSystem * 5 * 19 + 2700;
+            $deltaSystem = max($calculator->getSystemDistance($from->system, $to->system), 1);
+            return $deltaSystem * 5 * 19 + 2700;
         }
 
         if ($diffPlanet != 0) {
