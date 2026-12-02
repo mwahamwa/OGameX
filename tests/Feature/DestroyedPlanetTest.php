@@ -776,7 +776,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
 
         // Process mission arrival
         $fleetMissionService = resolve(FleetMissionService::class);
-        $fleetMissionService->processDueMissionEventsForMission($mission);
+        $fleetMissionService->updateMission($mission);
 
         // Verify parent mission marked processed
         $mission->refresh();
@@ -799,7 +799,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
 
         // Fast forward to return mission arrival
         Date::setTestNow(Date::createFromTimestamp($returnMission->time_arrival + 1));
-        $fleetMissionService->processDueMissionEventsForMission($returnMission);
+        $fleetMissionService->updateMission($returnMission);
 
         $returnMission->refresh();
         $this->assertEquals(1, $returnMission->processed);
@@ -864,7 +864,7 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         Date::setTestNow(Date::createFromTimestamp($now + 101));
 
         $fleetMissionService = resolve(FleetMissionService::class);
-        $fleetMissionService->processDueMissionEventsForMission($mission);
+        $fleetMissionService->updateMission($mission);
 
         $mission->refresh();
         $this->assertEquals(1, $mission->processed);
@@ -873,5 +873,97 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $this->assertEquals(PlanetType::Planet->value, (int) $mission->type_to);
 
         Date::setTestNow();
+    }
+
+    /**
+     * Issue #1641: FleetMissionService::getArrivedMissionsByPlanetIds() returns missions
+     * strictly ordered chronologically by physical arrival time.
+     */
+    public function testArrivedMissionsAreOrderedChronologically(): void
+    {
+        $planet = $this->planetService;
+        $coords = $planet->getPlanetCoordinates();
+        $player = $planet->getPlayer();
+        $this->assertNotNull($player);
+
+        $now = (int) Date::now()->timestamp;
+
+        // Create 3 missions arriving at now - 30, now - 10, now - 20 (out of order in DB insertion)
+        $m1 = new FleetMission();
+        $m1->user_id = $player->getId();
+        $m1->planet_id_from = $planet->getPlanetId();
+        $m1->planet_id_to = $planet->getPlanetId();
+        $m1->galaxy_from = $coords->galaxy;
+        $m1->system_from = $coords->system;
+        $m1->position_from = $coords->position;
+        $m1->galaxy_to = $coords->galaxy;
+        $m1->system_to = $coords->system;
+        $m1->position_to = $coords->position;
+        $m1->type_from = PlanetType::Planet->value;
+        $m1->type_to = PlanetType::Planet->value;
+        $m1->mission_type = 3;
+        $m1->time_departure = $now - 100;
+        $m1->time_arrival = $now - 10; // Arrives 2nd
+        $m1->small_cargo = 1;
+        $m1->processed = 0;
+        $m1->canceled = 0;
+        $m1->save();
+
+        $m2 = new FleetMission();
+        $m2->user_id = $player->getId();
+        $m2->planet_id_from = $planet->getPlanetId();
+        $m2->planet_id_to = $planet->getPlanetId();
+        $m2->galaxy_from = $coords->galaxy;
+        $m2->system_from = $coords->system;
+        $m2->position_from = $coords->position;
+        $m2->galaxy_to = $coords->galaxy;
+        $m2->system_to = $coords->system;
+        $m2->position_to = $coords->position;
+        $m2->type_from = PlanetType::Planet->value;
+        $m2->type_to = PlanetType::Planet->value;
+        $m2->mission_type = 3;
+        $m2->time_departure = $now - 100;
+        $m2->time_arrival = $now - 30; // Arrives 1st (earliest)
+        $m2->small_cargo = 1;
+        $m2->processed = 0;
+        $m2->canceled = 0;
+        $m2->save();
+
+        $m3 = new FleetMission();
+        $m3->user_id = $player->getId();
+        $m3->planet_id_from = $planet->getPlanetId();
+        $m3->planet_id_to = $planet->getPlanetId();
+        $m3->galaxy_from = $coords->galaxy;
+        $m3->system_from = $coords->system;
+        $m3->position_from = $coords->position;
+        $m3->galaxy_to = $coords->galaxy;
+        $m3->system_to = $coords->system;
+        $m3->position_to = $coords->position;
+        $m3->type_from = PlanetType::Planet->value;
+        $m3->type_to = PlanetType::Planet->value;
+        $m3->mission_type = 3;
+        $m3->time_departure = $now - 100;
+        $m3->time_arrival = $now - 20; // Arrives between m2 and m1
+        $m3->small_cargo = 1;
+        $m3->processed = 0;
+        $m3->canceled = 0;
+        $m3->save();
+
+        $fleetMissionService = resolve(FleetMissionService::class);
+        $arrived = $fleetMissionService->getArrivedMissionsByPlanetIds([$planet->getPlanetId()]);
+
+        $arrivedIds = $arrived->pluck('id')->all();
+
+        // Must contain all 3 and in order: m2 (now - 30), m3 (now - 20), m1 (now - 10)
+        $this->assertContains($m1->id, $arrivedIds);
+        $this->assertContains($m2->id, $arrivedIds);
+        $this->assertContains($m3->id, $arrivedIds);
+
+        $posM2 = array_search($m2->id, $arrivedIds, true);
+        $posM3 = array_search($m3->id, $arrivedIds, true);
+        $posM1 = array_search($m1->id, $arrivedIds, true);
+
+        $this->assertLessThan($posM3, $posM2, 'm2 (arrival now - 30) must precede m3 (arrival now - 20)');
+        $this->assertLessThan($posM1, $posM3, 'm3 (arrival now - 20) must precede m1 (arrival now - 10)');
     }
 }
