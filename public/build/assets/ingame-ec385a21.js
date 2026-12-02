@@ -74135,24 +74135,27 @@ ogame.chat = {
         }
 
         function s(a) {
-            if (chatLoca[a] !== undefined) {
-                errorBoxNotify(LocalizationStrings.error, chatLoca[a], LocalizationStrings.ok)
+            var errorTitle = (typeof LocalizationStrings !== "undefined" && LocalizationStrings.error) ? LocalizationStrings.error : "Error";
+            var okText = (typeof LocalizationStrings !== "undefined" && LocalizationStrings.ok) ? LocalizationStrings.ok : "Ok";
+            var msgText = (typeof chatLoca !== "undefined" && chatLoca[a] !== undefined) ? chatLoca[a] : a;
+            if (typeof errorBoxNotify === "function") {
+                errorBoxNotify(errorTitle, msgText, okText);
             } else {
-                errorBoxNotify(LocalizationStrings.error, a, LocalizationStrings.ok)
+                alert(msgText);
             }
         }
 
         function p(a) {
             switch (a.status) {
-                case"NOT_AUTHORIZED":
-                    v();
+                case "NOT_AUTHORIZED":
+                    s(a.status);
                     break;
-                case"OK":
+                case "OK":
                     q(a);
                     ogame.chat.cleanupUrl();
                     break;
                 default:
-                    s(a.status)
+                    s(a.status);
             }
         }
 
