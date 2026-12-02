@@ -724,4 +724,154 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $this->assertEquals($planet->getPlanetId(), $resolvedParent->getPlanetId());
         $this->assertTrue($resolvedParent->isDestroyed());
     }
+
+    /**
+     * Issue #1639: Foreign fleets arriving at a moon abandoned/destroyed mid-flight
+     * do not battle, do not crash the attacker, and return home untouched with cargo and ships.
+     */
+    public function testForeignAttackArrivingAtDestroyedMoonReturnsUntouchedWithoutBattleOrCrash(): void
+    {
+        $defenderMoon = $this->createForeignMoon();
+        $moonCoords = $defenderMoon->getPlanetCoordinates();
+        $moonId = $defenderMoon->getPlanetId();
+
+        // Attacker is $this->planetService
+        $attackerPlanet = $this->planetService;
+        $attackerCoords = $attackerPlanet->getPlanetCoordinates();
+        $attackerPlayer = $attackerPlanet->getPlayer();
+        $this->assertNotNull($attackerPlayer);
+
+        // Dispatch attack from attacker to defender moon
+        $now = (int) Date::now()->timestamp;
+        $mission = new FleetMission();
+        $mission->user_id = $attackerPlayer->getId();
+        $mission->planet_id_from = $attackerPlanet->getPlanetId();
+        $mission->planet_id_to = $moonId;
+        $mission->galaxy_from = $attackerCoords->galaxy;
+        $mission->system_from = $attackerCoords->system;
+        $mission->position_from = $attackerCoords->position;
+        $mission->galaxy_to = $moonCoords->galaxy;
+        $mission->system_to = $moonCoords->system;
+        $mission->position_to = $moonCoords->position;
+        $mission->type_from = PlanetType::Planet->value;
+        $mission->type_to = PlanetType::Moon->value;
+        $mission->mission_type = 1; // Attack
+        $mission->time_departure = $now;
+        $mission->time_arrival = $now + 100;
+        $mission->battlecruiser = 5;
+        $mission->metal = 1000;
+        $mission->crystal = 500;
+        $mission->deuterium = 0;
+        $mission->processed = 0;
+        $mission->processed_hold = 0;
+        $mission->canceled = 0;
+        $mission->save();
+
+        // Now defender abandons / destroys the moon mid-flight
+        $defenderMoon->markAsDestroyed();
+        $this->assertTrue($defenderMoon->isDestroyed());
+
+        // Fast forward time past arrival
+        Date::setTestNow(Date::createFromTimestamp($now + 101));
+
+        // Process mission arrival
+        $fleetMissionService = resolve(FleetMissionService::class);
+        $fleetMissionService->processDueMissionEventsForMission($mission);
+
+        // Verify parent mission marked processed
+        $mission->refresh();
+        $this->assertEquals(1, $mission->processed);
+
+        // Verify NO battle report was created
+        $battleReportCount = BattleReport::where('planet_galaxy', $moonCoords->galaxy)
+            ->where('planet_system', $moonCoords->system)
+            ->where('planet_position', $moonCoords->position)
+            ->count();
+        $this->assertEquals(0, $battleReportCount, 'No battle report should be created for arriving at a destroyed moon');
+
+        // Verify return mission was created
+        $returnMission = FleetMission::where('parent_id', $mission->id)->first();
+        $this->assertNotNull($returnMission, 'Return mission must be created for foreign fleet');
+        $this->assertEquals(5, $returnMission->battlecruiser);
+        $this->assertEquals(1000, $returnMission->metal);
+        $this->assertEquals(500, $returnMission->crystal);
+        $this->assertEquals($attackerPlanet->getPlanetId(), $returnMission->planet_id_to);
+
+        // Fast forward to return mission arrival
+        Date::setTestNow(Date::createFromTimestamp($returnMission->time_arrival + 1));
+        $fleetMissionService->processDueMissionEventsForMission($returnMission);
+
+        $returnMission->refresh();
+        $this->assertEquals(1, $returnMission->processed);
+
+        // Clean up test now
+        Date::setTestNow();
+    }
+
+    /**
+     * Issue #1639: Own fleet heading to destroyed moon redirects to parent planet.
+     */
+    public function testOwnFleetArrivingAtDestroyedMoonRedirectsToParentPlanet(): void
+    {
+        $this->assertNotNull($this->secondPlanetService);
+        $parentPlanet = $this->secondPlanetService;
+
+        $planetServiceFactory = resolve(PlanetServiceFactory::class);
+        $moon = $planetServiceFactory->createMoonForPlanet($parentPlanet, 2000000, 20);
+        $this->assertNotNull($moon);
+        $moonCoords = $moon->getPlanetCoordinates();
+        $moonId = $moon->getPlanetId();
+
+        $player = $parentPlanet->getPlayer();
+        $this->assertNotNull($player);
+
+        // Dispatch transport from main planet to moon
+        $now = (int) Date::now()->timestamp;
+        $mission = new FleetMission();
+        $mission->user_id = $player->getId();
+        $mission->planet_id_from = $this->planetService->getPlanetId();
+        $mission->planet_id_to = $moonId;
+        $mission->galaxy_from = $this->planetService->getPlanetCoordinates()->galaxy;
+        $mission->system_from = $this->planetService->getPlanetCoordinates()->system;
+        $mission->position_from = $this->planetService->getPlanetCoordinates()->position;
+        $mission->galaxy_to = $moonCoords->galaxy;
+        $mission->system_to = $moonCoords->system;
+        $mission->position_to = $moonCoords->position;
+        $mission->type_from = PlanetType::Planet->value;
+        $mission->type_to = PlanetType::Moon->value;
+        $mission->mission_type = 3; // Transport
+        $mission->time_departure = $now;
+        $mission->time_arrival = $now + 100;
+        $mission->small_cargo = 2;
+        $mission->metal = 5000;
+        $mission->crystal = 2000;
+        $mission->deuterium = 0;
+        $mission->processed = 0;
+        $mission->processed_hold = 0;
+        $mission->canceled = 0;
+        $mission->save();
+
+        // Moon is destroyed
+        $moon->markAsDestroyed();
+        $this->assertTrue($moon->isDestroyed());
+
+        // Refresh mission object to reflect destination redirection to parent planet
+        $mission->refresh();
+        $this->assertEquals($parentPlanet->getPlanetId(), $mission->planet_id_to);
+        $this->assertEquals(PlanetType::Planet->value, (int) $mission->type_to);
+
+        // Fast forward time past arrival
+        Date::setTestNow(Date::createFromTimestamp($now + 101));
+
+        $fleetMissionService = resolve(FleetMissionService::class);
+        $fleetMissionService->processDueMissionEventsForMission($mission);
+
+        $mission->refresh();
+        $this->assertEquals(1, $mission->processed);
+        // Destination redirected to parent planet
+        $this->assertEquals($parentPlanet->getPlanetId(), $mission->planet_id_to);
+        $this->assertEquals(PlanetType::Planet->value, (int) $mission->type_to);
+
+        Date::setTestNow();
+    }
 }
