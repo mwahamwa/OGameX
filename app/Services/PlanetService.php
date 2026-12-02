@@ -2271,9 +2271,14 @@ class PlanetService
         // and basic income is unaffected by production factor
         $building_production_total = new Resources();
 
+        $fusion_deuterium = 0.0;
         foreach (ObjectService::getGameObjectsWithProduction() as $object) {
             // Retrieve all game objects that have production values.
             $production = $this->getObjectProduction($object->machine_name, null, true);
+
+            if ($object->machine_name === 'fusion_plant') {
+                $fusion_deuterium = $production->deuterium->get();
+            }
 
             if ($production->energy->get() > 0) {
                 $energy_production_total += $production->energy->get();
@@ -2324,8 +2329,12 @@ class PlanetService
 
         // multiply() applies the multiplier to energy, which should not be altered
         $total_energy = $building_production_total->energy->get();
+
+        // Issue #1661: Fusion plant deuterium consumption must NOT be reduced by production factor.
+        $mine_deuterium = $building_production_total->deuterium->get() - $fusion_deuterium;
         $building_production_total->multiply($production_factor);
         $building_production_total->energy->set($total_energy);
+        $building_production_total->deuterium->set(($mine_deuterium * $production_factor) + $fusion_deuterium);
 
         // add to $total_production, which contains the basic income
         $production_total->add($building_production_total);
@@ -2376,7 +2385,10 @@ class PlanetService
         $object->production->characterClassService = app(CharacterClassService::class);
         $object->production->universe_speed = $this->settingsService->economySpeed();
 
-        return $object->production->calculate($object_level, $resource_production_factor * $building_percentage);
+        // The production factor is passed separately from the building percentage
+        // because it only reduces the resource output. Energy production and
+        // consumption are always calculated at their nominal value.
+        return $object->production->calculate($object_level, $building_percentage, $resource_production_factor);
     }
 
     /**
