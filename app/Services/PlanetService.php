@@ -1627,13 +1627,23 @@ class PlanetService
             return null;
         }
 
+        // Fast-path: if player and planets list is already loaded for this player, look in-memory
+        $player = $this->getPlayer();
+        if ($player !== null && isset($player->planets)) {
+            $parentPlanet = $player->planets->getPlanetByCoordinates($this->getPlanetCoordinates());
+            if ($parentPlanet !== null) {
+                return $parentPlanet;
+            }
+        }
+
         // Get the planet at the same coordinates
         $planetServiceFactory = resolve(PlanetServiceFactory::class);
+
         return $planetServiceFactory->makePlanetForCoordinate($this->getPlanetCoordinates());
     }
 
     /**
-     * Returns true if the planet has a moon, false otherwise.
+     * Returns true if the moon has a parent planet, false otherwise.
      *
      * @return bool
      */
@@ -1649,13 +1659,15 @@ class PlanetService
             throw new RuntimeException('Planet has no owner.');
         }
 
-        // Access all players planets and see if there is a moon with the same coordinates
-        // as this planet.
+        // Fast-path: check player's active planet list
         if ($player->planets->getPlanetByCoordinates($this->getPlanetCoordinates()) !== null) {
             return true;
         }
 
-        return false;
+        // Look up by coordinates via PlanetServiceFactory so destroyed/abandoned parent planets still resolve
+        $planetServiceFactory = resolve(PlanetServiceFactory::class);
+
+        return $planetServiceFactory->makePlanetForCoordinate($this->getPlanetCoordinates()) !== null;
     }
 
     /**
@@ -1670,13 +1682,20 @@ class PlanetService
             throw new RuntimeException('Planet has no owner.');
         }
 
-        $moon = $player->planets->getPlanetByCoordinates($this->getPlanetCoordinates());
+        // Fast-path: check player's active planet list
+        $planet = $player->planets->getPlanetByCoordinates($this->getPlanetCoordinates());
 
-        if ($moon === null) {
+        if ($planet === null) {
+            // Look up by coordinates via PlanetServiceFactory so destroyed/abandoned parent planets still resolve
+            $planetServiceFactory = resolve(PlanetServiceFactory::class);
+            $planet = $planetServiceFactory->makePlanetForCoordinate($this->getPlanetCoordinates());
+        }
+
+        if ($planet === null) {
             throw new RuntimeException('No planet found for this moon.');
         }
 
-        return $moon;
+        return $planet;
     }
 
     /**

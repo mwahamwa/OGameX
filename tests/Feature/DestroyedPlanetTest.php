@@ -696,4 +696,32 @@ class DestroyedPlanetTest extends IsolatedAccountTestCase
         $this->expectExceptionMessage('Cannot abandon planet with active fleet missions.');
         $abandonedPlanet->markAsDestroyed();
     }
+
+    /**
+     * Issue #1640: Moon resolves parent planet through PlanetServiceFactory even when parent is destroyed/abandoned.
+     */
+    public function testMoonResolvesParentPlanetEvenWhenParentIsDestroyed(): void
+    {
+        $this->assertNotNull($this->secondPlanetService);
+        $planet = $this->secondPlanetService;
+        $planetServiceFactory = resolve(PlanetServiceFactory::class);
+
+        // Create moon for the second planet
+        $moon = $planetServiceFactory->createMoonForPlanet($planet, 2000000, 20);
+        $this->assertNotNull($moon);
+
+        // Before abandon: moon has parent planet
+        $this->assertTrue($moon->hasPlanet());
+        $this->assertEquals($planet->getPlanetId(), $moon->planet()->getPlanetId());
+
+        // Abandon/destroy the parent planet
+        $planet->markAsDestroyed();
+        $this->assertTrue($planet->isDestroyed());
+
+        // After abandon: moon still resolves parent planet and hasPlanet() returns true
+        $this->assertTrue($moon->hasPlanet());
+        $resolvedParent = $moon->planet();
+        $this->assertEquals($planet->getPlanetId(), $resolvedParent->getPlanetId());
+        $this->assertTrue($resolvedParent->isDestroyed());
+    }
 }
