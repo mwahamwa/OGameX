@@ -580,4 +580,54 @@ class ChatTest extends IsolatedAccountTestCase
         $this->assertArrayHasKey('chatItems', $data);
         $this->assertCount(4, $data['chatItemsByDateAsc']);
     }
+
+    /**
+     * Issue #1644: Non-member cannot load alliance chat history via pagination (load more).
+     */
+    public function testNonMemberCannotLoadMoreAllianceMessages(): void
+    {
+        $allianceService = resolve(AllianceService::class);
+        $owner = User::factory()->create();
+        $alliance = $allianceService->createAlliance(
+            $owner->id,
+            'NO' . substr(md5(uniqid((string) mt_rand(), true)), 0, 5),
+            'SecretAlliance ' . substr(md5(uniqid((string) mt_rand(), true)), 0, 6)
+        );
+
+        $chatService = resolve(ChatService::class);
+        $message = $chatService->sendAllianceMessage($owner->id, $alliance->id, 'Top secret plans');
+
+        // Current user is not in this alliance, attempts to paginate messages
+        $response = $this->post('/chat/more', [
+            'associationId' => $alliance->id,
+            'beforeId' => $message->id + 1,
+        ]);
+
+        $response->assertStatus(200);
+        $response->assertJson(['status' => 'NOT_AUTHORIZED']);
+    }
+
+    /**
+     * Issue #1644: Member can load alliance chat history via pagination (load more).
+     */
+    public function testMemberCanLoadMoreAllianceMessages(): void
+    {
+        $alliance = $this->createAllianceForCurrentUser();
+        $chatService = resolve(ChatService::class);
+
+        $messages = [];
+        for ($i = 1; $i <= 5; $i++) {
+            $messages[] = $chatService->sendAllianceMessage($this->currentUserId, $alliance->id, "Alliance Msg $i");
+        }
+
+        $response = $this->post('/chat/more', [
+            'associationId' => $alliance->id,
+            'beforeId' => $messages[4]->id,
+        ]);
+
+        $response->assertStatus(200);
+        $data = $response->json();
+        $this->assertArrayHasKey('chatItems', $data);
+        $this->assertCount(4, $data['chatItemsByDateAsc']);
+    }
 }
