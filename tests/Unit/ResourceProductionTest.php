@@ -575,4 +575,40 @@ class ResourceProductionTest extends UnitTestCase
         $this->assertEqualsWithDelta($expectedExact, $actualIndex->mine->metal->get(), 0.0001, 'Mine output should use exact float ratio');
         $this->assertGreaterThan($wrongTruncated, $actualIndex->mine->metal->get(), 'Mine output should be higher than truncated percentage output');
     }
+
+    /**
+     * Test Issue #1661: Fusion reactor deuterium consumption is not reduced by energy shortage production factor.
+     */
+    public function testFusionReactorDeuteriumConsumptionNotReducedByProductionFactor(): void
+    {
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 1);
+
+        $this->createAndSetUserTechModel([
+            'energy_technology' => 5,
+        ]);
+
+        // Fusion reactor level 5 consumes deuterium: -10 * 5 * (1.1^5) = -80.5255...
+        // Solar plant level 5 provides some energy, but metal mine level 15 consumes much more energy -> energy deficit
+        $this->createAndSetPlanetModel([
+            'planet' => 5,
+            'metal_mine' => 15,
+            'metal_mine_percent' => 10,
+            'solar_plant' => 5,
+            'solar_plant_percent' => 10,
+            'fusion_plant' => 5,
+            'fusion_plant_percent' => 10,
+            'deuterium' => 100000,
+        ]);
+
+        $productionFactorRatio = $this->planetService->getResourceProductionFactorRatio();
+        $this->assertLessThan(1.0, $productionFactorRatio, 'Planet should be in an energy deficit');
+
+        $fusionNominal = $this->planetService->getObjectProduction('fusion_plant', 5, true);
+        $fusionActual = $this->planetService->getObjectProduction('fusion_plant', 5, false);
+
+        // Negative deuterium consumption must NOT be reduced by production factor
+        $this->assertEquals($fusionNominal->deuterium->get(), $fusionActual->deuterium->get(), 'Fusion reactor deuterium consumption must not be reduced by production factor');
+        $this->assertLessThan(0, $fusionActual->deuterium->get(), 'Fusion reactor deuterium consumption must be negative');
+    }
 }
