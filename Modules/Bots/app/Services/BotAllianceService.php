@@ -1,0 +1,419 @@
+<?php
+
+namespace Modules\Bots\Services;
+
+use Exception;
+use Illuminate\Support\Facades\Log;
+use OGame\Models\Alliance;
+use OGame\Models\AllianceApplication;
+use OGame\Models\AllianceMember;
+use OGame\Models\AllianceRank;
+use OGame\Models\User;
+use OGame\Services\AllianceJumpBeaconService;
+use OGame\Services\AllianceService;
+use OGame\Services\AllianceWarService;
+use OGame\Services\PlayerService;
+use Throwable;
+
+class BotAllianceService
+{
+    /**
+     * Maximum members allowed per bot alliance to avoid monolithic clustering.
+     */
+    public const MAX_MEMBERS_PER_ALLIANCE = 6;
+
+    /**
+     * Templates for dynamically creating diverse, multi-profile bot alliances.
+     *
+     * @var array<int, array{tag: string, name: string, description: string}>
+     */
+    public const ALLIANCE_TEMPLATES = [
+        ['tag' => 'NOVA', 'name' => 'Syndicat Stellaire Nova', 'description' => 'Corporation de logistique minière et de défense spatiale.'],
+        ['tag' => 'TITAN', 'name' => 'Légion des Titans', 'description' => 'Force d\'assaut combinée et de sécurisation des routes commerciales.'],
+        ['tag' => 'NEXUS', 'name' => 'Nexus Scientifique', 'description' => 'Avant-garde technologique, recherche et consortium industriel.'],
+        ['tag' => 'APEX', 'name' => 'Coalition Apex', 'description' => 'Alliance polyvalente unissant mineurs, chercheurs et stratèges.'],
+        ['tag' => 'ORION', 'name' => 'Fédération d\'Orion', 'description' => 'Pacte de protection mutuelle et d\'expansion économique.'],
+        ['tag' => 'VORTEX', 'name' => 'Consortium Vortex', 'description' => 'Organisation de commerce lourd et d\'escadre rapide.'],
+        ['tag' => 'AETHER', 'name' => 'Alliance Aether', 'description' => 'Pionniers de la recherche spatiale et de la colonisation.'],
+        ['tag' => 'ECLIPSE', 'name' => 'Ordre de l\'Éclipse', 'description' => 'Flotte tactique avancée et gestionnaires de ressources.'],
+    ];
+
+    /**
+     * Configuration des factions d'alliances par profil de bot.
+     *
+     * @var array<string, array{tag: string, name: string, description: string}>
+     */
+    public const FACTION_CONFIG = [
+        'MINEUR' => [
+            'tag' => 'MINE',
+            'name' => 'Cartel Minier Galactique',
+            'description' => 'Alliance pacifique des maîtres de l\'extraction et de la logistique minière.',
+        ],
+        'SCIENTIFIQUE' => [
+            'tag' => 'SCI',
+            'name' => 'Union Scientifique Stellaire',
+            'description' => 'Fédération de recherche technologique et d\'exploration spatiale avancée.',
+        ],
+        'RAIDEUR' => [
+            'tag' => 'RAID',
+            'name' => 'Corsaires de l\'Ombre',
+            'description' => 'Flotte de combat d\'élite et de frappes chirurgicales.',
+        ],
+        'EQUILIBRE' => [
+            'tag' => 'FED',
+            'name' => 'Fédération Spatiale Unie',
+            'description' => 'Coalition des mondes unis pour la prospérité et la sécurité commune.',
+        ],
+    ];
+
+    public function __construct(
+        private AllianceService $allianceService,
+        private AllianceWarService $allianceWarService,
+        private AllianceJumpBeaconService $jumpBeaconService
+    ) {
+    }
+
+    /**
+     * Traite la gestion diplomatique et d'alliance d'un bot.
+     *
+     * @param PlayerService $player
+     * @param string $profile
+     * @param (callable(string): void)|null $logger
+     * @return void
+     */
+    public function processBotAlliance(PlayerService $player, string $profile, callable|null $logger = null): void
+    {
+        try {
+            $user = $player->getUser();
+            if ($user->id === 0) {
+                return;
+            }
+
+            // 1. Si le bot n'a pas d'alliance, chercher ou fonder une alliance équilibrée
+            if ($user->alliance_id === null) {
+                $this->joinOrCreateFactionAlliance($player, $profile, $logger);
+                return;
+            }
+
+            $alliance = Alliance::find((int) $user->alliance_id);
+            if ($alliance === null) {
+                return;
+            }
+
+            // 2. Si le bot est membre ou fondateur d'une alliance, gérer les candidatures
+            $this->manageAllianceApplications($player, $alliance, $logger);
+
+            // 3. Gérer les guerres et la diplomatie d'alliance
+            $this->manageWarsAndDiplomacy($player, $alliance, $profile, $logger);
+
+            // 4. Déployer des balises de saut sur les lunes/planètes clés
+            $this->manageJumpBeacons($player, $alliance, $logger);
+        } catch (Throwable $e) {
+            $this->logJson('BOT_ALLIANCE_ERROR', [
+                'bot_id' => $player->getId(),
+                'profile' => $profile,
+            ], $e);
+        }
+    }
+
+    /**
+     * Recherche une alliance équilibrée à rejoindre ou en fonde une nouvelle.
+     * Les bots ne sont plus tous regroupés par faction identique, mais forment des coalitions mixtes.
+     *
+     * @param PlayerService $player
+     * @param string $profile
+     * @param (callable(string): void)|null $logger
+     * @return void
+     */
+    private function joinOrCreateFactionAlliance(PlayerService $player, string $profile, callable|null $logger = null): void
+    {
+        // Vérifier si une candidature est déjà en cours pour ce joueur
+        $hasAnyPending = AllianceApplication::where('user_id', $player->getId())
+            ->where('status', AllianceApplication::STATUS_PENDING)
+            ->exists();
+
+        if ($hasAnyPending) {
+            return;
+        }
+
+        $faction = self::FACTION_CONFIG[$profile] ?? self::FACTION_CONFIG['EQUILIBRE'];
+        $factionAlliance = Alliance::where('alliance_tag', $faction['tag'])
+            ->whereIn('founder_user_id', User::where('is_bot', true)->select('id'))
+            ->with('members.user')
+            ->first();
+
+        // 1. Si l'alliance de référence pour cette faction n'existe pas du tout, la fonder
+        if ($factionAlliance === null) {
+            $this->createAllianceFromTemplate($player, $faction, $profile, $logger);
+            return;
+        }
+
+        // 2. Si l'alliance de faction a de la place et moins de 2 membres de ce profil, postuler en priorité
+        $factionSameProfileCount = 0;
+        foreach ($factionAlliance->members as $member) {
+            if ($member->user && ($member->user->bot_profile ?? 'EQUILIBRE') === $profile) {
+                $factionSameProfileCount++;
+            }
+        }
+
+        if ($factionAlliance->is_open && $factionAlliance->members->count() < self::MAX_MEMBERS_PER_ALLIANCE && $factionSameProfileCount < 2) {
+            try {
+                $this->allianceService->applyToAlliance(
+                    userId: $player->getId(),
+                    allianceId: $factionAlliance->id,
+                    message: "Candidature du bot {$player->getUsername()} (Spécialité : {$profile}) à l'alliance [{$factionAlliance->alliance_tag}]."
+                );
+                if ($logger) {
+                    $logger("   🤝 [Alliance] Candidature déposée auprès de [{$factionAlliance->alliance_tag}] {$factionAlliance->alliance_name} (Membres : {$factionAlliance->members->count()}/" . self::MAX_MEMBERS_PER_ALLIANCE . ")");
+                }
+                return;
+            } catch (Exception $e) {
+                $this->logJson('BOT_ALLIANCE_APPLY_FAILED', ['alliance_tag' => $factionAlliance->alliance_tag], $e);
+            }
+        }
+
+        // 3. Sinon (alliance de faction saturée en profil ou pleine), chercher une alliance ouverte fondée par un bot
+        $candidates = Alliance::where('is_open', true)
+            ->whereIn('founder_user_id', User::where('is_bot', true)->select('id'))
+            ->withCount('members')
+            ->having('members_count', '<', self::MAX_MEMBERS_PER_ALLIANCE)
+            ->with(['members.user'])
+            ->get();
+
+        // Filtrer et trier pour favoriser la mixité : max 2 membres du même profil par alliance
+        $eligible = $candidates->filter(function (Alliance $alliance) use ($profile) {
+            $sameProfileCount = 0;
+            foreach ($alliance->members as $member) {
+                if ($member->user && ($member->user->bot_profile ?? 'EQUILIBRE') === $profile) {
+                    $sameProfileCount++;
+                }
+            }
+            return $sameProfileCount < 2;
+        });
+
+        if ($eligible->isNotEmpty()) {
+            $sorted = $eligible->sortBy(function (Alliance $alliance) use ($profile) {
+                $sameProfileCount = 0;
+                foreach ($alliance->members as $member) {
+                    if ($member->user && ($member->user->bot_profile ?? 'EQUILIBRE') === $profile) {
+                        $sameProfileCount++;
+                    }
+                }
+                return ($sameProfileCount * 10) + $alliance->members_count;
+            });
+
+            /** @var Alliance $bestAlliance */
+            $bestAlliance = $sorted->first();
+
+            try {
+                $this->allianceService->applyToAlliance(
+                    userId: $player->getId(),
+                    allianceId: $bestAlliance->id,
+                    message: "Candidature du bot {$player->getUsername()} (Spécialité : {$profile}) à l'alliance [{$bestAlliance->alliance_tag}]."
+                );
+                if ($logger) {
+                    $logger("   🤝 [Alliance] Candidature déposée auprès de [{$bestAlliance->alliance_tag}] {$bestAlliance->alliance_name} (Membres : {$bestAlliance->members_count}/" . self::MAX_MEMBERS_PER_ALLIANCE . ")");
+                }
+                return;
+            } catch (Exception $e) {
+                $this->logJson('BOT_ALLIANCE_APPLY_FAILED', ['alliance_tag' => $bestAlliance->alliance_tag], $e);
+            }
+        }
+
+        // 3. Si aucune alliance ouverte avec de la place ou profil saturé, fonder une nouvelle alliance
+        $chosenTemplate = null;
+        foreach (self::ALLIANCE_TEMPLATES as $tpl) {
+            if (!Alliance::where('alliance_tag', $tpl['tag'])->exists()) {
+                $chosenTemplate = $tpl;
+                break;
+            }
+        }
+
+        if ($chosenTemplate === null) {
+            $baseTpl = self::ALLIANCE_TEMPLATES[array_rand(self::ALLIANCE_TEMPLATES)];
+            $suffix = Alliance::where('alliance_tag', 'LIKE', $baseTpl['tag'] . '%')->count() + 1;
+            $chosenTemplate = [
+                'tag' => $baseTpl['tag'] . $suffix,
+                'name' => "{$baseTpl['name']} #{$suffix}",
+                'description' => $baseTpl['description'],
+            ];
+        }
+
+        $this->createAllianceFromTemplate($player, $chosenTemplate, $profile, $logger);
+    }
+
+    /**
+     * Fonde une nouvelle alliance à partir d'un template.
+     *
+     * @param PlayerService $player
+     * @param array{tag: string, name: string, description: string} $template
+     * @param string $profile
+     * @param (callable(string): void)|null $logger
+     * @return void
+     */
+    private function createAllianceFromTemplate(PlayerService $player, array $template, string $profile, callable|null $logger = null): void
+    {
+        try {
+            $alliance = $this->allianceService->createAlliance(
+                userId: $player->getId(),
+                tag: $template['tag'],
+                name: $template['name']
+            );
+
+            $alliance->external_text = $template['description'];
+            $alliance->is_open = true;
+            $alliance->save();
+
+            $player->getUser()->alliance_id = $alliance->id;
+
+            if ($logger) {
+                $logger("   👑 [Alliance] Fondation de [{$template['tag']}] {$template['name']} par {$player->getUsername()} (Spécialité : {$profile}) !");
+            }
+        } catch (Exception $e) {
+            $this->logJson('BOT_ALLIANCE_CREATE_FAILED', ['alliance_tag' => $template['tag']], $e);
+        }
+    }
+
+    /**
+     * Évalue et accepte les candidatures reçues par l'alliance.
+     *
+     * @param PlayerService $player
+     * @param Alliance $alliance
+     * @param (callable(string): void)|null $logger
+     * @return void
+     */
+    private function manageAllianceApplications(PlayerService $player, Alliance $alliance, callable|null $logger = null): void
+    {
+        $allianceId = $alliance->id;
+        $member = $this->allianceService->getAllianceMember($allianceId, $player->getId());
+        if (!$member || !$member->hasPermission(AllianceRank::PERMISSION_EDIT_APPLICATIONS)) {
+            return;
+        }
+
+        $pendingApplications = $this->allianceService->getPendingApplications($allianceId);
+        $currentMemberCount = AllianceMember::where('alliance_id', $allianceId)->count();
+
+        foreach ($pendingApplications as $application) {
+            try {
+                $applicant = User::find($application->user_id);
+                if ($applicant === null || $applicant->alliance_id !== null) {
+                    $this->allianceService->rejectApplication($application->id, $player->getId());
+                    continue;
+                }
+
+                if ($currentMemberCount >= self::MAX_MEMBERS_PER_ALLIANCE) {
+                    if ($alliance->is_open) {
+                        $alliance->is_open = false;
+                        $alliance->save();
+                    }
+                    $this->allianceService->rejectApplication($application->id, $player->getId());
+                    continue;
+                }
+
+                $this->allianceService->acceptApplication($application->id, $player->getId());
+                $currentMemberCount++;
+
+                if ($currentMemberCount >= self::MAX_MEMBERS_PER_ALLIANCE) {
+                    $alliance->is_open = false;
+                    $alliance->save();
+                }
+
+                if ($logger) {
+                    $logger("   ✅ [Alliance] Candidature de {$applicant->username} acceptée dans l'alliance ({$currentMemberCount}/" . self::MAX_MEMBERS_PER_ALLIANCE . ").");
+                }
+            } catch (Exception $e) {
+                $this->logJson('BOT_APPLICATION_ACCEPT_FAILED', ['application_id' => $application->id], $e);
+            }
+        }
+    }
+
+    /**
+     * Gère les déclarations de guerre et les propositions de trêve pour les bots.
+     */
+    private function manageWarsAndDiplomacy(PlayerService $player, Alliance $alliance, string $profile, callable|null $logger = null): void
+    {
+        $allianceId = $alliance->id;
+        $activeWars = $this->allianceWarService->getActiveWarsForAlliance($allianceId);
+
+        // Si le bot est en guerre et subit un déséquilibre massif de pertes (> 5x), demander le cessez-le-feu
+        foreach ($activeWars as $war) {
+            $isAttacker = $war->attacker_alliance_id === $allianceId;
+            $myDamage = $isAttacker ? $war->attacker_damage_points : $war->defender_damage_points;
+            $enemyDamage = $isAttacker ? $war->defender_damage_points : $war->attacker_damage_points;
+
+            if ($war->status === 'active' && $enemyDamage > ($myDamage * 5 + 500000)) {
+                $this->allianceWarService->requestCeasefire($war, $alliance);
+                if ($logger) {
+                    $logger("   🏳️ [Guerre] L'alliance [{$alliance->alliance_tag}] demande un cessez-le-feu (pertes élevées).");
+                }
+            } elseif (
+                ($isAttacker && $war->status === 'ceasefire_requested_by_defender') ||
+                (!$isAttacker && $war->status === 'ceasefire_requested_by_attacker')
+            ) {
+                $this->allianceWarService->requestCeasefire($war, $alliance);
+                if ($logger) {
+                    $logger("   🤝 [Guerre] L'alliance [{$alliance->alliance_tag}] accepte le traité de paix.");
+                }
+            }
+        }
+
+        // Pour les alliances de pillards/raideurs : si aucune guerre active et présence d'une alliance rivale
+        if ($profile === 'RAIDEUR' && $activeWars->isEmpty() && $alliance->founder_user_id === $player->getId()) {
+            $rivalAlliance = Alliance::where('id', '!=', $allianceId)->inRandomOrder()->first();
+            if ($rivalAlliance !== null) {
+                $this->allianceWarService->declareWar($alliance, $rivalAlliance, 'Déclaration de raid stratégique et de domination galactique.');
+                if ($logger) {
+                    $logger("   ⚔️ [Guerre] L'alliance [{$alliance->alliance_tag}] a déclaré la guerre à [{$rivalAlliance->alliance_tag}] !");
+                }
+            }
+        }
+    }
+
+    /**
+     * Déploie et maintient les balises de saut d'alliance sur les planètes / lunes des bots.
+     */
+    private function manageJumpBeacons(PlayerService $player, Alliance $alliance, callable|null $logger = null): void
+    {
+        $planets = $player->planets->all();
+        foreach ($planets as $planet) {
+            if ($planet->getPlanetCoordinates()->system % 10 !== 0) {
+                continue;
+            }
+
+            // Déployer une balise de saut si aucune balise n'existe sur la planète
+            $existingBeacon = $this->jumpBeaconService->getBeaconForPlanet($planet->getPlanetId());
+            if ($existingBeacon === null) {
+                $this->jumpBeaconService->deployBeacon($planet, $alliance, 1);
+                if ($logger) {
+                    $logger("   🛰️ [Balise] Balise de saut d'alliance déployée en [{$planet->getPlanetCoordinates()->asString()}].");
+                }
+            }
+        }
+    }
+
+    /**
+     * @param string $eventType
+     * @param array<string, mixed> $data
+     * @param Throwable|null $exception
+     * @return void
+     */
+    private function logJson(string $eventType, array $data, Throwable|null $exception = null): void
+    {
+        $logEntry = array_merge([
+            'timestamp' => now()->format('Y-m-d H:i:s'),
+            'event' => $eventType,
+        ], $data);
+
+        if ($exception !== null) {
+            $logEntry['exception'] = [
+                'class' => get_class($exception),
+                'message' => $exception->getMessage(),
+            ];
+        }
+
+        $json = json_encode($logEntry, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($json !== false) {
+            Log::channel('bots')->info($json);
+        }
+    }
+}

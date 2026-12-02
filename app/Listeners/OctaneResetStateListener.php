@@ -2,6 +2,10 @@
 
 namespace OGame\Listeners;
 
+use Modules\Bots\Services\BotAiFfiService;
+use Modules\Bots\Services\BotCombatService;
+use Modules\Bots\Services\BotFleetsaveService;
+use Modules\Bots\Services\BotThreatAdaptationService;
 use Modules\GalacticEvents\Services\GalaxyAnomalyService;
 use Modules\ProjectOrion\Services\ControlCenterService;
 use Modules\ProjectOrion\Services\LithiumService;
@@ -44,10 +48,22 @@ class OctaneResetStateListener
         // 3. Clear in-memory static caches
         AllianceJumpBeaconService::clearCache();
         LifeformService::clearCache();
+        if (app()->bound(BotThreatAdaptationService::class)) {
+            BotThreatAdaptationService::clearCache();
+        }
         BuildingQueueService::clearCache();
         UnitQueueService::clearCache();
         ResearchQueueService::clearCache();
         PlayerService::clearFleetSlotCache();
+        if (app()->bound(BotCombatService::class)) {
+            BotCombatService::clearCache();
+        }
+        if (class_exists(BotFleetsaveService::class)) {
+            BotFleetsaveService::clearCache();
+        }
+        if (class_exists(BotAiFfiService::class)) {
+            BotAiFfiService::clearCache();
+        }
         if (app()->bound(ControlCenterService::class)) {
             ControlCenterService::clearCache();
         }

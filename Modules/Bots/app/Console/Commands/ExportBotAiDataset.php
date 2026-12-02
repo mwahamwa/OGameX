@@ -1,0 +1,517 @@
+<?php
+
+namespace Modules\Bots\Console\Commands;
+
+use Illuminate\Console\Attributes\Description;
+use Illuminate\Console\Attributes\Signature;
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Modules\Bots\Services\BotAiFfiService;
+use Modules\Bots\Services\BotAiTrajectoryLogger;
+use Modules\Bots\Services\BotContext;
+use Modules\Bots\Services\BotTechTreePlanner;
+use Modules\Bots\Services\BotThreatAdaptationService;
+use Modules\Bots\Services\BotTurnService;
+use Modules\Bots\Services\DynamicDecisionEngine;
+use OGame\Factories\PlayerServiceFactory;
+use OGame\Models\User;
+use Throwable;
+
+/**
+ * Exports anonymized OGameX macro & tactical telemetry for Phase 19 Colab training.
+ */
+#[Description('Export anonymized bot states and battle outcomes to compact JSONL(.gz) for Colab Bot AI v3 training.')]
+#[Signature('bot:export-ai-dataset
+        {--output= : Output path (defaults to storage/app/bot_ai/dataset.jsonl.gz)}
+        {--limit-bots=1000 : Maximum number of bot accounts to sample}
+        {--limit-battles=150000 : Maximum number of battle reports to sample}
+        {--limit-trajectories=1000000 : Maximum logged RL transitions to include}
+        {--plain : Write uncompressed .jsonl instead of .jsonl.gz}')]
+class ExportBotAiDataset extends Command
+{
+    public function handle(
+        PlayerServiceFactory $playerServiceFactory,
+        BotTurnService $botTurnService,
+        BotAiFfiService $botAiFfiService,
+        BotAiTrajectoryLogger $trajectoryLogger,
+        BotTechTreePlanner $techTreePlanner,
+        BotThreatAdaptationService $threatAdaptationService,
+    ): int {
+        $plain = (bool) $this->option('plain');
+        $defaultPath = storage_path('app/bot_ai/' . ($plain ? 'dataset.jsonl' : 'dataset.jsonl.gz'));
+        $outputPath = (string) ($this->option('output') ?: $defaultPath);
+
+        $dir = dirname($outputPath);
+        if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+            $this->error("Unable to create output directory: {$dir}");
+
+            return self::FAILURE;
+        }
+
+        // Evaluate pure PHP heuristic teacher without triggering ONNX inference during export.
+        $disabledAi = new class () extends BotAiFfiService {
+            public function getMode(): string
+            {
+                return 'off';
+            }
+        };
+        $teacherEngine = new DynamicDecisionEngine($techTreePlanner, $threatAdaptationService, $disabledAi);
+
+        $limitBots = max(1, (int) $this->option('limit-bots'));
+        $limitBattles = max(0, (int) $this->option('limit-battles'));
+        $limitTrajectories = max(0, (int) $this->option('limit-trajectories'));
+
+        $outHandle = $plain ? @fopen($outputPath, 'wb') : @gzopen($outputPath, 'wb9');
+        if ($outHandle === false) {
+            $this->error("Failed to open output: {$outputPath}");
+
+            return self::FAILURE;
+        }
+        $writeLine = static function (string $line) use ($plain, $outHandle): void {
+            if ($plain) {
+                fwrite($outHandle, $line . "\n");
+            } else {
+                gzwrite($outHandle, $line . "\n");
+            }
+        };
+
+        $macroCount = 0;
+        $transitionCount = 0;
+        $raidCount = 0;
+        $realMatchedRaidCount = 0;
+
+        $researchesList = [
+            'energy_technology', 'laser_technology', 'ion_technology', 'hyperspace_technology',
+            'plasma_technology', 'combustion_drive', 'impulse_drive', 'hyperspace_drive',
+            'espionage_technology', 'computer_technology', 'astrophysics',
+            'intergalactic_research_network', 'graviton_technology', 'weapon_technology',
+            'shielding_technology', 'armor_technology',
+        ];
+
+        /** @var array<int, int> $macroBucketCounts */
+        $macroBucketCounts = [];
+        $bots = User::where('is_bot', true)
+            ->orderBy('id')
+            ->limit($limitBots)
+            ->get(['id', 'username', 'bot_profile', 'bot_sub_type', 'character_class']);
+
+        foreach ($bots as $bot) {
+            try {
+                $player = $playerServiceFactory->make($bot->id, true);
+                $profile = $bot->bot_profile ?: $botTurnService->determineProfile($bot->id);
+                $subType = $bot->bot_sub_type ?: $botTurnService->determineSubType($bot->id);
+
+                $researchesLevels = [];
+                foreach ($researchesList as $techName) {
+                    $researchesLevels[$techName] = $player->getResearchLevel($techName);
+                }
+
+                $threat = $threatAdaptationService->analyzeThreatProfile($bot->id);
+
+                foreach ($player->planets->allPlanets() as $planet) {
+                    $context = new BotContext(
+                        botId: $bot->id,
+                        botName: 'bot_' . $bot->id,
+                        planetId: $planet->getPlanetId(),
+                        planetName: 'planet_' . $planet->getPlanetId(),
+                        profile: $profile,
+                        playerService: $player,
+                        planetService: $planet,
+                        researches: $researchesLevels,
+                        characterClass: (int) ($bot->character_class ?? 0),
+                        subType: $subType
+                    );
+
+                    $features = $botAiFfiService->extractFeatures($context, [
+                        'incoming_threat' => (bool) ($threat['alert_mode'] ?? false),
+                    ]);
+
+                    $ranked = $teacherEngine->evaluateRankedActions($context);
+                    $bucket = 0;
+                    $teacherScore = 0.0;
+                    foreach ($ranked as $candidate) {
+                        $mapped = $botAiFfiService->mapActionToBucket($candidate);
+                        if ($mapped !== null) {
+                            $bucket = $mapped;
+                            $teacherScore = $candidate->score;
+                            break;
+                        }
+                    }
+
+                    // Keep macro snapshots balanced so storage/cargo fallbacks never drown out mines and techs
+                    $macroCap = (($bucket >= 5 && $bucket <= 7) || ($bucket >= 28 && $bucket <= 45)) ? 80 : 350;
+                    if (($macroBucketCounts[$bucket] ?? 0) >= $macroCap) {
+                        continue;
+                    }
+                    $macroBucketCounts[$bucket] = ($macroBucketCounts[$bucket] ?? 0) + 1;
+
+                    $encoded = json_encode([
+                        'kind' => 'macro',
+                        'features' => array_map(static fn (float $v): float => round($v, 5), $features),
+                        'action_bucket' => $bucket,
+                        'teacher_score' => round($teacherScore, 2),
+                    ], JSON_THROW_ON_ERROR);
+
+                    $writeLine($encoded);
+                    $macroCount++;
+                }
+            } catch (Throwable) {
+                continue;
+            } finally {
+                $playerServiceFactory->clearInstances();
+            }
+        }
+
+        // Stream logged RL transitions and pre-raid dispatch feature vectors (active + rotated .1)
+        /** @var array<string, array<int, array{ts: int, features: array<int, float>}>> $raidDispatchIndex */
+        $raidDispatchIndex = [];
+        /** @var array<int, array<int, string>> $transitionBuckets */
+        $transitionBuckets = [];
+        /** @var array<int, int> $transitionBucketTotals */
+        $transitionBucketTotals = [];
+        if ($limitTrajectories > 0 || $limitBattles > 0) {
+            $baseLogPath = $trajectoryLogger->getLogPath();
+            /** @var array<string, array<int, array{ts: int, reward: float}>> $planetStepSeq */
+            $planetStepSeq = [];
+            /** @var array<string, int> $planetStepCursor */
+            $planetStepCursor = [];
+            if ($limitTrajectories > 0) {
+                foreach ([$baseLogPath . '.1', $baseLogPath] as $logFile) {
+                    if (!is_file($logFile)) {
+                        continue;
+                    }
+                    $fh = @fopen($logFile, 'rb');
+                    if ($fh === false) {
+                        continue;
+                    }
+                    while (($rawLine = fgets($fh)) !== false) {
+                        $decoded = json_decode($rawLine, true);
+                        if (!is_array($decoded) || ($decoded['kind'] ?? '') !== 'macro_transition') {
+                            continue;
+                        }
+                        if (!empty($decoded['bot_id']) && !empty($decoded['planet_id'])) {
+                            $seqKey = ((int) $decoded['bot_id']) . ':' . ((int) $decoded['planet_id']);
+                            $planetStepSeq[$seqKey][] = [
+                                'ts' => (int) ($decoded['ts'] ?? 0),
+                                'reward' => (float) ($decoded['reward'] ?? 0.0),
+                            ];
+                        }
+                    }
+                    fclose($fh);
+                }
+            }
+
+            foreach ([$baseLogPath . '.1', $baseLogPath] as $logFile) {
+                if (!is_file($logFile)) {
+                    continue;
+                }
+                $fh = @fopen($logFile, 'rb');
+                if ($fh === false) {
+                    continue;
+                }
+                while (($rawLine = fgets($fh)) !== false) {
+                    $decoded = json_decode($rawLine, true);
+                    if (!is_array($decoded) || empty($decoded['kind'])) {
+                        continue;
+                    }
+                    $kind = (string) $decoded['kind'];
+                    if ($kind === 'macro_transition' && $limitTrajectories > 0 && is_array($decoded['features'] ?? null) && is_array($decoded['next_features'] ?? null)) {
+                        $return5Step = (float) ($decoded['reward'] ?? 0.0);
+                        if (!empty($decoded['bot_id']) && !empty($decoded['planet_id'])) {
+                            $seqKey = ((int) $decoded['bot_id']) . ':' . ((int) $decoded['planet_id']);
+                            $pos = $planetStepCursor[$seqKey] ?? 0;
+                            $planetStepCursor[$seqKey] = $pos + 1;
+                            if (isset($planetStepSeq[$seqKey][$pos])) {
+                                $g5 = 0.0;
+                                $gammaPow = 1.0;
+                                $prevStepTs = $planetStepSeq[$seqKey][$pos]['ts'];
+                                for ($k = 0; $k < 5 && isset($planetStepSeq[$seqKey][$pos + $k]); $k++) {
+                                    $stepItem = $planetStepSeq[$seqKey][$pos + $k];
+                                    if ($k > 0 && ($stepItem['ts'] - $prevStepTs) > 3600) {
+                                        break;
+                                    }
+                                    $g5 += $gammaPow * $stepItem['reward'];
+                                    $gammaPow *= 0.90;
+                                    $prevStepTs = $stepItem['ts'];
+                                }
+                                $return5Step = $g5;
+                            }
+                        }
+
+                        $bucket = (int) ($decoded['action_bucket'] ?? -1);
+                        $rawFeats = is_array($decoded['features'] ?? null) ? $decoded['features'] : [];
+                        $rawNext = is_array($decoded['next_features'] ?? null) ? $decoded['next_features'] : [];
+                        $featCount = count($rawFeats);
+                        $nextCount = count($rawNext);
+                        if (
+                            !in_array($featCount, [64, BotAiFfiService::FEATURE_DIM], true)
+                            || !in_array($nextCount, [64, BotAiFfiService::FEATURE_DIM], true)
+                            || $bucket < 0
+                            || $bucket >= BotAiFfiService::MACRO_ACTION_DIM
+                        ) {
+                            continue;
+                        }
+                        $paddedFeats = array_pad(array_map('floatval', $rawFeats), BotAiFfiService::FEATURE_DIM, 0.0);
+                        $paddedNext = array_pad(array_map('floatval', $rawNext), BotAiFfiService::FEATURE_DIM, 0.0);
+                        if (array_key_exists('executed', $decoded) && !$decoded['executed']) {
+                            continue;
+                        }
+                        $reward = (float) ($decoded['reward'] ?? 0.0);
+                        if ($reward < 0.05) {
+                            continue;
+                        }
+                        if ($bucket >= 5 && $bucket <= 7 && ($paddedFeats[$bucket - 2] ?? 0.0) < 0.72 && empty($decoded['safety_locked'])) {
+                            continue;
+                        }
+                        if ($bucket === 38 && ($paddedFeats[54] ?? 0.0) > 0.45) {
+                            continue;
+                        }
+                        if ($bucket === 37 && ($paddedFeats[53] ?? 0.0) > 0.55) {
+                            continue;
+                        }
+                        if ($bucket === 39 && ($paddedFeats[6] ?? 0.0) >= 0.05) {
+                            continue;
+                        }
+                        if ($bucket >= 28 && $bucket <= 45) {
+                            if ($bucket !== 39 && ($paddedFeats[6] ?? 0.0) < 0.0) {
+                                continue;
+                            }
+                            if (!in_array($bucket, [28, 39], true) && ($paddedFeats[8] ?? 0.0) < 0.14) {
+                                continue;
+                            }
+                        }
+                        $bucketCap = ($bucket >= 28 && $bucket <= 45) ? 800 : 6000;
+                        $seen = ($transitionBucketTotals[$bucket] ?? 0) + 1;
+                        $transitionBucketTotals[$bucket] = $seen;
+                        $rowPayload = [
+                            'kind' => 'macro_transition',
+                            'features' => $paddedFeats,
+                            'action_bucket' => $bucket,
+                            'reward' => $reward,
+                            'return_5step' => round($return5Step, 4),
+                            'next_features' => $paddedNext,
+                            'executed' => true,
+                            'ai_overrode' => (bool) ($decoded['ai_overrode'] ?? false),
+                        ];
+                        if (isset($decoded['batch_scale'], $decoded['strategy']) && is_array($decoded['strategy'])) {
+                            $rowPayload['batch_scale'] = (float) $decoded['batch_scale'];
+                            $rowPayload['strategy'] = array_map('floatval', $decoded['strategy']);
+                        }
+                        $encodedRow = json_encode($rowPayload, JSON_THROW_ON_ERROR);
+                        if (!isset($transitionBuckets[$bucket]) || count($transitionBuckets[$bucket]) < $bucketCap) {
+                            $transitionBuckets[$bucket][] = $encodedRow;
+                        } else {
+                            // Reservoir sampling keeps newer v4.2/v4.3 samples alongside earlier history
+                            $slot = random_int(0, $seen - 1);
+                            if ($slot < $bucketCap) {
+                                $transitionBuckets[$bucket][$slot] = $encodedRow;
+                            }
+                        }
+                    } elseif ($kind === 'raid_dispatch' && !empty($decoded['bot_id']) && !empty($decoded['target']) && is_array($decoded['features'] ?? null)) {
+                        $key = ((int) $decoded['bot_id']) . ':' . ((string) $decoded['target']);
+                        $rfCount = count($decoded['features']);
+                        if (in_array($rfCount, [64, BotAiFfiService::FEATURE_DIM], true)) {
+                            $raidDispatchIndex[$key][] = [
+                                'ts' => (int) ($decoded['ts'] ?? 0),
+                                'features' => array_pad(
+                                    array_map(static fn (mixed $v): float => round((float) $v, 5), $decoded['features']),
+                                    BotAiFfiService::FEATURE_DIM,
+                                    0.0
+                                ),
+                            ];
+                        }
+                    }
+                }
+                fclose($fh);
+            }
+
+            unset($planetStepSeq, $planetStepCursor);
+            foreach ($transitionBuckets as $bucketRows) {
+                foreach ($bucketRows as $rowLine) {
+                    if ($transitionCount >= $limitTrajectories) {
+                        break 2;
+                    }
+                    $writeLine($rowLine);
+                    $transitionCount++;
+                }
+            }
+            unset($transitionBuckets, $transitionBucketTotals);
+        }
+
+        if ($limitBattles > 0) {
+            $decodeJson = static function (mixed $raw): array {
+                if (is_array($raw)) {
+                    return $raw;
+                }
+                if (!is_string($raw) || $raw === '') {
+                    return [];
+                }
+                $decoded = json_decode($raw, true);
+
+                return is_array($decoded) ? $decoded : [];
+            };
+
+            $lastReportId = PHP_INT_MAX;
+            $remainingBattles = $limitBattles;
+            while ($remainingBattles > 0) {
+                $batchSize = min(1000, $remainingBattles);
+                $reports = DB::table('battle_reports')
+                    ->where('id', '<', $lastReportId)
+                    ->orderByDesc('id')
+                    ->limit($batchSize)
+                    ->get(['id', 'planet_galaxy', 'planet_system', 'planet_position', 'attacker', 'defender', 'loot', 'debris', 'created_at']);
+
+                if ($reports->isEmpty()) {
+                    break;
+                }
+
+                foreach ($reports as $report) {
+                    $lastReportId = (int) $report->id;
+                    $remainingBattles--;
+
+                    $loot = $decodeJson($report->loot ?? null);
+                    $debris = $decodeJson($report->debris ?? null);
+                    $attacker = $decodeJson($report->attacker ?? null);
+                    $defender = $decodeJson($report->defender ?? null);
+
+                    $lootTotal = (float) (($loot['metal'] ?? 0) + ($loot['crystal'] ?? 0) + ($loot['deuterium'] ?? 0));
+                    $debrisTotal = (float) (($debris['metal'] ?? 0) + ($debris['crystal'] ?? 0));
+                    $attLoss = (float) ($attacker['resource_loss'] ?? 0);
+
+                    $defStart = 0.0;
+                    $defUnits = $defender['units'] ?? [];
+                    if (is_array($defUnits)) {
+                        foreach ($defUnits as $cnt) {
+                            $defStart += (float) $cnt;
+                        }
+                    }
+
+                    $defFleetStart = 0.0;
+                    $attSurvivors = 0;
+                    $attCombatStart = 0;
+                    $attCargoStart = 0;
+                    $attFleets = $attacker['fleets'] ?? [];
+                    if (is_array($attFleets)) {
+                        foreach ($attFleets as $fl) {
+                            if (!is_array($fl)) {
+                                continue;
+                            }
+                            if (is_array($fl['units'] ?? null)) {
+                                foreach ($fl['units'] as $unitKey => $cnt) {
+                                    $qty = (int) $cnt;
+                                    if (in_array((string) $unitKey, ['small_cargo', 'large_cargo'], true)) {
+                                        $attCargoStart += $qty;
+                                    } elseif (!in_array((string) $unitKey, ['espionage_probe', 'recycler', 'colony_ship', 'solar_satellite'], true)) {
+                                        $attCombatStart += $qty;
+                                    }
+                                }
+                            }
+                            if (is_array($fl['units_result'] ?? null)) {
+                                foreach ($fl['units_result'] as $cnt) {
+                                    $attSurvivors += (int) $cnt;
+                                }
+                            }
+                        }
+                    }
+
+                    $defSurvivors = 0;
+                    $defFleets = $defender['fleets'] ?? [];
+                    if (is_array($defFleets)) {
+                        foreach ($defFleets as $fl) {
+                            if (!is_array($fl)) {
+                                continue;
+                            }
+                            if (is_array($fl['units'] ?? null)) {
+                                foreach ($fl['units'] as $cnt) {
+                                    $defFleetStart += (float) $cnt;
+                                }
+                            }
+                            if (is_array($fl['units_result'] ?? null)) {
+                                foreach ($fl['units_result'] as $cnt) {
+                                    $defSurvivors += (int) $cnt;
+                                }
+                            }
+                        }
+                    }
+                    $defTotalStart = $defStart + $defFleetStart;
+
+                    $attTech = is_array($attacker['weapon_technology'] ?? null) ? 0 : (int) ($attacker['weapon_technology'] ?? 0);
+                    $attackerId = is_array($attacker['player_id'] ?? null) ? 0 : (int) ($attacker['player_id'] ?? 0);
+                    $won = ($attSurvivors > 0 && $defSurvivors === 0) || $lootTotal > 0.0;
+
+                    // Match real pre-raid state vector when available
+                    $matchedFeatures = null;
+                    $targetCoordStr = "{$report->planet_galaxy}:{$report->planet_system}:{$report->planet_position}";
+                    $matchKey = "{$attackerId}:{$targetCoordStr}";
+                    if ($attackerId > 0 && isset($raidDispatchIndex[$matchKey])) {
+                        $reportTs = $report->created_at !== null ? (int) strtotime((string) $report->created_at) : 0;
+                        $bestDelta = 7201;
+                        foreach ($raidDispatchIndex[$matchKey] as $entry) {
+                            $delta = abs($reportTs - $entry['ts']);
+                            if ($delta < $bestDelta) {
+                                $bestDelta = $delta;
+                                $matchedFeatures = $entry['features'];
+                            }
+                        }
+                    }
+
+                    $realFeaturesUsed = $matchedFeatures !== null && count($matchedFeatures) === BotAiFfiService::FEATURE_DIM;
+
+                    // Exclude legacy blind suicides and tiny 1..3-ship ACS scout losses against heavy defenses
+                    if (!$won && $attCombatStart === 0 && $attLoss > 0.0 && ($defTotalStart > 0.0 || ($realFeaturesUsed && ($matchedFeatures[30] ?? 0.0) <= 0.0))) {
+                        continue;
+                    }
+                    if (!$won && $attCombatStart <= 3 && $attLoss > 0.0 && $defTotalStart >= 50.0) {
+                        continue;
+                    }
+                    if ($realFeaturesUsed && ($matchedFeatures[30] ?? 0.0) <= 0.001 && (!$won || $defTotalStart > 5.0)) {
+                        continue;
+                    }
+
+                    // Target raid_score in [-1, 1]: rewards clean high-loot wins, penalizes losses and tiny-loot bunkers.
+                    $totalGain = $lootTotal + $debrisTotal;
+                    $gainRatio = ($totalGain - $attLoss) / max(50000.0, $totalGain + $attLoss);
+                    $wealthBonus = $won ? (0.20 * min(1.0, $totalGain / 300000.0)) : 0.0;
+                    $raidTarget = max(-1.0, min(1.0, ($won ? 0.30 : -0.55) + 0.50 * $gainRatio + $wealthBonus));
+
+                    if ($realFeaturesUsed) {
+                        $features = $matchedFeatures;
+                        $realMatchedRaidCount++;
+                    } else {
+                        $features = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.0);
+                        $features[18] = min(1.5, $attTech / 25.0);
+                        $features[28] = min(1.5, log1p(max(0.0, $lootTotal)) / 20.0);
+                        $features[29] = min(1.5, log1p(max(0.0, $debrisTotal)) / 20.0);
+                        $features[30] = min(1.5, log1p($defTotalStart) / 15.0);
+                        $features[31] = $lootTotal > 0.0 ? 0.30 : 0.15;
+                        $features[44] = min(1.5, ($attTech * 3) / 60.0);
+                        $features[45] = min(1.5, log1p((float) $attCombatStart) / 12.0);
+                        $features[47] = min(1.5, log1p((float) $attCargoStart) / 10.0);
+                    }
+
+                    $encoded = json_encode([
+                        'kind' => 'raid',
+                        'features' => array_map(static fn (float $v): float => round($v, 5), $features),
+                        'raid_target' => round($raidTarget, 4),
+                        'won' => $won ? 1 : 0,
+                        'real_features' => $realFeaturesUsed,
+                    ], JSON_THROW_ON_ERROR);
+
+                    $writeLine($encoded);
+                    $raidCount++;
+                }
+            }
+        }
+
+        if ($plain) {
+            fclose($outHandle);
+        } else {
+            gzclose($outHandle);
+        }
+
+        $sizeKb = round(((int) filesize($outputPath)) / 1024, 2);
+        $this->info("Exported {$macroCount} macro snapshots, {$transitionCount} RL transitions, and {$raidCount} raid samples ({$realMatchedRaidCount} with 64-float real state) -> {$outputPath} ({$sizeKb} KB)");
+
+        return self::SUCCESS;
+    }
+}
