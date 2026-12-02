@@ -35121,7 +35121,7 @@ function getPlayerSelectedLanguage(player) {
 }
 
 function getActivityStar(data) {
-  if (data.showActivity === false) {
+  if (!data || data.showActivity === false) {
     return "";
   }
 
