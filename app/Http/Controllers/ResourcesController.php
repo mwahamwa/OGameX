@@ -215,6 +215,7 @@ class ResourcesController extends AbstractBuildingsController
         $crawler_percentage = $this->planet->getBuildingPercent('crawler');
 
         $characterClassService = app(CharacterClassService::class);
+        $max_crawlers = (int)floor($max_crawlers * $characterClassService->getUsableCrawlersMultiplier($user, $player->hasGeologist()));
         $max_crawler_overload = $characterClassService->getMaxCrawlerOverload($user);
 
         $lifeformService = app(LifeformService::class);

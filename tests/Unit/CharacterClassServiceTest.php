@@ -4,6 +4,7 @@ namespace Tests\Unit;
 
 use Exception;
 use OGame\Enums\CharacterClass;
+use OGame\Models\FleetMission;
 use OGame\Models\User;
 use OGame\Services\CharacterClassService;
 use OGame\Services\DarkMatterService;
@@ -129,6 +130,19 @@ class CharacterClassServiceTest extends TestCase
 
         $this->assertEquals(150, $this->characterClassService->getMaxCrawlerOverload($collector));
         $this->assertEquals(100, $this->characterClassService->getMaxCrawlerOverload($general));
+    }
+
+    public function testCollectorUsableCrawlersMultiplierWithGeologist(): void
+    {
+        $collector = new User();
+        $collector->character_class = CharacterClass::COLLECTOR->value;
+
+        $general = new User();
+        $general->character_class = CharacterClass::GENERAL->value;
+
+        $this->assertEquals(1.1, $this->characterClassService->getUsableCrawlersMultiplier($collector, true));
+        $this->assertEquals(1.0, $this->characterClassService->getUsableCrawlersMultiplier($collector, false));
+        $this->assertEquals(1.0, $this->characterClassService->getUsableCrawlersMultiplier($general, true));
     }
 
     // ==================== General Bonuses ====================
@@ -395,13 +409,13 @@ class CharacterClassServiceTest extends TestCase
         $this->expectExceptionMessage('Cannot change character class while fleet missions are active');
 
         // Create a user with a class
-        $user = \OGame\Models\User::factory()->create([
+        $user = User::factory()->create([
             'character_class' => CharacterClass::COLLECTOR->value,
             'character_class_free_used' => true,
         ]);
 
         // Create an active (unprocessed) fleet mission
-        $mission = new \OGame\Models\FleetMission();
+        $mission = new FleetMission();
         $mission->user_id = $user->id;
         $mission->processed = 0;
         $mission->time_departure = time();
@@ -416,7 +430,7 @@ class CharacterClassServiceTest extends TestCase
     public function testCanChangeClassWithoutActiveFleets(): void
     {
         // Create a user with a class
-        $user = \OGame\Models\User::factory()->create([
+        $user = User::factory()->create([
             'character_class' => CharacterClass::COLLECTOR->value,
             'character_class_free_used' => false,
         ]);
@@ -430,13 +444,13 @@ class CharacterClassServiceTest extends TestCase
     public function testCanChangeClassWithProcessedFleets(): void
     {
         // Create a user with a class
-        $user = \OGame\Models\User::factory()->create([
+        $user = User::factory()->create([
             'character_class' => CharacterClass::COLLECTOR->value,
             'character_class_free_used' => false,
         ]);
 
         // Create a processed (completed) fleet mission
-        $mission = new \OGame\Models\FleetMission();
+        $mission = new FleetMission();
         $mission->user_id = $user->id;
         $mission->processed = 1;
         $mission->time_departure = time() - 7200;
@@ -456,12 +470,12 @@ class CharacterClassServiceTest extends TestCase
         $this->expectExceptionMessage('Cannot deactivate character class while fleet missions are active');
 
         // Create a user with a class
-        $user = \OGame\Models\User::factory()->create([
+        $user = User::factory()->create([
             'character_class' => CharacterClass::COLLECTOR->value,
         ]);
 
         // Create an active (unprocessed) fleet mission
-        $mission = new \OGame\Models\FleetMission();
+        $mission = new FleetMission();
         $mission->user_id = $user->id;
         $mission->processed = 0;
         $mission->time_departure = time();
