@@ -258,6 +258,35 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         ok_raw_drop, _ = is_candidate_better(raw_drop_candidate, base)
         self.assertTrue(ok_raw_drop)
 
+        # Inverted frigo vs bunker raid probes must be rejected even if composite improved
+        inverted_probes = {
+            **better,
+            "raid_probes": {"frigo_mean": 0.10, "bunker_mean": 0.45, "min_margin": -0.80, "pass_pct": 50.0},
+        }
+        ok_inv, reason_inv = is_candidate_better(inverted_probes, base)
+        self.assertFalse(ok_inv)
+        self.assertIn("frigo/bunker", reason_inv)
+
+        good_probes = {
+            **better,
+            "raid_probes": {"frigo_mean": 0.82, "bunker_mean": -0.75, "min_margin": 1.15, "pass_pct": 100.0},
+        }
+        ok_good, _ = is_candidate_better(good_probes, base)
+        self.assertTrue(ok_good)
+
+    def test_combat_rollouts_cover_late_tech_capital_ratio_and_fuel_cost(self) -> None:
+        from battle_ffi import BattleEngineFfi
+        from ogame_sim import generate_combat_rollouts
+
+        rollouts = generate_combat_rollouts(BattleEngineFfi(), n_samples=200, seed=17)
+        self.assertEqual(len(rollouts), 200)
+        self.assertTrue(any(feats[18] > 0.70 and feats[44] > 0.85 for feats, _ in rollouts))
+        self.assertTrue(any(feats[69] > 0.0 for feats, _ in rollouts))
+        self.assertTrue(any(feats[70] == 0.0 for feats, _ in rollouts))
+        # Scenario 1 (index % 4 == 1) low-loot distant bunkers must stay negative even at scale
+        bunker_targets = [target for idx, (_, target) in enumerate(rollouts) if idx % 4 == 1]
+        self.assertLess(sum(bunker_targets) / len(bunker_targets), -0.15)
+
     def test_resolve_gpu_schedule_scales_to_vram_and_respects_override(self) -> None:
         from train_bot_ai import resolve_gpu_schedule
 

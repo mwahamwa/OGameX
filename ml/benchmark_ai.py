@@ -204,6 +204,83 @@ def load_onnx_predictor(onnx_path: str):
         return run_ffi
 
 
+def eval_raid_discrimination(onnx_predict) -> dict[str, float]:
+    """Verify Frigo vs Bunker separation across character classes and early/late fleet scales."""
+    frigo_scores: list[float] = []
+    bunker_scores: list[float] = []
+    margins: list[float] = []
+    passed = 0
+
+    frigo_ctx = (
+        min(1.5, math.log1p(750_000.0) / 20.0),
+        0.0,
+        0.0,
+        0.40,
+        0.0,
+        0.0,
+        min(1.5, math.log1p(2_500.0) / 14.0),
+        1000.0 / 20000.0,
+    )
+    bunker_ctx = (
+        min(1.5, math.log1p(12_000.0) / 20.0),
+        min(1.5, math.log1p(4_000.0) / 20.0),
+        min(1.5, math.log1p(950.0) / 15.0),
+        0.0,
+        120.0 / 800.0,
+        20.0 / 150.0,
+        min(1.5, math.log1p(45_000.0) / 14.0),
+        15000.0 / 20000.0,
+    )
+    # Also test robustness when optional metadata (heavy_def, target_cap, fuel) is omitted
+    frigo_nofuel_ctx = (frigo_ctx[0], frigo_ctx[1], frigo_ctx[2], frigo_ctx[3], 0.0, 0.0, 0.0, frigo_ctx[7])
+    bunker_nofuel_ctx = (bunker_ctx[0], bunker_ctx[1], bunker_ctx[2], bunker_ctx[3], 0.0, 0.0, 0.0, bunker_ctx[7])
+
+    cases: list[tuple[int, int, int, int, tuple[float, ...], tuple[float, ...]]] = []
+    for cls in (1, 2, 3):
+        for tech, cargos, cships in ((10, 100, 100), (26, 30000, 4000)):
+            cases.append((cls, tech, cargos, cships, frigo_ctx, bunker_ctx))
+    cases.append((1, 26, 30000, 4000, frigo_nofuel_ctx, bunker_nofuel_ctx))
+    cases.append((2, 26, 30000, 4000, frigo_nofuel_ctx, bunker_nofuel_ctx))
+
+    for cls, tech, cargos, cships, f_ctx, b_ctx in cases:
+        st = SimPlanetState(
+            profile=0 if cls == 1 else (1 if cls == 2 else 2),
+            sub_type=1,
+            metal=1_000_000.0,
+            crystal=500_000.0,
+            deut=200_000.0,
+            techs={
+                "weapon_technology": tech,
+                "shielding_technology": tech,
+                "armor_technology": tech,
+                "combustion_drive": tech // 2 + 4,
+                "impulse_drive": tech // 2 + 2,
+                "hyperspace_drive": tech // 2,
+                "astrophysics": 12,
+                "plasma_technology": 10,
+            },
+            cargos=cargos,
+            combat_ships=cships,
+            character_class=cls,
+            heavy_combat_ratio=0.4,
+        )
+        _, r_f, _, _ = onnx_predict(st.to_features(f_ctx))
+        _, r_b, _, _ = onnx_predict(st.to_features(b_ctx))
+        frigo_scores.append(r_f)
+        bunker_scores.append(r_b)
+        margin = r_f - r_b
+        margins.append(margin)
+        if r_f >= 0.05 and r_b <= -0.10 and margin >= 0.35:
+            passed += 1
+
+    return {
+        "frigo_mean": round(float(statistics.mean(frigo_scores)), 4),
+        "bunker_mean": round(float(statistics.mean(bunker_scores)), 4),
+        "min_margin": round(float(min(margins)), 4),
+        "pass_pct": round(100.0 * passed / max(1, len(cases)), 1),
+    }
+
+
 def compute_composite_score(
     raw_metrics: dict[str, float],
     masked_metrics: dict[str, float],
@@ -238,6 +315,16 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
         return False, f"raid metrics below floor (corr={c_corr:.4f}, mse={c_mse:.4f})"
     if c_corr < b_corr - 0.015:
         return False, f"raid_corr dropped ({b_corr:.4f} -> {c_corr:.4f})"
+
+    probes = cand.get("raid_probes")
+    if isinstance(probes, dict):
+        if float(probes.get("frigo_mean", 0.0)) < 0.25 or float(probes.get("bunker_mean", 0.0)) > -0.25:
+            return False, (
+                f"raid frigo/bunker separation failed "
+                f"(frigo={probes.get('frigo_mean')}, bunker={probes.get('bunker_mean')})"
+            )
+        if float(probes.get("min_margin", 0.0)) < 0.35:
+            return False, f"raid frigo-bunker min_margin {probes.get('min_margin')} < 0.35"
 
     tactical_surge = (c_comp >= b_comp + 0.08) and (c_corr >= b_corr + 0.010 or c_mse <= b_mse * 0.80)
     max_masked_drop = 0.22 if tactical_surge else 0.05
@@ -319,6 +406,8 @@ def evaluate_onnx_summary(
         batch_errs.append(abs(bs_tgt - bs_pred))
         strat_errs.append(float(np.mean(np.abs(np.asarray(s_tgt) - s_pred))))
 
+    raid_probes = eval_raid_discrimination(onnx_predict)
+
     profiles: dict[str, dict[str, float]] = {}
     if include_profiles:
         for pid, pname in [(0, "MINEUR"), (1, "RAIDEUR"), (2, "SCIENTIFIQUE")]:
@@ -336,6 +425,7 @@ def evaluate_onnx_summary(
         "raid_mse_before": round(mse_before, 4),
         "raid_corr": round(corr_after, 4),
         "raid_mse": round(mse_after, 4),
+        "raid_probes": raid_probes,
         "batch_mae": round(float(statistics.mean(batch_errs)), 4),
         "strat_mae": round(float(statistics.mean(strat_errs)), 4),
         "composite": compute_composite_score(after_raw_metrics, after_masked_metrics, corr_after, mse_after),
@@ -402,8 +492,8 @@ def main() -> int:
 
         ok, reason = is_candidate_better(cand, base)
         print("=== OGameX Bot AI Promotion Gate (Baseline vs Candidate) ===")
-        print(f"Baseline  : raw={base['raw']['mean_reward']:.4f} | masked={base['masked']['mean_reward']:.4f} | valid={base['masked']['valid_action_pct']}% | raid_corr={base['raid_corr']:.4f} mse={base['raid_mse']:.4f} | composite={base['composite']:.4f}")
-        print(f"Candidate : raw={cand['raw']['mean_reward']:.4f} | masked={cand['masked']['mean_reward']:.4f} | valid={cand['masked']['valid_action_pct']}% | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} | composite={cand['composite']:.4f}")
+        print(f"Baseline  : raw={base['raw']['mean_reward']:.4f} | masked={base['masked']['mean_reward']:.4f} | valid={base['masked']['valid_action_pct']}% | raid_corr={base['raid_corr']:.4f} mse={base['raid_mse']:.4f} | probes={base.get('raid_probes')} | composite={base['composite']:.4f}")
+        print(f"Candidate : raw={cand['raw']['mean_reward']:.4f} | masked={cand['masked']['mean_reward']:.4f} | valid={cand['masked']['valid_action_pct']}% | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} | probes={cand.get('raid_probes')} | composite={cand['composite']:.4f}")
         print(f"Gate Verdict: {'PROMOTE' if ok else 'REJECT'} ({reason})")
         return 0 if ok else 2
 
@@ -416,7 +506,7 @@ def main() -> int:
     print(f"Random Baseline        : {cand['random']}")
     print(f"Before (Untrained v4)  : {cand['untrained']} | raid_corr={cand['raid_corr_before']:.4f} mse={cand['raid_mse_before']:.4f}")
     print(f"After  (Trained Raw)   : {cand['raw']} | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f}")
-    print(f"After  (Trained Mask)  : {cand['masked']} | batch_mae={cand['batch_mae']:.4f} strat_mae={cand['strat_mae']:.4f}")
+    print(f"After  (Trained Mask)  : {cand['masked']} | batch_mae={cand['batch_mae']:.4f} strat_mae={cand['strat_mae']:.4f} | raid_probes={cand['raid_probes']}")
     for pname, pm in cand["profiles"].items():
         print(f"  Profile {pname:12s} : {pm}")
     return 0

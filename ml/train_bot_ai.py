@@ -1027,7 +1027,12 @@ def train_and_export(args: argparse.Namespace) -> None:
             )
             raid_epochs_pass = max(20, args.raid_epochs // pass_idx)
 
-        pass_raid_data = sim_rollouts + raid_train_real[: max(8000, len(sim_rollouts))]
+        real_raid_cap = min(len(raid_train_real), max(4000, len(sim_rollouts) // 4))
+        if len(raid_train_real) > real_raid_cap:
+            sampled_real_raids = random.Random(args.seed + pass_idx * 313).sample(raid_train_real, real_raid_cap)
+        else:
+            sampled_real_raids = raid_train_real
+        pass_raid_data = sim_rollouts + sampled_real_raids
         rx = torch.tensor([r[0] for r in pass_raid_data], dtype=torch.float32, device=device)
         ry = torch.tensor([r[1] for r in pass_raid_data], dtype=torch.float32, device=device).unsqueeze(-1)
         n_raid = rx.shape[0]

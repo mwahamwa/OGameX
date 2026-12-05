@@ -986,7 +986,8 @@ def generate_combat_rollouts(
 
     for i in range(n_samples):
         scenario = i % 4
-        scale_mult = 1 if rng.random() < 0.72 else rng.choice([5, 25, 120])
+        scale_mult = 1 if rng.random() < 0.55 else rng.choice([5, 25, 120, 350])
+        late_tier = rng.random() < 0.45
         if scenario == 0:
             # Pure-frigo & lightly escorted frigo raids across early to late-game fleet scales
             pure_frigo = rng.random() < 0.65
@@ -994,28 +995,32 @@ def generate_combat_rollouts(
             att_cr = 0 if rng.random() < 0.45 else rng.randint(0, 20) * scale_mult
             att_bs = 0 if rng.random() < 0.5 else rng.randint(0, 8) * scale_mult
             att_bc = 0 if rng.random() < 0.55 else rng.randint(0, 6) * scale_mult
-            att_cargo = 0 if (att_lf + att_cr + att_bs > 0 and rng.random() < 0.15) else rng.randint(20, 220) * min(20, scale_mult)
+            att_cargo = 0 if (att_lf + att_cr + att_bs > 0 and rng.random() < 0.15) else rng.randint(20, 220) * min(200, max(1, scale_mult))
             def_rl = 0 if pure_frigo else (0 if rng.random() < 0.7 else rng.randint(1, 15))
             def_ll = 0 if pure_frigo else (0 if rng.random() < 0.75 else rng.randint(1, 10))
             def_gauss = 0
             def_plasma = 0
             def_lf = 0 if pure_frigo else (0 if rng.random() < 0.8 else rng.randint(1, 8))
-            loot = rng.randint(120_000, 4_500_000) * min(5, scale_mult)
+            def_cr, def_bs, def_bc = 0, 0, 0
+            loot = rng.randint(120_000, 4_500_000) * min(6, max(1, scale_mult // 5))
             is_inactive = rng.random() < 0.75
             dist = rng.randint(500, 5000)
         elif scenario == 1:
             # Defended bunkers with low-to-modest loot across scales (discriminates hard vs frigos)
-            bunker_mult = 1 if rng.random() < 0.65 else rng.choice([4, 15])
+            bunker_mult = 1 if rng.random() < 0.55 else rng.choice([4, 15, 40])
             att_lf = rng.randint(10, 140) * scale_mult
             att_cr = rng.randint(0, 28) * scale_mult
             att_bs = rng.randint(0, 14) * scale_mult
             att_bc = rng.randint(0, 6) * scale_mult
-            att_cargo = 0 if rng.random() < 0.25 else rng.randint(5, 45) * min(10, scale_mult)
+            att_cargo = 0 if rng.random() < 0.25 else rng.randint(5, 110) * min(200, max(1, scale_mult))
             def_rl = rng.randint(250, 1400) * bunker_mult
             def_ll = rng.randint(150, 800) * bunker_mult
             def_gauss = rng.randint(25, 140) * bunker_mult
             def_plasma = rng.randint(5, 35) * bunker_mult
             def_lf = rng.randint(30, 250) * bunker_mult
+            def_cr = rng.randint(0, 40) * bunker_mult
+            def_bs = rng.randint(0, 25) * bunker_mult
+            def_bc = rng.randint(0, 15) * bunker_mult
             loot = rng.randint(3_000, 45_000)
             is_inactive = False
             dist = rng.randint(4000, 18000)
@@ -1024,13 +1029,16 @@ def generate_combat_rollouts(
             att_cr = rng.randint(5, 85) * scale_mult
             att_bs = rng.randint(0, 40) * scale_mult
             att_bc = rng.randint(0, 30) * scale_mult
-            att_cargo = rng.randint(10, 140) * min(15, scale_mult)
-            def_rl = rng.randint(10, 350) * min(20, scale_mult)
-            def_ll = rng.randint(5, 180) * min(20, scale_mult)
-            def_gauss = rng.randint(0, 30) * min(10, scale_mult)
-            def_plasma = rng.randint(0, 10) * min(10, scale_mult)
-            def_lf = rng.randint(0, 120) * min(20, scale_mult)
-            loot = rng.randint(20_000, 1_500_000) * min(4, scale_mult)
+            att_cargo = rng.randint(10, 140) * min(200, max(1, scale_mult))
+            def_rl = rng.randint(10, 350) * min(25, scale_mult)
+            def_ll = rng.randint(5, 180) * min(25, scale_mult)
+            def_gauss = rng.randint(0, 30) * min(15, scale_mult)
+            def_plasma = rng.randint(0, 10) * min(15, scale_mult)
+            def_lf = rng.randint(0, 120) * min(25, scale_mult)
+            def_cr = rng.randint(0, 30) * min(15, scale_mult)
+            def_bs = rng.randint(0, 20) * min(10, scale_mult)
+            def_bc = rng.randint(0, 12) * min(10, scale_mult)
+            loot = rng.randint(20_000, 1_500_000) * min(5, max(1, scale_mult // 5))
             is_inactive = rng.random() < 0.35
             dist = rng.randint(1000, 12000)
         else:
@@ -1039,38 +1047,54 @@ def generate_combat_rollouts(
             att_cr = 0
             att_bs = 0
             att_bc = 0
-            att_cargo = rng.randint(5, 90)
+            att_cargo = rng.randint(5, 150) * (1 if not late_tier else rng.choice([1, 20, 150]))
             def_rl = rng.randint(20, 450)
             def_ll = rng.randint(10, 200)
             def_gauss = 0 if rng.random() < 0.6 else rng.randint(1, 20)
             def_plasma = 0
             def_lf = rng.randint(0, 40)
+            def_cr = 0 if rng.random() < 0.7 else rng.randint(1, 15)
+            def_bs, def_bc = 0, 0
             loot = rng.randint(150_000, 2_500_000)
             is_inactive = rng.random() < 0.45
             dist = rng.randint(800, 10000)
 
         is_war = rng.random() < 0.15
         att_units = {202: att_cargo, 204: att_lf, 206: att_cr, 207: att_bs, 215: att_bc}
-        def_units = {204: def_lf, 401: def_rl, 402: def_ll, 404: def_gauss, 406: def_plasma}
+        def_units = {204: def_lf, 206: def_cr, 207: def_bs, 215: def_bc, 401: def_rl, 402: def_ll, 404: def_gauss, 406: def_plasma}
 
-        att_tech = (rng.randint(4, 15), rng.randint(4, 15), rng.randint(4, 15))
-        def_tech = (rng.randint(2, 13), rng.randint(2, 13), rng.randint(2, 13))
+        if late_tier:
+            att_tech = (rng.randint(16, 30), rng.randint(16, 30), rng.randint(16, 30))
+            def_tech = (rng.randint(12, 24), rng.randint(12, 24), rng.randint(12, 24))
+        else:
+            att_tech = (rng.randint(4, 15), rng.randint(4, 15), rng.randint(4, 15))
+            def_tech = (rng.randint(2, 13), rng.randint(2, 13), rng.randint(2, 13))
 
         res = battle_ffi.simulate(att_units, def_units, att_tech, def_tech)
         att_won = res["attacker_won"] > 0.5
         actual_debris = 0.3 * res["def_loss_value"]
         # Pre-battle feature[29] matches BotCombatService::expectedDebris (enemy fleet debris potential, not post-battle damage)
-        expected_ship_debris = 0.3 * (def_lf * 4000.0)
+        expected_ship_debris = 0.3 * (def_lf * 4000.0 + def_cr * 27000.0 + def_bs * 60000.0 + def_bc * 70000.0)
+        est_fuel = (att_lf * 20.0 + att_cr * 300.0 + att_bs * 500.0 + att_bc * 250.0 + att_cargo * 20.0) * max(1.0, dist / 2500.0)
         total_gain = (loot if att_won else 0.0) + actual_debris
-        net = total_gain - res["att_loss_value"]
-        denom = max(50_000.0, total_gain + res["att_loss_value"])
-        wealth_bonus = (0.20 * min(1.0, total_gain / 300_000.0)) if att_won else 0.0
-        target = max(-1.0, min(1.0, (0.30 if att_won else -0.55) + 0.50 * (net / denom) + wealth_bonus))
+        net = total_gain - res["att_loss_value"] - est_fuel
+        denom = max(50_000.0, total_gain + res["att_loss_value"] + est_fuel)
+        profitable_win = att_won and net > 0.0
+        wealth_bonus = (0.20 * min(1.0, total_gain / 300_000.0)) if profitable_win else 0.0
+        base_bias = 0.30 if profitable_win else (-0.25 if att_won else -0.55)
+        target = max(-1.0, min(1.0, base_bias + 0.50 * (net / denom) + wealth_bonus))
 
         total_att = att_lf + att_cr + att_bs + att_bc
         total_def = def_rl + def_ll + def_gauss + def_plasma
+        total_def_ships = def_lf + def_cr + def_bs + def_bc
         heavy_def_ratio = (def_gauss + def_plasma) / max(1, total_def)
-        est_fuel = (att_lf * 20.0 + att_cr * 300.0 + att_bs * 500.0 + att_bc * 250.0 + att_cargo * 20.0) * max(1.0, dist / 2500.0)
+        target_cap_ratio = (def_bs + def_bc) / max(1, total_def_ships)
+        comb_lv = rng.randint(12, 24) if late_tier else rng.randint(4, 14)
+        imp_lv = rng.randint(10, 22) if late_tier else rng.randint(2, 12)
+        hyp_lv = rng.randint(8, 22) if late_tier else rng.randint(0, 10)
+        # Home planet parked fleet (f45/f47) can be larger than the dispatched raid wave (matches BotAiFfiService)
+        planet_cargos = att_cargo if rng.random() < 0.65 else max(att_cargo, rng.randint(500, 45000))
+        planet_combat = total_att if rng.random() < 0.65 else max(total_att, rng.randint(200, 12000))
         state = SimPlanetState(
             profile=rng.randint(0, 2),
             sub_type=rng.randint(0, 2),
@@ -1084,12 +1108,12 @@ def generate_combat_rollouts(
                 "weapon_technology": att_tech[0],
                 "shielding_technology": att_tech[1],
                 "armor_technology": att_tech[2],
-                "combustion_drive": rng.randint(4, 14),
-                "impulse_drive": rng.randint(2, 12),
-                "hyperspace_drive": rng.randint(0, 10),
+                "combustion_drive": comb_lv,
+                "impulse_drive": imp_lv,
+                "hyperspace_drive": hyp_lv,
             },
-            cargos=att_cargo,
-            combat_ships=total_att,
+            cargos=planet_cargos,
+            combat_ships=planet_combat,
             defenses=rng.randint(0, 500),
             character_class=rng.choice([0, 1, 2, 3]),
             heavy_combat_ratio=(att_bs + att_bc) / max(1, total_att),
@@ -1098,15 +1122,17 @@ def generate_combat_rollouts(
             0.0,
             min(1.0, (0.45 if is_inactive else 0.15) + (0.35 if is_war else 0.0) - min(0.35, dist / 20000.0)),
         )
+        # Keep tactical head resilient when optional metadata (heavy_def, cap, fuel) is omitted
+        omit_optional = rng.random() < 0.12
         feats = state.to_features(
             (
                 min(1.5, math.log1p(loot) / 20.0),
                 min(1.5, math.log1p(expected_ship_debris) / 20.0),
-                min(1.5, math.log1p(total_def + def_lf) / 15.0),
+                min(1.5, math.log1p(total_def + total_def_ships) / 15.0),
                 raid_signal,
-                heavy_def_ratio,
-                0.0,
-                min(1.5, math.log1p(est_fuel) / 14.0),
+                0.0 if omit_optional else heavy_def_ratio,
+                0.0 if omit_optional else target_cap_ratio,
+                0.0 if omit_optional else min(1.5, math.log1p(est_fuel) / 14.0),
                 min(1.5, dist / 20000.0),
             )
         )

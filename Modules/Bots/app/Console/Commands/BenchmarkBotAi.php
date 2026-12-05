@@ -311,6 +311,9 @@ class BenchmarkBotAi extends Command
             'expected_debris' => 0,
             'target_defense_units' => 0,
             'target_ship_units' => 0,
+            'heavy_defense_units' => 0,
+            'capital_ship_units' => 0,
+            'fuel_cost' => 2500,
             'is_inactive' => true,
             'distance' => 1000,
         ]);
@@ -320,6 +323,9 @@ class BenchmarkBotAi extends Command
             'expected_debris' => 4000,
             'target_defense_units' => 800,
             'target_ship_units' => 150,
+            'heavy_defense_units' => 120,
+            'capital_ship_units' => 20,
+            'fuel_cost' => 45000,
             'is_inactive' => false,
             'distance' => 15000,
         ]);
