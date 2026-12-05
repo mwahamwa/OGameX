@@ -58,24 +58,41 @@
             <td colspan="2">
                 @php
                     $halvingService = app(\OGame\Services\HalvingService::class);
-                    $halvingCost = $halvingService->calculateHalvingCost($build_active->time_total, 'research', auth()->user());
+                    $halvingCost = $halvingService->calculateHalvingCost($build_active->time_countdown, 'research', auth()->user());
+                    $wouldComplete = $build_active->dm_halved;
                 @endphp
-                <a class="build-faster dark_highlight tooltipLeft js_hideTipOnMobile research"
-                   title="{{ __('t_ingame.buildqueue.halve_tooltip_research') }}"
-                   data-dm-cost="{{ $halvingCost }}"
-                   href="javascript:void(0);"
-                   rel="{{ route('research.halveresearch') }}?queue_item_id={{ $build_active->id }}">
-                    <div class="build-faster-img" alt="{{ __('t_ingame.buildqueue.halve_time') }}"></div>
-                    <span class="build-txt">{{ __('t_ingame.buildqueue.halve_time') }}</span>
-                    <span class="dm_cost">{{ __('t_ingame.buildqueue.halve_cost', ['amount' => number_format($halvingCost)]) }}</span>
-                </a>
+                @if ($wouldComplete)
+                    <a class="build-faster dark_highlight tooltipLeft js_hideTipOnMobile research tpd-hideOnClickOutside"
+                       title="{{ __('t_ingame.buildqueue.complete_tooltip_research') }}"
+                       data-dm-cost="{{ $halvingCost }}"
+                       href="javascript:void(0);"
+                       rel="{{ route('research.completeresearch') }}?queue_item_id={{ $build_active->id }}">
+                        <div class="build-finish-img" alt="{{ __('t_ingame.buildqueue.complete') }}"></div>
+                        <span class="build-txt">{{ __('t_ingame.buildqueue.complete') }}</span>
+                        <span class="dm_cost">{{ __('t_ingame.buildqueue.halve_cost', ['amount' => number_format($halvingCost)]) }}</span>
+                    </a>
+                @else
+                    <a class="build-faster dark_highlight tooltipLeft js_hideTipOnMobile research tpd-hideOnClickOutside"
+                       title="{{ __('t_ingame.buildqueue.halve_tooltip_research') }}"
+                       data-dm-cost="{{ $halvingCost }}"
+                       href="javascript:void(0);"
+                       rel="{{ route('research.halveresearch') }}?queue_item_id={{ $build_active->id }}">
+                        <div class="build-faster-img" alt="{{ __('t_ingame.buildqueue.halve_time') }}"></div>
+                        <span class="build-txt">{{ __('t_ingame.buildqueue.halve_time') }}</span>
+                        <span class="dm_cost">{{ __('t_ingame.buildqueue.halve_cost', ['amount' => number_format($halvingCost)]) }}</span>
+                    </a>
+                @endif
             </td>
         </tr>
         </tbody>
     </table>
     <script type="text/javascript">
         var cancelBuildListEntryUrl = '{{ route('research.cancelbuildrequest') }}';
+        @if ($wouldComplete)
+        var questionresearch = {!! json_encode(__('t_ingame.buildqueue.question_complete_research', ['dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
+        @else
         var questionresearch = {!! json_encode(__('t_ingame.buildqueue.question_halve_research', ['dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
+        @endif
         var priceresearch = {{ (int) $halvingCost }};
         window.questionresearch = questionresearch;
         window.priceresearch = priceresearch;

@@ -46,6 +46,7 @@
                 @php
                     $halvingService = app(\OGame\Services\HalvingService::class);
                     $halvingCost = $halvingService->calculateHalvingCost($build_active->time_countdown, 'building', auth()->user());
+                    $timeReduction = $halvingService->calculateTimeReduction($build_active->time_total, $build_active->time_countdown, 'building');
                     $wouldComplete = $build_active->dm_halved;
                 @endphp
                 @if ($wouldComplete)
@@ -77,7 +78,7 @@
         @if ($wouldComplete)
         var questionbuilding = {!! json_encode(__('t_ingame.buildqueue.question_complete_building', ['dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
         @else
-        var questionbuilding = {!! json_encode(__('t_ingame.buildqueue.question_halve_building', ['time_reduction' => \OGame\Facades\AppUtil::formatTimeDuration(intdiv($build_active->time_total, 2)), 'dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
+        var questionbuilding = {!! json_encode(__('t_ingame.buildqueue.question_halve_building', ['time_reduction' => \OGame\Facades\AppUtil::formatTimeDuration($timeReduction), 'dm_cost' => '<span style="font-weight: bold;">' . number_format($halvingCost) . ' ' . __('t_ingame.shared.dark_matter') . '</span>'])) !!};
         @endif
         var pricebuilding = {{ (int) $halvingCost }};
         window.questionbuilding = questionbuilding;

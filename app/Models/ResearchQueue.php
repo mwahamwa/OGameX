@@ -23,6 +23,8 @@ use OGame\Services\ResearchQueueService;
  * @property float $deuterium
  * @property int $building
  * @property int $processed
+ * @property int $dm_halved
+ * @property int $dm_completed
  * @property int $canceled
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
