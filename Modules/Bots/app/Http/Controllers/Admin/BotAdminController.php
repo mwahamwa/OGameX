@@ -54,7 +54,7 @@ class BotAdminController extends OGameController
 
     public function store(Request $request): RedirectResponse
     {
-        // 1. Nom & Classe aléatoires
+        // 1. Random name and class
         $prefixes = ['Astra', 'Cyber', 'Nebula', 'Spectra', 'Titan', 'Vortex', 'Chronos', 'Apex', 'Orion', 'Helios'];
         $suffixes = ['Prime', 'Alpha', 'V2', 'Unit', 'Core', 'Zero', 'X', 'Omega'];
         $randomName = '[BOT] - ' . $prefixes[array_rand($prefixes)] . '_' . $suffixes[array_rand($suffixes)] . '_' . rand(10, 99);
@@ -66,7 +66,7 @@ class BotAdminController extends OGameController
         $selectedProfile = (string) $request->input('bot_profile', $profiles[array_rand($profiles)]);
         $selectedSubType = (string) $request->input('bot_sub_type', $subTypes[array_rand($subTypes)]);
 
-        // 2. Création de l'utilisateur
+        // 2. Create user account
         $bot = User::create([
             'username' => $randomName,
             'is_bot' => true,
@@ -81,7 +81,7 @@ class BotAdminController extends OGameController
             'planet_current' => 0,
         ]);
 
-        // 3. Coordonnées et insertion complète dans la table `planets`
+        // 3. Coordinates and full insert into `planets` table
         $galaxy = rand(1, config('ogame.max_galaxies', 5));
         $system = rand(1, config('ogame.max_systems', 499));
         $planetPosition = rand(4, 12);
@@ -114,7 +114,7 @@ class BotAdminController extends OGameController
             'updated_at' => now(),
         ]);
 
-        // 4. Initialisation de la ligne dans `users_tech`
+        // 4. Initialize row in `users_tech`
         if (Schema::hasTable('users_tech')) {
             DB::table('users_tech')->insertOrIgnore(['user_id' => $bot->id]);
         }
@@ -153,7 +153,7 @@ class BotAdminController extends OGameController
             'bot_sub_type' => 'nullable|string|in:DEFENSIF,EQUILIBRE,OFFENSIF',
         ]);
 
-        // 1. Mise à jour utilisateur
+        // 1. Update user
         $bot->username = (string)$request->input('username');
         if ($request->filled('bot_profile')) {
             $bot->bot_profile = (string) $request->input('bot_profile');
@@ -166,12 +166,12 @@ class BotAdminController extends OGameController
         }
         $bot->save();
 
-        // 2. Enregistrement des recherches
+        // 2. Save research levels
         if ($request->has('research')) {
             $this->saveUserResearches($bot->id, (array)$request->input('research'));
         }
 
-        // 3. Mise à jour directe de la planète
+        // 3. Direct planet update
         if ($request->has('planets')) {
             $planetColumns = Schema::getColumnListing('planets');
 
@@ -286,7 +286,7 @@ class BotAdminController extends OGameController
     }
 
     /**
-     * Lecture des recherches depuis la table `users_tech` d'OGameX.
+     * Read research levels from OGameX `users_tech` table.
      */
     private function getUserResearches(int $userId): array
     {
@@ -311,7 +311,7 @@ class BotAdminController extends OGameController
 
         $results = [];
 
-        // 1. Consultation de la table `users_tech`
+        // 1. Query `users_tech` table
         if (Schema::hasTable('users_tech')) {
             $row = DB::table('users_tech')->where('user_id', $userId)->first();
             if ($row) {
@@ -326,7 +326,7 @@ class BotAdminController extends OGameController
             }
         }
 
-        // 2. Recherche par ligne pivot (tech_id / level) si applicable
+        // 2. Pivot-row lookup (tech_id / level) if applicable
         if (Schema::hasTable('users_tech')) {
             $cols = Schema::getColumnListing('users_tech');
             if (in_array('tech_id', $cols) || in_array('technology_id', $cols)) {
@@ -346,7 +346,7 @@ class BotAdminController extends OGameController
             }
         }
 
-        // Initialisation à 0 pour toute recherche absente
+        // Default to 0 for any missing research
         foreach ($techMapping as $key => $aliases) {
             if (!isset($results[$key])) {
                 $results[$key] = 0;
@@ -357,7 +357,7 @@ class BotAdminController extends OGameController
     }
 
     /**
-     * Sauvegarde des recherches dans la table `users_tech`.
+     * Save research levels into `users_tech` table.
      */
     private function saveUserResearches(int $userId, array $researches): void
     {

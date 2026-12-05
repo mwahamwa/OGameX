@@ -23,29 +23,28 @@ use OGame\Services\SettingsService;
 use Throwable;
 
 /**
- * Service orchestrant les attaques groupées ACS (Alliance Combat Strike)
- * entre bots d'une même alliance.
+ * Orchestrates ACS (Alliance Combat Strike) group attacks between bots in the same alliance.
  *
- * Principe :
- *  1. Un bot RAIDEUR identifie une cible trop défendue pour un raid solo.
- *  2. Il lance une mission d'attaque (type 1) qui est convertie en union ACS (type 2).
- *  3. Les autres bots de la même alliance ayant des slots libres rejoignent l'union.
+ * Flow:
+ *  1. A RAIDER bot identifies a target too heavily defended for a solo raid.
+ *  2. It launches an attack mission (type 1) converted into an ACS union (type 2).
+ *  3. Other bots in the same alliance with free fleet slots join the union.
  */
 class BotAcsService
 {
     /**
-     * Ressources minimales (butin 50%) sur la cible pour déclencher un ACS.
+     * Minimum target resources (50% loot) required to trigger an ACS attack.
      */
     private const MIN_ACS_TARGET_LOOT = 50000;
 
     /**
-     * Défenses/vaisseaux minimum chez la cible pour que l'ACS soit nécessaire
-     * (cibles sans défense sont gérées en raid solo par BotCombatService).
+     * Minimum defender ships/defenses required for ACS to be worthwhile
+     * (undefended targets are handled solo by BotCombatService).
      */
     private const MIN_DEFENDED_UNITS = 50;
 
     /**
-     * Profils éligibles à initier un ACS.
+     * Bot profiles eligible to initiate an ACS attack.
      *
      * @var string[]
      */
@@ -66,13 +65,13 @@ class BotAcsService
     }
 
     /**
-     * Orchestre les attaques ACS pour un bot initiateur potentiel.
+     * Orchestrates ACS attacks for a potential initiator bot.
      *
-     * Appelé une fois par cycle global, après la boucle par planète.
-     * - Vérifie que le bot est un profil RAIDEUR.
-     * - Cherche la meilleure cible ACS parmi les rapports d'espionnage.
-     * - Lance l'attaque initiatrice et crée l'union.
-     * - Invite les bots alliés disponibles à rejoindre.
+     * Called once per global cycle after the per-planet loop:
+     * - Checks that the bot uses a RAIDER profile.
+     * - Finds the best ACS target from recent espionage reports.
+     * - Launches the initiator attack and creates the union.
+     * - Invites available allied bots to join.
      *
      * @param PlayerService $initiator
      * @param string $profile
@@ -84,12 +83,12 @@ class BotAcsService
         string $profile,
         callable|null $logger = null,
     ): void {
-        // Seuls les RAIDEURS initient des ACS
+        // Only RAIDER bots initiate ACS attacks
         if (!in_array($profile, self::INITIATOR_PROFILES, true)) {
             return;
         }
 
-        // Minimum 2 slots libres (1 pour l'attaque, 1 de réserve)
+        // Require at least 2 free slots (1 for the attack, 1 reserve)
         $freeSlots = $initiator->getFleetSlotsMax() - $initiator->getFleetSlotsInUse();
         if ($freeSlots < 2) {
             return;
@@ -100,13 +99,13 @@ class BotAcsService
             return;
         }
 
-        // Trouver la meilleure planète pour lancer l'attaque (celle avec le plus de vaisseaux)
+        // Find the best planet to launch the attack (most combat ships)
         $bestPlanet = $this->findBestAttackPlanet($initiator);
         if ($bestPlanet === null) {
             return;
         }
 
-        // Chercher une cible ACS
+        // Search for an ACS target
         $acsTarget = $this->findAcsTarget($initiator, $bestPlanet);
         if ($acsTarget === null) {
             return;
@@ -118,14 +117,14 @@ class BotAcsService
                 return;
             }
 
-            // Convertir la mission d'attaque en union ACS
+            // Convert attack mission into an ACS union
             $union = $this->fleetUnionService->createUnion($mission, 'ACS-BOT');
 
             if ($logger) {
                 $logger("   ⚔️ [ACS] Union créée (ID: {$union->id}) vers {$acsTarget['coordinate']->asString()} — Butin estimé: " . number_format($acsTarget['total_loot']));
             }
 
-            // Inviter les bots alliés à rejoindre l'union
+            // Invite allied bots to join the union
             $this->inviteAllyBots($initiatorUser, $union, $logger);
         } catch (Throwable $e) {
             $this->logJson('BOT_ACS_COORDINATE_ERROR', [
@@ -136,10 +135,10 @@ class BotAcsService
     }
 
     /**
-     * Tente de rejoindre une union ACS existante créée par un bot allié.
+     * Attempts to join an existing ACS union created by an allied bot.
      *
-     * @param PlayerService $supporter Le bot qui rejoint
-     * @param FleetUnion $union L'union à rejoindre
+     * @param PlayerService $supporter Joining bot
+     * @param FleetUnion $union Target union
      * @param (callable(string): void)|null $logger
      * @return void
      */
@@ -153,7 +152,7 @@ class BotAcsService
             return;
         }
 
-        // 1. Valider que l'union n'est ni saturée ni expirée avant toute création
+        // 1. Validate union capacity and arrival window before creating anything
         if ($union->hasReachedMaxFleets() || $union->hasReachedMaxPlayers()) {
             return;
         }
@@ -163,7 +162,7 @@ class BotAcsService
             return;
         }
 
-        // Trouver la meilleure planète du supporter pour envoyer une flotte
+        // Find the supporter's best planet to dispatch a fleet
         $bestPlanet = $this->findBestAttackPlanet($supporter);
         if ($bestPlanet === null) {
             return;
@@ -171,13 +170,13 @@ class BotAcsService
 
         $targetCoord = new Coordinate($union->galaxy_to, $union->system_to, $union->position_to);
 
-        // Construire une petite escorte de soutien
+        // Build a small support escort
         $units = $this->buildSupportFleet($bestPlanet);
         if ($units->getAmount() === 0) {
             return;
         }
 
-        // 2. Valider le temps de vol, carburant, capacité et légalité AVANT de lancer la mission
+        // 2. Validate flight time, fuel, cargo capacity, and legality before dispatching
         $targetType = PlanetType::from($union->planet_type_to);
         $guard = $this->fleetDispatchGuard->check($bestPlanet, $targetCoord, $targetType, 1, $units, null, 10.0, 0);
         if (!$guard['ok'] || $guard['mission'] === null) {
@@ -197,7 +196,7 @@ class BotAcsService
                     return;
                 }
 
-                // Créer la mission d'attaque standard (joinUnion() la convertira en ACS Attack type 2)
+                // Create standard attack mission (joinUnion() converts it to ACS Attack type 2)
                 $mission = $this->fleetMissionService->createNewFromPlanet(
                     planet: $bestPlanet,
                     targetCoordinate: $targetCoord,
@@ -211,7 +210,7 @@ class BotAcsService
                     retreatAfterDefenderRetreat: false
                 );
 
-                // Rejoindre l'union (valide ally/buddy, délai 30%, etc.)
+                // Join the union (validates ally/buddy, 30% delay cap, etc.)
                 $this->fleetUnionService->joinUnion($union, $mission);
                 PlayerService::clearFleetSlotCache();
 
@@ -228,16 +227,16 @@ class BotAcsService
     }
 
     /**
-     * Recherche la meilleure cible ACS parmi les rapports d'espionnage récents (< 48h).
+     * Finds the best ACS target from recent espionage reports (< 12h).
      *
-     * Critères :
-     * - Butin estimé (50%) ≥ MIN_ACS_TARGET_LOOT
-     * - Défenses/vaisseaux ≥ MIN_DEFENDED_UNITS (sinon raid solo suffisant)
-     * - Pas d'attaque/ACS déjà en cours vers cette cible
-     * - Pas un membre de la même alliance
+     * Criteria:
+     * - Estimated loot (50%) >= MIN_ACS_TARGET_LOOT
+     * - Defenses/ships >= MIN_DEFENDED_UNITS (otherwise solo raid suffices)
+     * - No active attack/ACS already in flight toward this target
+     * - Not a member of the same alliance
      *
      * @param PlayerService $initiator
-     * @param PlanetService $planet Planète de référence pour le calcul de distance
+     * @param PlanetService $planet Reference planet for distance calculation
      * @return array{coordinate: Coordinate, planet_type: int, units: UnitCollection, total_loot: int, total_defense: int}|null
      */
     public function findAcsTarget(PlayerService $initiator, PlanetService $planet): array|null
@@ -256,7 +255,7 @@ class BotAcsService
             ->orderBy('created_at', 'desc')
             ->get();
 
-        // Dédupliquer par coordonnées (garder le plus récent)
+        // Deduplicate by coordinates (keep newest)
         $latestReports = [];
         foreach ($reports as $report) {
             $key = "{$report->planet_galaxy}:{$report->planet_system}:{$report->planet_position}:{$report->planet_type}";
@@ -270,7 +269,7 @@ class BotAcsService
         $highestScore = -1.0;
 
         foreach ($latestReports as $report) {
-            // Ne pas attaquer les alliés ni les admins
+            // Skip allies and admins
             if ($report->planet_user_id !== null) {
                 $targetUser = User::find($report->planet_user_id);
                 if ($targetUser !== null) {
@@ -284,7 +283,7 @@ class BotAcsService
                 }
             }
 
-            // Pas d'attaque ou d'ACS déjà en vol vers cette cible
+            // Skip if an attack or ACS is already in flight toward this target
             $hasActiveAttack = FleetMission::where('user_id', $initiator->getId())
                 ->where('galaxy_to', $report->planet_galaxy)
                 ->where('system_to', $report->planet_system)
@@ -298,7 +297,7 @@ class BotAcsService
                 continue;
             }
 
-            // Calcul du butin estimé (pillage standard 50%)
+            // Compute estimated loot (standard 50% plunder)
             $metal = (int)($report->resources['metal'] ?? 0);
             $crystal = (int)($report->resources['crystal'] ?? 0);
             $deut = (int)($report->resources['deuterium'] ?? 0);
@@ -308,18 +307,18 @@ class BotAcsService
                 continue;
             }
 
-            // Rejeter les rapports sans détection flotte/défense (éviter les suicides aveugles)
+            // Reject reports missing fleet/defense detection (avoid blind suicides)
             if (!is_array($report->defense) || !is_array($report->ships)) {
                 continue;
             }
 
-            // La cible doit être suffisamment défendue pour nécessiter l'ACS
+            // Target must have enough defense to justify an ACS attack
             $totalDefense = array_sum($report->defense) + array_sum($report->ships);
             if ($totalDefense < self::MIN_DEFENDED_UNITS) {
                 continue;
             }
 
-            // Si le bot peut vaincre seul la cible, pas besoin d'ACS (le raid solo s'en charge)
+            // Skip if the bot can solo the target (handled by solo raid)
             if ($this->botCombatService->canBotSoloAttack(['units' => $report->defense, 'ships' => $report->ships], $planet, $initiator)) {
                 continue;
             }
@@ -346,7 +345,7 @@ class BotAcsService
     }
 
     /**
-     * Recherche la planète du bot avec le plus grand potentiel de combat.
+     * Finds the bot planet with the highest combat ship count.
      *
      * @param PlayerService $player
      * @return PlanetService|null
@@ -369,7 +368,7 @@ class BotAcsService
             }
         }
 
-        // Fallback : n'importe quelle planète avec des vaisseaux de transport
+        // Fallback: any planet with cargo ships
         if ($bestPlanet === null) {
             foreach ($player->planets->allPlanets() as $planetService) {
                 $cargo = $planetService->getObjectAmount('large_cargo') + $planetService->getObjectAmount('small_cargo');
@@ -384,7 +383,7 @@ class BotAcsService
     }
 
     /**
-     * Construit la flotte d'attaque initiatrice pour un ACS (50% des vaisseaux de combat).
+     * Builds the initiator attack fleet for an ACS union (50% of combat ships).
      *
      * @param PlanetService $planet
      * @return UnitCollection
@@ -402,7 +401,7 @@ class BotAcsService
             }
         }
 
-        // Quelques transporteurs pour le butin
+        // Add cargo ships to carry loot
         $largeCargo = $planet->getObjectAmount('large_cargo');
         if ($largeCargo > 0) {
             $units->addUnit(ObjectService::getUnitObjectByMachineName('large_cargo'), min($largeCargo, 10));
@@ -415,8 +414,8 @@ class BotAcsService
     }
 
     /**
-     * Construit la flotte de soutien pour un bot rejoignant une union ACS.
-     * Envoie 30% de chaque type de vaisseau de combat disponible (sans suicide d'unité isolée).
+     * Builds the support fleet for a bot joining an ACS union.
+     * Sends 30% of each available combat ship type (avoiding isolated suicide sends).
      *
      * @param PlanetService $planet
      * @return UnitCollection
@@ -445,7 +444,7 @@ class BotAcsService
     }
 
     /**
-     * Lance la mission d'attaque initiatrice pour l'ACS.
+     * Launches the initiator attack mission for the ACS union.
      *
      * @param PlayerService $initiator
      * @param PlanetService $planet
@@ -498,7 +497,7 @@ class BotAcsService
             planet: $planet,
             targetCoordinate: $target['coordinate'],
             targetType: $targetType,
-            missionType: 1, // Attack — sera convertie en ACS Attack (type 2) par createUnion()
+            missionType: 1, // Attack — converted to ACS Attack (type 2) by createUnion()
             units: $units,
             resources: new Resources(0, 0, 0, 0),
             speedPercent: 10.0,
@@ -513,7 +512,7 @@ class BotAcsService
     }
 
     /**
-     * Cherche les bots alliés disponibles et les invite à rejoindre l'union ACS.
+     * Finds available allied bots and invites them to join the ACS union.
      *
      * @param User $initiatorUser
      * @param FleetUnion $union
@@ -526,14 +525,14 @@ class BotAcsService
             return;
         }
 
-        // Récupérer tous les bots de la même alliance (hors initiateur)
+        // Fetch all bots in the same alliance (excluding initiator)
         $allyBots = User::where('is_bot', true)
             ->where('alliance_id', $initiatorUser->alliance_id)
             ->where('id', '!=', $initiatorUser->id)
             ->get();
 
         foreach ($allyBots as $allyBot) {
-            // Arrêter si l'union est pleine
+            // Stop once the union is full
             $union->refresh();
             if ($union->hasReachedMaxFleets() || $union->hasReachedMaxPlayers()) {
                 break;

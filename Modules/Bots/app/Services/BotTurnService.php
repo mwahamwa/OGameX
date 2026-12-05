@@ -43,7 +43,7 @@ use OGame\Services\UnitQueueService;
 use Throwable;
 
 /**
- * Interface pour les évaluateurs de score d'action.
+ * Interface for action utility score evaluators.
  */
 interface ActionEvaluatorInterface
 {
@@ -54,7 +54,7 @@ interface ActionEvaluatorInterface
 }
 
 /**
- * Évaluateur des cas critiques et urgences (Énergie négative, Hangars saturés, Cases pleines).
+ * Evaluator for critical emergencies (negative energy, saturated storages, full fields).
  */
 class CriticalStateEvaluator implements ActionEvaluatorInterface
 {
@@ -73,7 +73,7 @@ class CriticalStateEvaluator implements ActionEvaluatorInterface
             + $context->getBuildingLevel('deuterium_synthesizer');
         $availableEnergy = $context->getEnergy();
 
-        // 1. Énergie critique (Urgence absolue : score 2500+)
+        // 1. Critical energy (highest priority: score 2500+)
         if ($availableEnergy < 0 || ($totalMines >= 1 && $solarLevel === 0 && $fusionLevel === 0)) {
             $energyTechLevel = $context->getResearchLevel('energy_technology');
             $deutSynthLevel = $context->getBuildingLevel('deuterium_synthesizer');
@@ -107,13 +107,13 @@ class CriticalStateEvaluator implements ActionEvaluatorInterface
                 ]);
             }
         } elseif ($availableEnergy < 15) {
-            // Buffer préventif stratégique d'énergie (au-dessus du ROI max des mines 260, sans verrouiller < 1000)
+            // Strategic preventive energy buffer (above max mine ROI 260, without locking < 1000)
             $actions[] = new BotAction('build_building', 'solar_plant', $solarLevel + 1, 280.0 + (15 - $availableEnergy) * 2.0, [
                 'reason' => 'ENERGY_BUFFER_PREVENTIVE',
             ]);
         }
 
-        // 2. Gestion intelligente des Hangars & Réservoirs : urgence réelle >= 90% seulement, tampon modéré >= 70%
+        // 2. Smart storage management: critical urgency >= 90% only, moderate buffer >= 70%
         $metal = $context->getMetal();
         $crystal = $context->getCrystal();
         $deut = $context->getDeuterium();
@@ -164,7 +164,7 @@ class CriticalStateEvaluator implements ActionEvaluatorInterface
             ]);
         }
 
-        // 3. Espace planétaire / Terraformer
+        // 3. Planet field space / Terraformer
         $freeFields = $context->getMaxFields() - $context->getUsedFields();
         if ($freeFields <= 4 && $freeFields > 0) {
             $terraformerLevel = $context->getBuildingLevel('terraformer') + 1;
@@ -193,7 +193,7 @@ class CriticalStateEvaluator implements ActionEvaluatorInterface
 }
 
 /**
- * Évaluateur stratégique calculant les scores en fonction du profil d'IA.
+ * Strategic evaluator scoring actions according to the bot AI profile.
  */
 class ProfileStrategyEvaluator implements ActionEvaluatorInterface
 {
@@ -446,7 +446,7 @@ class ProfileStrategyEvaluator implements ActionEvaluatorInterface
 }
 
 /**
- * Évaluateur pour l'arbre technologique réactif et les jalons stratégiques v2.
+ * Evaluator for the reactive tech tree and strategic v2 milestones.
  */
 class GoalOrientedTechTreeEvaluator implements ActionEvaluatorInterface
 {
@@ -461,7 +461,7 @@ class GoalOrientedTechTreeEvaluator implements ActionEvaluatorInterface
 }
 
 /**
- * Évaluateur d'adaptation aux menaces et riposte défensive v2.
+ * Evaluator for threat adaptation and defensive retaliation v2.
  */
 class ThreatAdaptationEvaluator implements ActionEvaluatorInterface
 {
@@ -500,7 +500,7 @@ class ThreatAdaptationEvaluator implements ActionEvaluatorInterface
 }
 
 /**
- * Moteur de décision dynamique : Agrège les actions et retient la meilleure action calculée.
+ * Dynamic decision engine: aggregates candidate actions and selects the highest-scoring action.
  */
 class DynamicDecisionEngine
 {
@@ -768,7 +768,7 @@ class BotTurnService
                 }
             }
 
-            // Exécution pour chaque planète
+            // Execute turn loop for each planet
             $allBodyServices = $playerService->planets->all();
             $allBodyIds = array_map(static fn (PlanetService $body): int => $body->getPlanetId(), $allBodyServices);
             if ($allBodyIds !== []) {
@@ -863,12 +863,12 @@ class BotTurnService
                             break;
                         }
 
-                        // Éviter de dupliquer le même type d'action dans une même passe (1 bâtiment max, 1 recherche max, 1 paquet d'unités max)
+                        // Avoid duplicating the same action type in one pass (max 1 building, 1 research, 1 unit batch)
                         if (in_array($action->type, $executedTypes, true)) {
                             continue;
                         }
 
-                        // Si un bâtiment critique (>= 1000) attend des ressources, ne pas dépenser sur un bâtiment moins prioritaire
+                        // If a critical building (>= 1000) is waiting for resources, do not spend on lower-priority buildings
                         if ($blockLowerBuildings && $action->type === 'build_building') {
                             continue;
                         }
@@ -1161,8 +1161,8 @@ class BotTurnService
     }
 
     /**
-     * Orchestre les attaques ACS pour le bot courant.
-     * Seuls les bots RAIDEUR éligibles avec une alliance lancent des ACS.
+     * Orchestrates ACS attacks for the current bot.
+     * Only eligible RAIDER bots in an alliance initiate ACS unions.
      *
      * @param PlayerService $playerService
      * @param string $profile
@@ -1268,19 +1268,19 @@ class BotTurnService
                     if ($this->objectService->objectRequirementsMet($decision->target, $planet) && ObjectService::objectCharacterClassMet($decision->target, $planet)) {
                         $unitQueueItems = $this->unitQueueService->retrieveQueueItems($planet);
 
-                        // Limiter la file d'attente active pour éviter d'engorger la base de données
+                        // Cap active unit queue items to avoid bloating the database
                         $activeUnitQueues = $unitQueueItems->count();
                         if ($activeUnitQueues >= 3) {
                             break;
                         }
 
-                        // Ne pas surcharger la file si le temps de construction cumulé dépasse déjà 2 heures
+                        // Do not overload the queue if cumulative build time already exceeds 2 hours
                         $lastQueueTimeEnd = $this->unitQueueService->retrieveQueueTimeEnd($planet);
                         if ($lastQueueTimeEnd && ($lastQueueTimeEnd - time()) > 7200) {
                             break;
                         }
 
-                        // Éviter la duplication des dômes de bouclier (max 1 par planète, vérifie aussi la file active)
+                        // Prevent duplicate shield domes (max 1 per planet, including active queue)
                         if ($decision->target === 'small_shield_dome' || $decision->target === 'large_shield_dome') {
                             $alreadyQueued = $unitQueueItems->where('object_id', $object->id)->isNotEmpty();
                             if ($alreadyQueued || $planet->getObjectAmount($decision->target) >= 1) {
@@ -1288,7 +1288,7 @@ class BotTurnService
                             }
                         }
 
-                        // Plafond souple pour les transporteurs par planète pour éviter l'accumulation infinie
+                        // Soft cap on cargo ships per planet to prevent unbounded accumulation
                         if (in_array($decision->target, ['small_cargo', 'large_cargo'], true)) {
                             $cargoCap = match ($context->profile) {
                                 self::PROFILE_MINER => 4000,
@@ -1302,7 +1302,7 @@ class BotTurnService
                             }
                         }
 
-                        // Quotas défensifs pour éviter les bunkers démesurés (inclus les unités déjà en file)
+                        // Defense caps to avoid oversized bunkers (including queued units)
                         $defenseCap = match ($decision->target) {
                             'rocket_launcher' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 15000 : 5000),
                             'light_laser' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 8000 : 3000),
@@ -1716,8 +1716,8 @@ class BotTurnService
             && $planetService->getObjectLevel('solar_plant') === 0
             && $planetService->getObjectLevel('fusion_plant') === 0;
 
-        // Si l'énergie est négative ou aucune centrale sur planète, ne JAMAIS construire de mines de ressources
-        // Priorité exclusive à la centrale solaire / fusion pour rétablir la production
+        // If energy is negative or no power plant exists on planet, NEVER build resource mines;
+        // prioritize solar/fusion power exclusively to restore production.
         if (!$isMoon && ($planetService->energy()->get() < 0 || $hasNoPowerPlant)) {
             $solarObj = $this->objectService->getObjectByMachineName('solar_plant');
             $price = $this->objectService->getObjectPrice('solar_plant', $planetService);
@@ -1731,7 +1731,7 @@ class BotTurnService
                 return;
             }
 
-            // Fallback Centrale à Fusion
+            // Fusion Plant fallback
             if ($this->objectService->objectRequirementsMet('fusion_plant', $planetService)) {
                 $fusionPrice = $this->objectService->getObjectPrice('fusion_plant', $planetService);
                 if ($hasFreeField && $planetService->hasResources($fusionPrice)) {
@@ -1830,7 +1830,7 @@ class BotTurnService
             default => 0.50, // EQUILIBRE
         };
 
-        // 1. Quotas défensifs par posture pour éviter les bunkers disproportionnés (ex: 600M de lanceurs)
+        // 1. Posture-based defense caps to prevent oversized bunkers (e.g. 600M rocket launchers)
         $defenseCaps = match ($subType) {
             self::SUBTYPE_DEFENSIVE => [
                 'rocket_launcher' => 15000,
@@ -1870,7 +1870,7 @@ class BotTurnService
             ],
         };
 
-        // 2. Plafond souple pour les transporteurs par planète pour réinvestir les ressources dans les flottes de combat et la recherche
+        // 2. Soft cap on cargo ships per planet so resources go toward combat fleets and research
         $cargoSoftCap = match ($profile) {
             self::PROFILE_MINER => 4000,
             self::PROFILE_RAIDER => 8000,
@@ -1878,7 +1878,7 @@ class BotTurnService
         };
         $currentCargoCount = $planetService->getObjectAmount('small_cargo') + $planetService->getObjectAmount('large_cargo');
 
-        // 3. Évaluation des besoins prioritaires en sondes et recycleurs
+        // 3. Evaluate priority needs for probes and recyclers
         $currentProbes = $planetService->getObjectAmount('espionage_probe');
         $currentRecyclers = $planetService->getObjectAmount('recycler');
         $combatShipsCount = $planetService->getObjectAmount('light_fighter')
@@ -1891,7 +1891,7 @@ class BotTurnService
 
         $desiredRecyclers = max(30, (int) ceil($combatShipsCount * 0.20));
 
-        // Injecter des priorités d'urgence si carence critique en sondes ou recycleurs
+        // Inject urgent priorities on critical shortage of probes or recyclers
         $urgentPriorities = [];
         if ($shipyardLevel >= 3 && $currentProbes < 40 && ObjectService::objectRequirementsMet('espionage_probe', $planetService)) {
             $urgentPriorities[] = ['espionage_probe', min(30, 40 - $currentProbes)];
@@ -2064,12 +2064,12 @@ class BotTurnService
         foreach ($allPriorities as [$unitName, $baseAmount]) {
             $object = $this->objectService->getObjectByMachineName($unitName);
 
-            // Ne pas empiler le même type d'unité s'il est déjà en file d'attente
+            // Avoid stacking the same unit type if already queued
             if (in_array($object->id, $alreadyQueuedObjectIds, true)) {
                 continue;
             }
 
-            // Vérification des quotas défensifs
+            // Enforce defense caps
             if (isset($defenseCaps[$unitName])) {
                 $currentAmount = $planetService->getObjectAmount($unitName);
                 if ($currentAmount >= $defenseCaps[$unitName]) {
@@ -2077,7 +2077,7 @@ class BotTurnService
                 }
             }
 
-            // Plafonnement des transporteurs pour réinvestir dans le combat/tech
+            // Enforce cargo soft cap to reinvest in combat/tech
             if (($unitName === 'small_cargo' || $unitName === 'large_cargo') && $currentCargoCount >= $cargoSoftCap) {
                 continue;
             }
@@ -2277,7 +2277,7 @@ class BotTurnService
     }
 
     /**
-     * Débloque une planète saturée en achetant une extension de cases (AM) ou en démolissant un bâtiment redondant.
+     * Unblocks a full planet by buying a field extension (DM) or downgrading a redundant building.
      */
     private function manageFullPlanetFields(PlayerService $playerService, PlanetService $planetService, callable|null $logger = null): void
     {
@@ -2402,8 +2402,8 @@ class BotTurnService
     }
 
     /**
-     * Gère l'évolution des formes de vie sur la planète d'un bot.
-     * Règle : Humains par défaut avant d'en découvrir d'autres via exploration/expéditions.
+     * Manages lifeform progression on a bot planet.
+     * Rule: default to Humans until other species are discovered via exploration/expeditions.
      */
     private function processBotLifeforms(
         PlayerService $playerService,
@@ -2429,8 +2429,8 @@ class BotTurnService
             default => LifeformType::HUMANS,
         };
 
-        // 1. Choix / Transition de l'espèce
-        // Règle AGENTS.md : Défaut Humains avant découverte. Si l'espèce préférée est découverte, l'adopter.
+        // 1. Species selection / transition
+        // AGENTS.md rule: default to Humans before discovery; switch once preferred species is discovered.
         if ($lifeform->lifeform_type === LifeformType::NONE) {
             $chosenType = in_array($preferredType->value, $discovered, true) ? $preferredType : LifeformType::HUMANS;
             $lifeformService->chooseSpecies($planet, $chosenType);
@@ -2439,7 +2439,7 @@ class BotTurnService
             }
             $lifeform = $lifeformService->getLifeform($planet);
         } elseif ($lifeform->lifeform_type === LifeformType::HUMANS && in_array($preferredType->value, $discovered, true)) {
-            // Le bot a découvert sa race de spécialité (Rock'tal / Méchas / Kaelesh) -> transition de la planète
+            // Bot discovered its specialty species (Rock'tal / Mechas / Kaelesh) -> transition planet
             $lifeformService->chooseSpecies($planet, $preferredType);
             if ($logger) {
                 $logger("   🧬 [Forme de vie] Transition vers l'espèce spécialisée {$preferredType->getName()} sur {$planetService->getPlanetName()}");
@@ -2447,7 +2447,7 @@ class BotTurnService
             $lifeform = $lifeformService->getLifeform($planet);
         }
 
-        // 2. Développement des bâtiments de forme de vie essentiels et avancés
+        // 2. Develop essential and advanced lifeform buildings
         $maxLfUpgrades = max(1, (int) config('bots.max_lifeform_upgrades_per_planet', 1));
         $buildingObjects = ObjectService::getLifeformBuildingObjectsByType($lifeform->lifeform_type);
         if (!empty($buildingObjects)) {
@@ -2460,7 +2460,7 @@ class BotTurnService
                 }
                 $upgradedOne = false;
                 foreach ($buildingObjects as $candidate) {
-                    // Vérifier les prérequis de ce bâtiment
+                    // Check building prerequisites
                     $reqsMet = true;
                     if (!empty($candidate->requirements)) {
                         foreach ($candidate->requirements as $req) {
@@ -2481,7 +2481,7 @@ class BotTurnService
                         && $planetService->crystal()->get() >= $cost->crystal->get()
                         && $planetService->deuterium()->get() >= $cost->deuterium->get();
 
-                    // Budget modéré : max 50% des réserves actuelles
+                    // Moderate budget: max 50% of current reserves
                     $isAffordable = ($cost->metal->get() <= $planetService->metal()->get() * 0.5)
                         && ($cost->crystal->get() <= $planetService->crystal()->get() * 0.5);
 
@@ -2492,7 +2492,7 @@ class BotTurnService
                         $lfBuildingUpgrades++;
                         $upgradedOne = true;
 
-                        // Gain XP (1% des ressources dépensées)
+                        // XP gain (1% of resources spent)
                         $xpGained = max(1, (int) floor($cost->sum() / 100));
                         $lifeformService->addRaceXp($user, $lifeform->lifeform_type, $xpGained);
 
@@ -2509,7 +2509,7 @@ class BotTurnService
             }
         }
 
-        // 3. Recherche des technologies de forme de vie débloquées
+        // 3. Research unlocked lifeform technologies
         $slotsToEvaluate = range(1, 18);
         $lfTechUpgrades = 0;
         foreach ($slotsToEvaluate as $slotIndex) {
@@ -2539,7 +2539,7 @@ class BotTurnService
             $techPrice = $lifeformService->getTechPrice($planet, $slotIndex);
             $hasResources = $planetService->hasResources($techPrice);
 
-            // Pour le slot 1 : priorité maximale si niveau 0 (coût très bas, débloque l'ambassadeur)
+            // Slot 1: top priority at level 0 (very low cost, unlocks ambassador)
             $isPrioritarySlot1 = ($slotIndex === 1 && $info['level'] === 0);
             $isAffordable = $isPrioritarySlot1
                 || ($techPrice->metal->get() <= $planetService->metal()->get() * 0.4
@@ -2571,12 +2571,12 @@ class BotTurnService
                         'level' => $updatedInfo['level'],
                     ]);
                 } catch (Throwable $e) {
-                    // Erreur ignorée
+                    // Ignored error
                 }
             }
         }
 
-        // 4. Découverte de formes de vie dans la galaxie
+        // 4. Discover new lifeforms in the galaxy
         if ($planetService->deuterium()->get() >= 5000
             && $lifeformService->getDiscoveryCountToday($user) < 50
             && $lifeformService->hasAmbassadorTech($user)
@@ -2938,7 +2938,7 @@ class BotTurnService
     }
 
     /**
-     * Rapatrie les excédents de ressources des colonies secondaires vers la colonie principale (fret logistique).
+     * Consolidates surplus resources from secondary colonies to the main hub (logistics freight).
      */
     private function processBotResourceConsolidation(PlayerService $playerService, string $profile, callable|null $logger = null): void
     {
@@ -3208,7 +3208,7 @@ class BotTurnService
     }
 
     /**
-     * Achète le conteneur journalier à l'Import/Export si les ressources le permettent.
+     * Purchases the daily Import/Export container if planet resources allow.
      */
     private function processBotImportExport(PlayerService $playerService, string $profile, callable|null $logger = null): void
     {

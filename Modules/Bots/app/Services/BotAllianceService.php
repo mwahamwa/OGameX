@@ -89,7 +89,7 @@ class BotAllianceService
                 return;
             }
 
-            // 1. Si le bot n'a pas d'alliance, chercher ou fonder une alliance équilibrée
+            // 1. If the bot has no alliance, join or create a balanced alliance
             if ($user->alliance_id === null) {
                 $this->joinOrCreateFactionAlliance($player, $profile, $logger);
                 return;
@@ -100,13 +100,13 @@ class BotAllianceService
                 return;
             }
 
-            // 2. Si le bot est membre ou fondateur d'une alliance, gérer les candidatures
+            // 2. If the bot is a member or founder, review pending applications
             $this->manageAllianceApplications($player, $alliance, $logger);
 
-            // 3. Gérer les guerres et la diplomatie d'alliance
+            // 3. Handle wars and alliance diplomacy
             $this->manageWarsAndDiplomacy($player, $alliance, $profile, $logger);
 
-            // 4. Déployer des balises de saut sur les lunes/planètes clés
+            // 4. Deploy jump beacons on key moons/planets
             $this->manageJumpBeacons($player, $alliance, $logger);
         } catch (Throwable $e) {
             $this->logJson('BOT_ALLIANCE_ERROR', [
@@ -117,8 +117,8 @@ class BotAllianceService
     }
 
     /**
-     * Recherche une alliance équilibrée à rejoindre ou en fonde une nouvelle.
-     * Les bots ne sont plus tous regroupés par faction identique, mais forment des coalitions mixtes.
+     * Finds a balanced alliance to join or creates a new one.
+     * Bots form mixed-profile coalitions rather than grouping strictly by identical faction.
      *
      * @param PlayerService $player
      * @param string $profile
@@ -127,7 +127,7 @@ class BotAllianceService
      */
     private function joinOrCreateFactionAlliance(PlayerService $player, string $profile, callable|null $logger = null): void
     {
-        // Vérifier si une candidature est déjà en cours pour ce joueur
+        // Check if this player already has a pending application
         $hasAnyPending = AllianceApplication::where('user_id', $player->getId())
             ->where('status', AllianceApplication::STATUS_PENDING)
             ->exists();
@@ -142,13 +142,13 @@ class BotAllianceService
             ->with('members.user')
             ->first();
 
-        // 1. Si l'alliance de référence pour cette faction n'existe pas du tout, la fonder
+        // 1. If the reference alliance for this faction does not exist yet, create it
         if ($factionAlliance === null) {
             $this->createAllianceFromTemplate($player, $faction, $profile, $logger);
             return;
         }
 
-        // 2. Si l'alliance de faction a de la place et moins de 2 membres de ce profil, postuler en priorité
+        // 2. If the faction alliance has room and < 2 members with this profile, apply first
         $factionSameProfileCount = 0;
         foreach ($factionAlliance->members as $member) {
             if ($member->user && ($member->user->bot_profile ?? 'EQUILIBRE') === $profile) {
@@ -172,7 +172,7 @@ class BotAllianceService
             }
         }
 
-        // 3. Sinon (alliance de faction saturée en profil ou pleine), chercher une alliance ouverte fondée par un bot
+        // 3. Otherwise (faction alliance full or profile-capped), find an open bot-founded alliance
         $candidates = Alliance::where('is_open', true)
             ->whereIn('founder_user_id', User::where('is_bot', true)->select('id'))
             ->withCount('members')
@@ -180,7 +180,7 @@ class BotAllianceService
             ->with(['members.user'])
             ->get();
 
-        // Filtrer et trier pour favoriser la mixité : max 2 membres du même profil par alliance
+        // Filter and sort to encourage mixed rosters: max 2 members per profile per alliance
         $eligible = $candidates->filter(function (Alliance $alliance) use ($profile) {
             $sameProfileCount = 0;
             foreach ($alliance->members as $member) {
@@ -220,7 +220,7 @@ class BotAllianceService
             }
         }
 
-        // 3. Si aucune alliance ouverte avec de la place ou profil saturé, fonder une nouvelle alliance
+        // 4. If no open alliance has space or profile capacity, create a new alliance
         $chosenTemplate = null;
         foreach (self::ALLIANCE_TEMPLATES as $tpl) {
             if (!Alliance::where('alliance_tag', $tpl['tag'])->exists()) {
@@ -243,7 +243,7 @@ class BotAllianceService
     }
 
     /**
-     * Fonde une nouvelle alliance à partir d'un template.
+     * Founds a new alliance from a preset template.
      *
      * @param PlayerService $player
      * @param array{tag: string, name: string, description: string} $template
@@ -275,7 +275,7 @@ class BotAllianceService
     }
 
     /**
-     * Évalue et accepte les candidatures reçues par l'alliance.
+     * Evaluates and accepts incoming alliance applications.
      *
      * @param PlayerService $player
      * @param Alliance $alliance
@@ -328,14 +328,14 @@ class BotAllianceService
     }
 
     /**
-     * Gère les déclarations de guerre et les propositions de trêve pour les bots.
+     * Manages war declarations and ceasefire proposals for bots.
      */
     private function manageWarsAndDiplomacy(PlayerService $player, Alliance $alliance, string $profile, callable|null $logger = null): void
     {
         $allianceId = $alliance->id;
         $activeWars = $this->allianceWarService->getActiveWarsForAlliance($allianceId);
 
-        // Si le bot est en guerre et subit un déséquilibre massif de pertes (> 5x), demander le cessez-le-feu
+        // Request ceasefire if at war and suffering massive loss imbalance (> 5x)
         foreach ($activeWars as $war) {
             $isAttacker = $war->attacker_alliance_id === $allianceId;
             $myDamage = $isAttacker ? $war->attacker_damage_points : $war->defender_damage_points;
@@ -357,7 +357,7 @@ class BotAllianceService
             }
         }
 
-        // Pour les alliances de pillards/raideurs : si aucune guerre active et présence d'une alliance rivale
+        // For raider alliances: declare war on a rival alliance if no war is currently active
         if ($profile === 'RAIDEUR' && $activeWars->isEmpty() && $alliance->founder_user_id === $player->getId()) {
             $rivalAlliance = Alliance::where('id', '!=', $allianceId)->inRandomOrder()->first();
             if ($rivalAlliance !== null) {
@@ -370,7 +370,7 @@ class BotAllianceService
     }
 
     /**
-     * Déploie et maintient les balises de saut d'alliance sur les planètes / lunes des bots.
+     * Deploys and maintains alliance jump beacons on bot planets/moons.
      */
     private function manageJumpBeacons(PlayerService $player, Alliance $alliance, callable|null $logger = null): void
     {
@@ -380,7 +380,7 @@ class BotAllianceService
                 continue;
             }
 
-            // Déployer une balise de saut si aucune balise n'existe sur la planète
+            // Deploy a jump beacon if none exists on this planet
             $existingBeacon = $this->jumpBeaconService->getBeaconForPlanet($planet->getPlanetId());
             if ($existingBeacon === null) {
                 $this->jumpBeaconService->deployBeacon($planet, $alliance, 1);

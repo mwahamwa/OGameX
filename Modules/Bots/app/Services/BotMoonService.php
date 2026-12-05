@@ -26,9 +26,9 @@ use OGame\Services\SettingsService;
 use Throwable;
 
 /**
- * Service gérant le développement autonome des installations lunaires (Base lunaire, Phalange, Porte),
- * le rapatriement de flotte par Porte de saut spatial, les scans de Phalange de capteurs
- * et les missions offensives de destruction de lune (Mission 9 / RIP).
+ * Manages autonomous moon facility development (Lunar Base, Sensor Phalanx, Jump Gate),
+ * fleet consolidation via Jump Gate, Sensor Phalanx scans,
+ * and offensive moon destruction missions (Mission 9 / Deathstar).
  */
 class BotMoonService
 {
@@ -47,7 +47,7 @@ class BotMoonService
     }
 
     /**
-     * Traite l'ensemble des actions lunaires (infrastructure, porte de saut, phalange et destruction) d'un bot.
+     * Processes all moon actions (infrastructure, jump gate, phalanx, and destruction) for a bot.
      *
      * @param PlayerService $player
      * @param string $profile
@@ -63,7 +63,7 @@ class BotMoonService
     }
 
     /**
-     * Gère la construction et l'évolution des bâtiments sur toutes les lunes du bot.
+     * Manages building construction and upgrades across all moons owned by the bot.
      *
      * @param PlayerService $player
      * @param string $profile
@@ -84,7 +84,7 @@ class BotMoonService
                 $moon->reloadPlanet();
                 $moon->updateResources();
 
-                // Vérifier si une construction est déjà en cours sur cette lune
+                // Skip if a building is already in queue on this moon
                 $queue = $this->buildingQueueService->retrieveQueueItems($moon);
                 if ($queue->count() > 0) {
                     continue;
@@ -99,7 +99,7 @@ class BotMoonService
                 $jumpGateLevel = $moon->getObjectLevel('jump_gate');
                 $shipyardLevel = $moon->getObjectLevel('shipyard');
 
-                // 1. Sélectionner une installation lunaire légale et constructible (Base lunaire requise avant Phalange/Porte)
+                // 1. Select a legal, constructible moon facility (Lunar Base required before Phalanx/Jump Gate)
                 $candidates = [];
                 if ($moonBaseLevel < 1 || $usedFields >= $maxFields - 1 || $maxFields <= 1) {
                     $candidates[] = 'lunar_base';
@@ -147,7 +147,7 @@ class BotMoonService
                 $buildingObj = ObjectService::getObjectByMachineName($targetBuilding);
                 $price = ObjectService::getObjectRawPrice($targetBuilding, $moon->getObjectLevel($targetBuilding) + 1);
 
-                // Vérifier si la lune possède les ressources nécessaires
+                // Verify the moon has sufficient resources
                 if ($moon->hasResources($price)) {
                     $this->buildingQueueService->add($moon, $buildingObj->id);
 
@@ -165,7 +165,7 @@ class BotMoonService
     }
 
     /**
-     * Rapatrie et consolide les flottes des lunes secondaires vers la lune principale via Porte de saut spatial.
+     * Consolidates fleets from secondary moons to the primary moon via Jump Gate.
      *
      * @param PlayerService $player
      * @param string $profile
@@ -179,7 +179,7 @@ class BotMoonService
             return;
         }
 
-        // Identifier les lunes possédant une porte de saut
+        // Find moons equipped with a Jump Gate
         $jumpGateMoons = [];
         foreach ($moons as $moon) {
             $moon->reloadPlanet();
@@ -192,7 +192,7 @@ class BotMoonService
             return;
         }
 
-        // Déterminer la lune principale cible (la plus avancée en chantier / plus grande flotte / plus proche du front)
+        // Determine the primary target moon (highest shipyard, phalanx, and stationed fleet)
         $primaryMoon = null;
         $maxMoonScore = -1;
 
@@ -206,7 +206,7 @@ class BotMoonService
                 $shipCount += $moon->getObjectAmount($shipName);
             }
 
-            // Score basé sur le niveau du chantier, phalange et vaisseaux existants
+            // Score based on shipyard level, phalanx level, and stationed ships
             $score = ($shipyardLevel * 10) + ($phalanxLevel * 5) + $shipCount;
             if ($score > $maxMoonScore) {
                 $maxMoonScore = $score;
@@ -218,23 +218,23 @@ class BotMoonService
             return;
         }
 
-        // Vérifier si la lune principale n'est pas en cooldown
+        // Skip if the primary moon is on cooldown
         if ($this->jumpGateService->isOnCooldown($primaryMoon)) {
             return;
         }
 
-        // Parcourir les lunes secondaires pour transférer leurs vaisseaux vers la lune principale
+        // Iterate secondary moons to transfer stationed ships to the primary moon
         foreach ($jumpGateMoons as $sourceMoon) {
             if ($sourceMoon->getPlanetId() === $primaryMoon->getPlanetId()) {
                 continue;
             }
 
-            // Vérifier le cooldown de la lune source
+            // Skip if source moon is on cooldown
             if ($this->jumpGateService->isOnCooldown($sourceMoon)) {
                 continue;
             }
 
-            // Recenser les vaisseaux disponibles à transférer
+            // Collect available ships to transfer
             $shipsToTransfer = [];
             $totalShipsCount = 0;
 
@@ -266,7 +266,7 @@ class BotMoonService
                         'ships' => $shipsToTransfer,
                     ]);
 
-                    // La lune cible est désormais en cooldown, on ne peut plus recevoir d'autre saut ce tour-ci
+                    // Target moon is now on cooldown; no further transfers possible this turn
                     break;
                 }
             } catch (Throwable $e) {
@@ -279,7 +279,7 @@ class BotMoonService
     }
 
     /**
-     * Utilise la phalange de capteurs pour scanner les mouvements de flotte ennemis et détecter des opportunités.
+     * Uses Sensor Phalanx to scan enemy fleet movements and spot raid opportunities.
      *
      * @param PlayerService $player
      * @param string $profile
@@ -306,7 +306,7 @@ class BotMoonService
                     continue;
                 }
 
-                // Vérifier si la lune a assez de deutérium pour au moins un scan (5 000)
+                // Ensure the moon has enough deuterium for at least one scan (5,000)
                 if (!$this->phalanxService->hasEnoughDeuterium($moon->deuterium()->get())) {
                     continue;
                 }
@@ -317,7 +317,7 @@ class BotMoonService
                 $minSystem = max(1, $moonCoords->system - $maxRange);
                 $maxSystem = min($this->settingsService->numberOfSystems(), $moonCoords->system + $maxRange);
 
-                // Rechercher les planètes ennemies à portée
+                // Find enemy planets within phalanx range
                 $enemyPlanets = Planet::where('galaxy', $moonCoords->galaxy)
                     ->whereBetween('system', [$minSystem, $maxSystem])
                     ->where('planet_type', PlanetType::Planet->value)
@@ -355,11 +355,11 @@ class BotMoonService
                         continue;
                     }
 
-                    // Déduire le coût en deutérium et sauvegarder
+                    // Deduct deuterium scan cost and save
                     $moon->deductResources(new Resources(0, 0, $scanCost, 0));
                     $moon->save();
 
-                    // Scanner les flottes actives
+                    // Scan active fleets
                     $scanResults = $this->phalanxService->scanPlanetFleets($targetPlanetModel->id, $botUserId);
                     $scannedCount++;
 
@@ -375,8 +375,8 @@ class BotMoonService
                         'incoming_fleets_count' => $incomingCount,
                     ]);
 
-                    // Si des flottes de retour ou transports chargés sont détectés et que le bot est offensif,
-                    // évaluer une opportunité d'attaque
+                    // If returning or cargo-laden fleets are detected and the bot is offensive,
+                    // evaluate an attack opportunity
                     if ($incomingCount > 0 && ($profile === 'RAIDEUR' || $profile === 'AGRESSIF' || $profile === 'GENERALISTE')) {
                         $this->evaluatePhalanxTargetOpportunity($player, $moon, $targetPlanetModel, $targetCoord, $scanResults, $logger);
                     }
@@ -391,7 +391,7 @@ class BotMoonService
     }
 
     /**
-     * Évalue si les informations obtenues via la phalange permettent de lancer un raid rentable.
+     * Evaluates whether phalanx scan intelligence justifies launching a profitable raid.
      *
      * @param PlayerService $player
      * @param PlanetService $moon
@@ -414,7 +414,7 @@ class BotMoonService
             return;
         }
 
-        // Vérifier s'il n'y a pas déjà une mission d'attaque en cours vers cette cible
+        // Skip if an attack mission is already in flight toward this target
         $hasActiveAttack = FleetMission::where('user_id', $player->getId())
             ->where('galaxy_to', $targetCoord->galaxy)
             ->where('system_to', $targetCoord->system)
@@ -428,7 +428,7 @@ class BotMoonService
             return;
         }
 
-        // Calculer les ressources transportées par les flottes entrantes
+        // Sum resources carried by incoming fleets
         $detectedMetal = 0;
         $detectedCrystal = 0;
         $detectedDeut = 0;
@@ -480,7 +480,7 @@ class BotMoonService
             }
         }
 
-        // Trouver la planète ou lune du bot la plus appropriée pour attaquer (possédant des vaisseaux de combat et transport)
+        // Find the best bot planet or moon to launch the attack (has both combat and cargo ships)
         $launchPlanet = null;
         $unitsToSend = new UnitCollection();
 
@@ -551,7 +551,7 @@ class BotMoonService
     }
 
     /**
-     * Recherche les lunes ennemies et lance des missions de destruction (Mission 9 / RIP).
+     * Scans nearby enemy moons and launches Moon Destruction missions (Mission 9 / Deathstar).
      *
      * @param PlayerService $player
      * @param string $profile
@@ -560,7 +560,7 @@ class BotMoonService
      */
     public function processMoonDestruction(PlayerService $player, string $profile, callable|null $logger = null): void
     {
-        // Seuls les profils offensifs et raideurs planifient la destruction de lune
+        // Only offensive and raider profiles plan moon destruction
         if ($profile !== 'RAIDEUR' && $profile !== 'AGRESSIF' && $profile !== 'GENERALISTE') {
             return;
         }
@@ -570,7 +570,7 @@ class BotMoonService
             return;
         }
 
-        // Trouver une planète ou lune d'origine possédant au moins 1 RIP (Deathstar)
+        // Find an origin planet or moon holding at least 1 Deathstar (RIP)
         $originPlanet = null;
         $availableDeathstars = 0;
 
@@ -591,7 +591,7 @@ class BotMoonService
         $originCoords = $originPlanet->getPlanetCoordinates();
         $botAllianceId = $player->getUser()->alliance_id;
 
-        // Scanner les lunes ennemies dans un rayon de 15 systèmes et trier par proximité
+        // Scan enemy moons within a 15-system radius, sorted by proximity
         $minSystem = max(1, $originCoords->system - 15);
         $maxSystem = min(499, $originCoords->system + 15);
 
@@ -606,7 +606,7 @@ class BotMoonService
         foreach ($enemyMoons as $targetMoonModel) {
             $targetUserId = $targetMoonModel->user_id;
 
-            // Vérifier alliance et protection admin
+            // Check alliance membership and admin protection
             if ($targetUserId !== null) {
                 $targetUser = User::find($targetUserId);
                 if ($targetUser !== null) {
@@ -620,7 +620,7 @@ class BotMoonService
                 }
             }
 
-            // Vérifier s'il y a déjà une mission de destruction en cours vers cette lune
+            // Skip if a moon destruction mission is already in flight toward this moon
             $hasActiveMission = FleetMission::where('user_id', $player->getId())
                 ->where('mission_type', 9) // Moon Destruction
                 ->where('galaxy_to', $targetMoonModel->galaxy)
@@ -640,14 +640,14 @@ class BotMoonService
                 continue;
             }
 
-            // Composer la flotte de destruction : 1 à 3 RIPs + escorte disponible
+            // Compose destruction fleet: 1 to 3 Deathstars + available escort
             $ripObj = ObjectService::getUnitObjectByMachineName('deathstar');
             $ripsToSend = min($availableDeathstars, 3);
 
             $units = new UnitCollection();
             $units->addUnit($ripObj, $ripsToSend);
 
-            // Ajouter des croiseurs ou traqueurs en escorte si disponibles
+            // Add heavy escort ships if available
             foreach (['battlecruiser', 'battle_ship', 'destroyer'] as $escortShip) {
                 $shipCount = $originPlanet->getObjectAmount($escortShip);
                 if ($shipCount > 0) {

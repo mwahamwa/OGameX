@@ -30,8 +30,8 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Service orchestrant le sondage galactique, l'espionnage automatique,
- * l'évaluation de rentabilité des raids et le recyclage synchronisé pour les bots.
+ * Orchestrates galaxy scanning, automated espionage,
+ * raid profitability simulation, and synchronized debris recycling for bots.
  */
 class BotCombatService
 {
@@ -119,7 +119,7 @@ class BotCombatService
     }
 
     /**
-     * Exécute les actions de combat et de flotte pour un bot sur une planète donnée.
+     * Executes combat and fleet actions for a bot on a given planet.
      *
      * @param PlayerService $player
      * @param PlanetService $planet
@@ -231,7 +231,7 @@ class BotCombatService
     }
 
     /**
-     * Recherche les planètes cibles candidates dans les systèmes voisins.
+     * Searches neighboring systems for candidate target planets.
      *
      * @param PlanetService $planet
      * @param int $systemRange
@@ -349,7 +349,7 @@ class BotCombatService
     }
 
     /**
-     * Envoie des sondes d'espionnage vers les meilleures cibles.
+     * Dispatches espionage probes toward the top candidate targets.
      *
      * @param PlanetService $planet
      * @param PlayerService $player
@@ -457,7 +457,7 @@ class BotCombatService
     }
 
     /**
-     * Riposte de contre-espionnage (Probe-back) si le bot a été scanné récemment.
+     * Counter-espionage retaliation (probe-back) if the bot was scanned recently.
      *
      * @param PlanetService $planet
      * @param PlayerService $player
@@ -565,7 +565,7 @@ class BotCombatService
     }
 
     /**
-     * Analyse les rapports d'espionnage récents et évalue la rentabilité du meilleur raid.
+     * Analyzes recent espionage reports and evaluates the highest-profit raid.
      *
      * @param PlayerService $player
      * @param PlanetService $planet
@@ -581,7 +581,7 @@ class BotCombatService
     }
 
     /**
-     * Évalue et classe jusqu'à N opportunités de raid rentables et simulées.
+     * Evaluates and ranks up to N profitable simulated raid opportunities.
      *
      * @param PlayerService $player
      * @param PlanetService $planet
@@ -1060,7 +1060,7 @@ class BotCombatService
     }
 
     /**
-     * Lance l'attaque de raid et le recyclage synchronisé des débris si pertinent.
+     * Launches the raid attack and synchronized debris recycling when applicable.
      *
      * @param PlayerService $player
      * @param PlanetService $planet
@@ -1210,7 +1210,7 @@ class BotCombatService
     }
 
     /**
-     * Récolte les champs de débris rentables situés dans les systèmes voisins.
+     * Harvests profitable debris fields located in neighboring systems.
      *
      * @param PlanetService $planet
      * @param PlayerService $player
@@ -1357,9 +1357,9 @@ class BotCombatService
     }
 
     /**
-     * Évalue si un bot peut vaincre seul une cible (sans recourir à l'ACS).
+     * Evaluates whether a bot can defeat a target solo without ACS support.
      *
-     * Utilisé par BotAcsService pour décider si une attaque groupée est nécessaire.
+     * Used by BotAcsService to decide if a group attack is needed.
      *
      * @param array{units: array<string, int>, ships: array<string, int>} $defenseAndShips
      * @param PlanetService $planet
@@ -1374,15 +1374,14 @@ class BotCombatService
             return true;
         }
 
-        // Compter les vaisseaux de combat disponibles sur la planète
+        // Count available combat ships on the planet
         $combatShips = ['battle_ship', 'battlecruiser', 'cruiser', 'heavy_fighter', 'light_fighter'];
         $totalCombatShips = 0;
         foreach ($combatShips as $ship) {
             $totalCombatShips += $planet->getObjectAmount($ship);
         }
 
-        // Règle simplifiée : le bot peut solo si ses vaisseaux de combat dépassent
-        // les défenses ennemies totales (approximation conservative)
+        // Simplified conservative rule: bot can solo if combat ships exceed total enemy defenses
         return $totalCombatShips > $totalDefense;
     }
 

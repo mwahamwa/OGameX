@@ -337,7 +337,7 @@
                 details.push('<span style="color: #94a3b8;">' + escapeHtml(log.planet) + '</span>');
             }
 
-            // Événement Utility Engine DECISION_MADE
+            // Utility Engine DECISION_MADE event
             if (log.event === 'DECISION_MADE') {
                 details.push('<span style="color: #f39c12; font-weight: bold;">Action : ' + escapeHtml(log.selected_action || '') + '</span>');
                 if (log.target) {
@@ -368,7 +368,7 @@
                 return defaultAiVersion;
             };
 
-            // Événements AI autonome & Shadow AI (Macro & Raid)
+            // Autonomous AI & Shadow AI events (Macro & Raid)
             if (log.event === 'BOT_AI_DECISION') {
                 const aiVer = resolveAiVersion(log).toUpperCase();
                 const pct = log.ai_prob !== undefined ? Math.round(log.ai_prob * 100) + '%' : '?';
@@ -451,7 +451,7 @@
                 return details.join(' — ');
             }
 
-            // Événements d'attente
+            // Wait events
             if (log.event && log.event.includes('WAIT')) {
                 if (log.building) details.push('Bâtiment : <strong style="color: #e67e22;">' + escapeHtml(log.building) + '</strong> (niv. ' + (log.target_level || '?') + ')');
                 if (log.technology) details.push('Technologie : <strong style="color: #e67e22;">' + escapeHtml(log.technology) + '</strong>');
@@ -462,32 +462,32 @@
                 return details.join(' — ');
             }
 
-            // Constructions / Vaisseaux / Défenses / Recherches
+            // Buildings / Ships / Defenses / Research
             if (log.building) details.push('Bâtiment : <strong style="color: #2ecc71;">' + escapeHtml(log.building) + '</strong> (niv. ' + (log.target_level || '?') + ')');
             if (log.technology) details.push('Recherche : <strong style="color: #2ecc71;">' + escapeHtml(log.technology) + '</strong>');
             if (log.unit) details.push('Unité : <strong style="color: #2ecc71;">' + escapeHtml(log.unit) + '</strong> x' + (log.amount || 1));
             if (log.target && log.event !== 'DECISION_MADE') details.push('Cible : <span style="color: #38bdf8;">' + escapeHtml(log.target) + '</span>');
 
-            // Flottes & Missions
+            // Fleets & Missions
             if (log.destination) details.push('Destination : <span style="color: #9b59b6;">' + escapeHtml(log.destination) + '</span>');
             if (log.mission) details.push('Mission : <span style="color: #9b59b6;">' + escapeHtml(log.mission) + '</span>');
 
-            // Purges de file
+            // Queue purges
             if (log.cancelled_target) details.push('Purge <span style="color: #e74c3c;">' + escapeHtml(log.cancelled_target) + '</span> ➔ Priorité <span style="color: #2ecc71;">' + escapeHtml(log.new_priority || '') + '</span>');
 
-            // Événements d'erreurs
+            // Error events
             if (log.exception && log.exception.message) {
                 details.push('<span style="color: #e74c3c; font-weight: bold;">Erreur : ' + escapeHtml(log.exception.message) + '</span>');
             } else if (log.reason) {
                 details.push('<span style="color: #94a3b8;">(' + escapeHtml(log.reason) + ')</span>');
             }
 
-            // État des planètes
+            // Planet state
             if (log.event === 'PLANET_STATE') {
                 details.push('<span style="color: #64748b;">Métal: ' + Math.round(log.metal || 0) + ' | Cristal: ' + Math.round(log.crystal || 0) + ' | Deut: ' + Math.round(log.deuterium || 0) + ' | Énergie: ' + (log.energy_free || 0) + '</span>');
             }
 
-            // Cycles généraux
+            // General cycle summary
             if (log.total_bots !== undefined) {
                 details.push('Total bots : <strong>' + log.total_bots + '</strong>');
             }

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use Illuminate\Contracts\Container\BindingResolutionException;
+use Illuminate\Support\Str;
 use Modules\Bots\Services\BotCommunicationService;
 use Modules\Bots\Services\BotTurnService;
 use OGame\Models\Alliance;
@@ -15,12 +16,12 @@ use OGame\Services\PlayerService;
 use Tests\IsolatedAccountTestCase;
 
 /**
- * Tests fonctionnels pour la communication et les interactions sociales des bots (Étape 4).
+ * Feature tests for bot communication and social interactions.
  */
 class BotCommunicationTest extends IsolatedAccountTestCase
 {
     /**
-     * Teste que le bot répond intelligemment aux messages de salutation.
+     * Tests that a bot replies appropriately to greeting messages.
      *
      * @throws BindingResolutionException
      */
@@ -33,19 +34,19 @@ class BotCommunicationTest extends IsolatedAccountTestCase
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // Créer un utilisateur joueur externe
+        // Create external player user
         $humanUser = User::factory()->create([
             'username' => 'HumanCommander_' . uniqid(),
             'is_bot' => false,
         ]);
 
-        // Le joueur envoie un MP au bot
+        // Player sends a direct message to the bot
         $incomingMsg = $chatService->sendDirectMessage($humanUser->id, $this->currentUserId, 'Salut commandant ! Comment ça va ?');
 
-        // Traitement par le bot
+        // Bot processes incoming message
         $botCommunicationService->processIncomingDirectMessages($player, 'MINEUR');
 
-        // Vérifier la réponse du bot
+        // Verify bot reply
         $reply = ChatMessage::where('sender_id', $this->currentUserId)
             ->where('recipient_id', $humanUser->id)
             ->where('reply_to_id', $incomingMsg->id)
@@ -57,7 +58,7 @@ class BotCommunicationTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Teste les réponses adaptées selon les profils (commerce, menace, diplomatie).
+     * Tests profile-tailored replies (trade, threat, diplomacy).
      *
      * @throws BindingResolutionException
      */
@@ -75,7 +76,7 @@ class BotCommunicationTest extends IsolatedAccountTestCase
             'is_bot' => false,
         ]);
 
-        // Message de commerce reçu par un bot RAIDEUR
+        // Trade message received by a RAIDER bot
         $tradeMsg = $chatService->sendDirectMessage($humanUser->id, $this->currentUserId, 'Tu veux échanger du métal contre mon deutérium ?');
         $botCommunicationService->processIncomingDirectMessages($player, 'RAIDEUR');
 
@@ -86,7 +87,7 @@ class BotCommunicationTest extends IsolatedAccountTestCase
         $this->assertNotNull($tradeReply);
         $this->assertStringContainsString('troc', $tradeReply->message);
 
-        // Message de menace reçu par un bot SCIENTIFIQUE
+        // Threat message received by a SCIENTIST bot
         $threatMsg = $chatService->sendDirectMessage($humanUser->id, $this->currentUserId, 'Je vais détruire ta planète sale bot !');
         $botCommunicationService->processIncomingDirectMessages($player, 'SCIENTIFIQUE');
 
@@ -99,7 +100,7 @@ class BotCommunicationTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Teste que le bot accepte automatiquement les demandes d'amitié reçues.
+     * Tests that bots automatically accept incoming buddy requests.
      *
      * @throws BindingResolutionException
      */
@@ -117,22 +118,22 @@ class BotCommunicationTest extends IsolatedAccountTestCase
             'is_bot' => false,
         ]);
 
-        // Le joueur envoie une demande d'ami au bot
+        // Player sends a buddy request to the bot
         $buddyRequest = $buddyService->sendRequest($humanUser->id, $this->currentUserId, 'Deviens mon allié !');
 
         $this->assertSame(BuddyRequest::STATUS_PENDING, $buddyRequest->status);
 
-        // Traitement par le bot
+        // Bot processes buddy requests
         $botCommunicationService->processBuddyRequests($player);
 
-        // Vérifier l'acceptation
+        // Verify acceptance
         $updatedRequest = BuddyRequest::find($buddyRequest->id);
         $this->assertNotNull($updatedRequest);
         $this->assertSame(BuddyRequest::STATUS_ACCEPTED, $updatedRequest->status);
     }
 
     /**
-     * Teste la publication de messages d'ambiance dans le chat d'alliance.
+     * Tests posting ambient messages in alliance chat.
      *
      * @throws BindingResolutionException
      */
@@ -144,10 +145,10 @@ class BotCommunicationTest extends IsolatedAccountTestCase
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // Créer une alliance
+        // Create an alliance
         $alliance = Alliance::create([
-            'alliance_name' => 'Amb ' . \Illuminate\Support\Str::random(8),
-            'alliance_tag' => strtoupper(\Illuminate\Support\Str::random(6)),
+            'alliance_name' => 'Amb ' . Str::random(8),
+            'alliance_tag' => strtoupper(Str::random(6)),
             'founder_user_id' => $this->currentUserId,
             'is_open' => true,
         ]);
@@ -159,7 +160,7 @@ class BotCommunicationTest extends IsolatedAccountTestCase
         $botUser->alliance_id = $allianceId;
         $botUser->save();
 
-        // Forcer l'envoi d'ambiance
+        // Force ambient message dispatch
         $botCommunicationService->processAllianceChatAmbiance($player, 'MINEUR', null, true);
 
         $allianceMessage = ChatMessage::where('alliance_id', $allianceId)
@@ -171,7 +172,7 @@ class BotCommunicationTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Teste l'intégration complète de la communication dans BotTurnService.
+     * Tests full communication integration inside BotTurnService.
      *
      * @throws BindingResolutionException
      */
@@ -181,7 +182,7 @@ class BotCommunicationTest extends IsolatedAccountTestCase
         $chatService = app(ChatService::class);
         $buddyService = app(BuddyService::class);
 
-        // Marquer l'utilisateur de test comme bot
+        // Mark test user as a bot
         $botUser = User::find($this->currentUserId);
         $this->assertNotNull($botUser);
         $botUser->is_bot = true;
@@ -192,14 +193,14 @@ class BotCommunicationTest extends IsolatedAccountTestCase
             'is_bot' => false,
         ]);
 
-        // Envoyer MP et Buddy Request
+        // Send direct message and buddy request
         $msg = $chatService->sendDirectMessage($humanUser->id, $this->currentUserId, 'Bonjour cher bot');
         $req = $buddyService->sendRequest($humanUser->id, $this->currentUserId, 'Amis ?');
 
-        // Exécuter le tour complet
+        // Execute full bot turn
         $botTurnService->processBotTurn($this->currentUserId, null, true);
 
-        // Vérifier les deux actions
+        // Verify both actions
         $reply = ChatMessage::where('sender_id', $this->currentUserId)
             ->where('reply_to_id', $msg->id)
             ->first();

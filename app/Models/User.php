@@ -378,7 +378,7 @@ class User extends Authenticatable
     }
 
     /**
-     * Vérifie si un officier est actif.
+     * Check whether an officer is active.
      */
     public function hasOfficer(string $type): bool
     {

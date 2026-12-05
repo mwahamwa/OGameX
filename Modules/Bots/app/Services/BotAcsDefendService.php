@@ -21,13 +21,13 @@ use OGame\Services\PlayerService;
 use Throwable;
 
 /**
- * Service orchestrant la défense groupée ACS (ACS Defend / Mission 5)
- * et le ravitaillement automatique via Dépôt de Ravitaillement pour les bots.
+ * Orchestrates ACS Defend (Mission 5) group defense and automated
+ * Alliance Depot supply rockets for bots.
  */
 class BotAcsDefendService
 {
     /**
-     * Vaisseaux de combat mobilisables pour la défense.
+     * Combat ships eligible for defensive dispatch.
      *
      * @var string[]
      */
@@ -56,9 +56,8 @@ class BotAcsDefendService
     }
 
     /**
-     * Coordonne la défense ACS pour un bot.
-     * Détecte les attaques ennemies ciblant des alliés ou amis,
-     * et envoie des flottes de renfort en stationnement (Mission 5).
+     * Coordinates ACS Defend missions for a bot.
+     * Detects hostile attacks targeting allies or buddies and dispatches holding reinforcement fleets (Mission 5).
      *
      * @param PlayerService $botPlayer
      * @param string $profile
@@ -80,7 +79,7 @@ class BotAcsDefendService
             return;
         }
 
-        // Récupérer les IDs des alliés et des amis
+        // Collect ally and buddy user IDs
         $allyIds = [];
         if ($botUser->alliance_id !== null) {
             $allyIds = User::where('alliance_id', $botUser->alliance_id)
@@ -96,7 +95,7 @@ class BotAcsDefendService
             return;
         }
 
-        // Trouver les planètes des alliés/amis
+        // Find planets belonging to allies/buddies
         $protectedPlanetIds = Planet::whereIn('user_id', $protectedUserIds)
             ->pluck('id')
             ->all();
@@ -107,7 +106,7 @@ class BotAcsDefendService
 
         $now = Date::now()->timestamp;
 
-        // Trouver les attaques ennemies en cours vers ces planètes (mission 1 ou 2)
+        // Find active hostile attacks targeting those planets (mission 1 or 2)
         $incomingAttacks = FleetMission::whereIn('mission_type', [1, 2])
             ->whereIn('planet_id_to', $protectedPlanetIds)
             ->where('processed', 0)
@@ -125,12 +124,12 @@ class BotAcsDefendService
                 break;
             }
 
-            // Ne pas intervenir si l'attaquant est aussi un allié ou ami (pas d'incohérence)
+            // Skip if the attacker is also an ally or buddy
             if (in_array($attack->user_id, $protectedUserIds, true) || $attack->user_id === $botUser->id) {
                 continue;
             }
 
-            // Vérifier si le bot a déjà une mission ACS Defend en cours vers cette planète
+            // Skip if this bot already has an active ACS Defend mission toward this planet
             $alreadyDefending = FleetMission::where('mission_type', 5)
                 ->where('user_id', $botUser->id)
                 ->where('planet_id_to', $attack->planet_id_to)
@@ -150,7 +149,7 @@ class BotAcsDefendService
             $targetCoord = $targetPlanetService->getPlanetCoordinates();
             $targetType = PlanetType::from($attack->type_to);
 
-            // Trouver la meilleure planète du bot capable d'arriver à temps
+            // Compute remaining time until impact to find a bot planet able to arrive in time
             $timeUntilImpact = (int) $attack->time_arrival - (int) $now;
 
             $dispatched = $this->tryDispatchAcsDefend(
@@ -169,7 +168,7 @@ class BotAcsDefendService
     }
 
     /**
-     * Tente d'envoyer une flotte ACS Defend depuis la meilleure planète du bot.
+     * Attempts to dispatch an ACS Defend fleet from the best available bot planet.
      *
      * @param PlayerService $botPlayer
      * @param PlanetService $targetPlanet
@@ -195,7 +194,7 @@ class BotAcsDefendService
                 $amount = $botPlanet->getObjectAmount($shipMachineName);
                 if ($amount > 0) {
                     $shipObject = ObjectService::getUnitObjectByMachineName($shipMachineName);
-                    // Envoyer entre 50% et 100% de la flotte de combat disponible
+                    // Send 75% of available combat ships
                     $sendCount = (int)ceil($amount * 0.75);
                     if ($sendCount > 0) {
                         $defendUnits->addUnit($shipObject, $sendCount);
@@ -208,7 +207,7 @@ class BotAcsDefendService
                 continue;
             }
 
-            // Calculer le temps de vol
+            // Compute flight duration
             try {
                 $guard = $this->fleetDispatchGuard->check(
                     $botPlanet,
@@ -232,12 +231,12 @@ class BotAcsDefendService
                     10
                 );
 
-                // La flotte doit arriver avant ou à l'impact
+                // Fleet must arrive on or before impact
                 if ($flightTime > $timeUntilImpact) {
                     continue;
                 }
 
-                // Lancer la mission ACS Defend avec 1h de stationnement
+                // Launch ACS Defend mission with 1h hold duration
                 $mission = $this->fleetMissionService->createNewFromPlanet(
                     $botPlanet,
                     $targetCoord,
@@ -268,8 +267,8 @@ class BotAcsDefendService
     }
 
     /**
-     * Gère le ravitaillement automatique des flottes alliées en stationnement
-     * sur les planètes du bot via le Dépôt de Ravitaillement (Alliance Depot).
+     * Manages automatic supply rockets for allied holding fleets
+     * stationed on the bot's planets via the Alliance Depot.
      *
      * @param PlayerService $botPlayer
      * @param (callable(string): void)|null $logger
@@ -330,7 +329,7 @@ class BotAcsDefendService
                             $logger("   🚀 [ALLIANCE DEPOT] Fusée de ravitaillement envoyée depuis {$planet->getPlanetName()} pour la flotte #{$outboundMission->id} (Coût: {$cost} deutérium)");
                         }
                     } else {
-                        // Rembourser en cas d'échec
+                        // Refund deuterium on failure
                         $planet->addResources(new Resources(0, 0, $cost, 0));
                         $planet->save();
                     }
@@ -340,7 +339,7 @@ class BotAcsDefendService
     }
 
     /**
-     * Enregistre une erreur dans les logs dédiés aux bots.
+     * Records an error in the dedicated bots log channel.
      *
      * @param string $action
      * @param array<string, mixed> $context

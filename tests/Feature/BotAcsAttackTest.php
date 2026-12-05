@@ -15,16 +15,17 @@ use OGame\Models\FleetUnion;
 use OGame\Models\Message;
 use OGame\Models\Resources;
 use OGame\Models\User;
+use OGame\Services\InitialUserDataService;
 use OGame\Services\PlayerService;
 use Tests\IsolatedAccountTestCase;
 
 /**
- * Feature tests for BotAcsService — attaques groupées ACS entre bots d'alliance.
+ * Feature tests for BotAcsService — alliance bot ACS group attacks.
  */
 class BotAcsAttackTest extends IsolatedAccountTestCase
 {
     /**
-     * Alliance partagée entre les bots pour les tests.
+     * Shared alliance across test bots.
      */
     private Alliance $sharedAlliance;
 
@@ -35,17 +36,17 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
         Cache::lock('bot_run_execution_lock', 60)->forceRelease();
         Cache::lock("bot_turn_{$this->currentUserId}", 120)->forceRelease();
 
-        // Marquer le compte de test comme bot
+        // Mark test account as a bot
         User::where('id', $this->currentUserId)->update(['is_bot' => true]);
 
-        // Créer une alliance partagée pour les tests
+        // Create shared alliance for tests
         $this->sharedAlliance = Alliance::create([
             'alliance_tag' => 'TSACS',
             'alliance_name' => 'Test ACS Alliance',
             'founder_user_id' => $this->currentUserId,
         ]);
 
-        // Ajouter le bot courant à l'alliance
+        // Add current bot to the alliance
         AllianceMember::create([
             'alliance_id' => $this->sharedAlliance->id,
             'user_id' => $this->currentUserId,
@@ -67,12 +68,12 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Helper : crée un rapport d'espionnage simulé pour une planète cible.
+     * Helper: creates a simulated espionage report for a target planet.
      *
      * @param int $metal
      * @param int $crystal
      * @param int $deut
-     * @param int $defenseUnits Nombre total de défenses/vaisseaux ennemis
+     * @param int $defenseUnits Total enemy defenses/ships
      * @return array{report: EspionageReport, galaxy: int, system: int, position: int}
      */
     private function createEspionageReport(
@@ -101,7 +102,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
         $report->research = [];
         $report->save();
 
-        // Lier le rapport au bot via Message
+        // Link report to the bot via Message
         $message = new Message();
         $message->user_id = $this->currentUserId;
         $message->key = 'espionage_report';
@@ -118,7 +119,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : findAcsTarget retourne null si aucun rapport d'espionnage n'existe.
+     * Test: findAcsTarget returns null when no espionage reports exist.
      */
     public function testFindAcsTargetReturnsNullWithNoReports(): void
     {
@@ -133,11 +134,11 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : findAcsTarget ignore les cibles non défendues (traitées en raid solo).
+     * Test: findAcsTarget ignores undefended targets (handled by solo raid).
      */
     public function testFindAcsTargetIgnoresUndefendedTargets(): void
     {
-        // Cible avec beaucoup de ressources mais SANS défenses
+        // High-resource target with NO defenses
         $this->createEspionageReport(metal: 500000, crystal: 300000, deut: 100000, defenseUnits: 0);
 
         /** @var PlayerService $playerService */
@@ -151,11 +152,11 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : findAcsTarget ignore les cibles avec trop peu de ressources.
+     * Test: findAcsTarget ignores targets with insufficient resources.
      */
     public function testFindAcsTargetIgnoresLowValueTargets(): void
     {
-        // Cible défendue mais avec trop peu de ressources (butin < 50 000)
+        // Defended target with too few resources (loot < 50,000)
         $this->createEspionageReport(metal: 10000, crystal: 5000, deut: 0, defenseUnits: 100);
 
         /** @var PlayerService $playerService */
@@ -169,11 +170,11 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : findAcsTarget retourne une cible défendue et riche.
+     * Test: findAcsTarget returns a defended, resource-rich target.
      */
     public function testFindAcsTargetReturnsDefendedRichTarget(): void
     {
-        // Cible bien défendue et riche
+        // Well-defended, resource-rich target
         $targetInfo = $this->createEspionageReport(metal: 500000, crystal: 300000, deut: 100000, defenseUnits: 200);
 
         /** @var PlayerService $playerService */
@@ -192,7 +193,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : coordinateAcsAttacks ne fait rien si le profil n'est pas RAIDEUR.
+     * Test: coordinateAcsAttacks does nothing for non-RAIDER profiles.
      */
     public function testCoordinateAcsAttacksDoesNothingForNonRaiderProfile(): void
     {
@@ -207,7 +208,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
 
         $botAcsService = app(BotAcsService::class);
 
-        // Profil MINEUR : pas d'ACS
+        // MINER profile: no ACS attacks
         $botAcsService->coordinateAcsAttacks($playerService, BotTurnService::PROFILE_MINER);
 
         $missionCount = FleetMission::where('user_id', $this->currentUserId)->count();
@@ -215,13 +216,13 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : coordinateAcsAttacks crée une union ACS et une mission d'attaque pour un RAIDEUR.
+     * Test: coordinateAcsAttacks creates an ACS union and attack mission for a RAIDER bot.
      */
     public function testCoordinateAcsAttacksCreatesUnionForRaider(): void
     {
         $targetInfo = $this->createEspionageReport(metal: 600000, crystal: 400000, deut: 150000, defenseUnits: 200);
 
-        // Équiper le bot de vaisseaux de combat et de deutérium
+        // Equip bot with combat ships and deuterium
         $this->planetAddUnit('battle_ship', 10);
         $this->planetAddUnit('large_cargo', 5);
         $this->planetAddResources(new Resources(0, 0, 200000, 0));
@@ -233,7 +234,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
         $botAcsService = app(BotAcsService::class);
         $botAcsService->coordinateAcsAttacks($playerService, BotTurnService::PROFILE_RAIDER);
 
-        // Une mission ACS Attack (type 2) doit avoir été créée
+        // An ACS Attack mission (type 2) should have been created
         $mission = FleetMission::where('user_id', $this->currentUserId)
             ->where('mission_type', 2) // ACS Attack
             ->where('galaxy_to', $targetInfo['galaxy'])
@@ -243,7 +244,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
 
         $this->assertNotNull($mission, 'An ACS Attack mission (type 2) should have been created.');
 
-        // Une FleetUnion doit exister pour cette mission
+        // A FleetUnion must exist for this mission
         $this->assertNotNull($mission->union_id, 'The mission should be linked to a FleetUnion.');
         $union = FleetUnion::find($mission->union_id);
         $this->assertNotNull($union, 'A FleetUnion should have been created.');
@@ -251,13 +252,13 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : tryJoinUnion permet à un bot allié de rejoindre une union existante.
+     * Test: tryJoinUnion allows an allied bot to join an existing union.
      */
     public function testAllyBotCanJoinExistingUnion(): void
     {
         $targetInfo = $this->createEspionageReport(metal: 600000, crystal: 400000, deut: 150000, defenseUnits: 200);
 
-        // Bot initiateur (utilisateur courant) avec des vaisseaux
+        // Initiator bot (current user) with ships
         $this->planetAddUnit('battle_ship', 10);
         $this->planetAddUnit('large_cargo', 5);
         $this->planetAddResources(new Resources(0, 0, 200000, 0));
@@ -266,7 +267,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
         $initiatorService = app(PlayerService::class);
         $initiatorService->load($this->currentUserId);
 
-        // Créer l'union ACS
+        // Create ACS union
         $botAcsService = app(BotAcsService::class);
         $botAcsService->coordinateAcsAttacks($initiatorService, BotTurnService::PROFILE_RAIDER);
 
@@ -276,7 +277,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
 
         $this->assertNotNull($initiatorMission, 'Initiator ACS mission must exist.');
 
-        // Créer un bot allié dans la même alliance
+        // Create an allied bot in the same alliance
         $allyUser = User::withoutEvents(fn (): User => User::factory()->create([
             'username' => 'AllyBot_' . rand(1000, 9999),
             'is_bot' => true,
@@ -289,13 +290,13 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
             'joined_at' => now(),
         ]);
 
-        resolve(\OGame\Services\InitialUserDataService::class)->createFor($allyUser);
+        resolve(InitialUserDataService::class)->createFor($allyUser);
 
         /** @var PlayerService $allyService */
         $allyService = app(PlayerService::class);
         $allyService->load($allyUser->id);
 
-        // Équiper le bot allié
+        // Equip allied bot
         $allyPlanet = $allyService->planets->current();
         $allyPlanet->addUnit('battle_ship', 5);
         $allyPlanet->addResources(new Resources(0, 0, 100000, 0));
@@ -304,10 +305,10 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
         /** @var FleetUnion $union */
         $union = FleetUnion::find($initiatorMission->union_id);
 
-        // Le bot allié rejoint l'union
+        // Allied bot joins the union
         $botAcsService->tryJoinUnion($allyService, $union);
 
-        // Une mission ACS Attack doit exister pour le bot allié
+        // An ACS Attack mission must exist for the allied bot
         $allyMission = FleetMission::where('user_id', $allyUser->id)
             ->where('mission_type', 2)
             ->where('union_id', $union->id)
@@ -317,7 +318,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : tryJoinUnion échoue pour un bot qui n'est pas allié du créateur.
+     * Test: tryJoinUnion fails for a bot outside the creator's alliance.
      */
     public function testNonAllyBotCannotJoinUnion(): void
     {
@@ -340,14 +341,14 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
 
         $this->assertNotNull($initiatorMission, 'Initiator ACS mission must exist.');
 
-        // Créer un bot SANS alliance (non allié)
+        // Create a bot WITHOUT an alliance (non-ally)
         $strangerUser = User::withoutEvents(fn (): User => User::factory()->create([
             'username' => 'StrangerBot_' . rand(1000, 9999),
             'is_bot' => true,
-            'alliance_id' => null, // Pas d'alliance
+            'alliance_id' => null, // No alliance
         ]));
 
-        resolve(\OGame\Services\InitialUserDataService::class)->createFor($strangerUser);
+        resolve(InitialUserDataService::class)->createFor($strangerUser);
 
         /** @var PlayerService $strangerService */
         $strangerService = app(PlayerService::class);
@@ -361,7 +362,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
         /** @var FleetUnion $union */
         $union = FleetUnion::find($initiatorMission->union_id);
 
-        // Le bot étranger tente de rejoindre — doit échouer silencieusement (exception catchée)
+        // Non-ally bot tries to join — should fail silently (caught exception)
         $botAcsService->tryJoinUnion($strangerService, $union);
 
         $strangerMission = FleetMission::where('user_id', $strangerUser->id)
@@ -372,7 +373,7 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test : un raider avec 1 seul heavy_fighter ne doit pas initier une attaque ACS suicide contre un bunker.
+     * Test: a raider with only 1 heavy_fighter must not initiate a suicide ACS attack against a bunker.
      */
     public function testCoordinateAcsAttacksSkipsSingleHeavyFighterSuicideAgainstBunker(): void
     {

@@ -15,7 +15,7 @@ class AchievementService
      * @var array<string, array{key: string, category: string, title: string, description: string, icon: string, tiers: array<int, int>, tier_points: array<int, int>, reward_title?: string}>
      */
     public const CATALOG = [
-        // --- ÉCONOMIE ---
+        // --- ECONOMY ---
         'mine_builder' => [
             'key' => 'mine_builder',
             'category' => 'economy',
@@ -55,7 +55,7 @@ class AchievementService
             'tier_points' => [10, 25, 50, 100, 250],
         ],
 
-        // --- MILITAIRE ---
+        // --- MILITARY ---
         'armada_admiral' => [
             'key' => 'armada_admiral',
             'category' => 'military',

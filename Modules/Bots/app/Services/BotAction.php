@@ -3,7 +3,7 @@
 namespace Modules\Bots\Services;
 
 /**
- * DTO : Représente une action calculée avec un score d'utilité.
+ * DTO: Represents a scored candidate action with its utility score.
  */
 class BotAction
 {

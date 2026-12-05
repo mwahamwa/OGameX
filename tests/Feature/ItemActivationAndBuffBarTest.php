@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use Illuminate\Contracts\Container\BindingResolutionException;
+use OGame\Models\Planet;
 use OGame\Models\PlanetActiveItem;
 use OGame\Models\UserItem;
 use OGame\Services\ItemService;
@@ -10,13 +11,13 @@ use OGame\Services\PlayerService;
 use Tests\IsolatedAccountTestCase;
 
 /**
- * Tests fonctionnels pour l'activation des objets (boosters de ressources, énergie, M.O.O.N.S, extensions)
- * et le rendu du buffBar sur la vue générale.
+ * Functional tests for item activation (resource/energy boosters, M.O.O.N.S, field extensions)
+ * and buffBar rendering on the overview page.
  */
 class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
 {
     /**
-     * Teste l'activation d'un booster de deutérium et vérifie l'augmentation de la production de deutérium.
+     * Tests deuterium booster activation and verifies increased deuterium production.
      *
      * @throws BindingResolutionException
      */
@@ -28,17 +29,17 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // Construire un synthétiseur de deutérium niveau 10 et centrale solaire niveau 10
+        // Build deuterium synthesizer lv.10 and solar plant lv.10
         $this->planetSetObjectLevel('deuterium_synthesizer', 10);
         $this->planetSetObjectLevel('solar_plant', 10);
         $this->planetService->updateResourceProductionStats();
 
-        $planetModel = \OGame\Models\Planet::find($this->planetService->getPlanetId());
+        $planetModel = Planet::find($this->planetService->getPlanetId());
         $this->assertNotNull($planetModel);
         $baseDeutProd = $planetModel->deuterium_production;
         $this->assertGreaterThan(0, $baseDeutProd);
 
-        // Donner un booster de deutérium platine (40%)
+        // Grant platinum deuterium booster (40%)
         $itemRef = 'item_28c30d6b52bc03d9_280';
         UserItem::create([
             'user_id' => $this->currentUserId,
@@ -51,7 +52,7 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
         $res = $itemService->activateItem($player, $this->planetService, $itemRef);
         $this->assertTrue($res['success']);
 
-        // Vérifier que le type est bien booster_deuterium et le pourcentage 40
+        // Verify item type is booster_deuterium and percentage is 40
         $activeItem = PlanetActiveItem::where('planet_id', $this->planetService->getPlanetId())
             ->where('item_type', 'booster_deuterium')
             ->first();
@@ -59,15 +60,15 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
         $this->assertNotNull($activeItem, 'Le booster de deutérium doit être enregistré dans planet_active_items.');
         $this->assertSame(40, $activeItem->percentage);
 
-        // Vérifier l'augmentation de production
-        $boostedPlanetModel = \OGame\Models\Planet::find($this->planetService->getPlanetId());
+        // Verify production increase
+        $boostedPlanetModel = Planet::find($this->planetService->getPlanetId());
         $this->assertNotNull($boostedPlanetModel);
         $boostedDeutProd = $boostedPlanetModel->deuterium_production;
         $this->assertGreaterThan($baseDeutProd, $boostedDeutProd);
     }
 
     /**
-     * Teste l'activation d'un booster d'énergie et vérifie l'augmentation de la production d'énergie.
+     * Tests energy booster activation and verifies increased energy production.
      *
      * @throws BindingResolutionException
      */
@@ -79,14 +80,14 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // Construire une centrale solaire niveau 10
+        // Build solar plant lv.10
         $this->planetSetObjectLevel('solar_plant', 10);
         $this->planetService->updateResourceProductionStats();
 
         $baseEnergy = $this->planetService->energyProduction()->get();
         $this->assertGreaterThan(0, $baseEnergy);
 
-        // Donner un booster d'énergie
+        // Grant energy booster
         $itemRef = 'item_119a60ccb2251592_127';
         UserItem::create([
             'user_id' => $this->currentUserId,
@@ -110,7 +111,7 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Teste l'objet M.O.O.N.S. qui tente la création d'une lune sur la planète.
+     * Tests M.O.O.N.S. item moon creation attempt on a planet.
      *
      * @throws BindingResolutionException
      */
@@ -136,7 +137,7 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Teste la validation des extensions planétaire et lunaire.
+     * Tests planet and moon field extension validation.
      *
      * @throws BindingResolutionException
      */
@@ -150,7 +151,7 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
 
         $initialFields = $this->planetService->getPlanetFieldMax();
 
-        // Extension planétaire sur une planète -> doit fonctionner
+        // Planet field extension on a planet -> should succeed
         $itemRefPlanet = 'e101_planet_fields_bronze';
         UserItem::create([
             'user_id' => $this->currentUserId,
@@ -164,7 +165,7 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
         $this->assertTrue($res['success']);
         $this->assertGreaterThan($initialFields, $this->planetService->getPlanetFieldMax());
 
-        // Extension planétaire platine -> doit ajouter 20 cases
+        // Platinum planet field extension -> should add 20 fields
         $itemRefPlatinum = 'e104_planet_fields_platinum';
         $currentFields = $this->planetService->getPlanetFieldMax();
         UserItem::create([
@@ -179,7 +180,7 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
         $this->assertTrue($resPlatinum['success']);
         $this->assertSame($currentFields + 20, $this->planetService->getPlanetFieldMax());
 
-        // Extension lunaire sur une planète -> doit échouer
+        // Moon field extension on a planet -> should fail
         $itemRefMoon = 'e201_moon_fields_bronze';
         UserItem::create([
             'user_id' => $this->currentUserId,
@@ -194,11 +195,11 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Teste que la page vue générale affiche correctement les objets actifs dans le buffBar.
+     * Tests that the overview page renders active items in the buffBar.
      */
     public function testOverviewRendersActiveItemsInBuffBar(): void
     {
-        // Créer 2 objets actifs sur la planète
+        // Create 2 active items on the planet
         PlanetActiveItem::create([
             'planet_id' => $this->planetService->getPlanetId(),
             'user_id' => $this->currentUserId,

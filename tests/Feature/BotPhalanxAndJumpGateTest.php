@@ -18,13 +18,13 @@ use OGame\Services\PlayerService;
 use Tests\IsolatedAccountTestCase;
 
 /**
- * Tests fonctionnels pour la gestion avancée de la Phalange de capteurs
- * et le transfert par Porte de saut spatial pour les bots.
+ * Feature tests for advanced Sensor Phalanx scans
+ * and Jump Gate fleet transfers for bots.
  */
 class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
 {
     /**
-     * Teste que le bot transfère des vaisseaux d'une lune secondaire vers sa lune principale via la porte de saut spatial.
+     * Tests that a bot transfers ships from a secondary moon to its primary moon via Jump Gate.
      *
      * @throws BindingResolutionException
      */
@@ -34,14 +34,14 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
         $jumpGateService = app(JumpGateService::class);
         $planetServiceFactory = app(PlanetServiceFactory::class);
 
-        // 1. Créer une première lune (Moon A - Principale avec Chantier élevé)
+        // 1. Create primary moon (Moon A - higher shipyard level)
         $moonA = $planetServiceFactory->createMoonForPlanet($this->planetService, 2000000, 20);
         $jumpGateObj = ObjectService::getObjectByMachineName('jump_gate');
         $shipyardObj = ObjectService::getObjectByMachineName('shipyard');
         $moonA->setObjectLevel($jumpGateObj->id, 1);
         $moonA->setObjectLevel($shipyardObj->id, 5);
 
-        // 2. Créer une deuxième colonie avec lune (Moon B - Secondaire avec des vaisseaux)
+        // 2. Create a second colony with a moon (Moon B - secondary moon holding ships)
         $coordsA = $this->planetService->getPlanetCoordinates();
         $targetPos = $coordsA->position === 1 ? 2 : 1;
 
@@ -57,7 +57,7 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
         $moonB->setObjectLevel($jumpGateObj->id, 1);
         $moonB->setObjectLevel($shipyardObj->id, 1);
 
-        // Ajouter des vaisseaux sur la lune B
+        // Add ships on Moon B
         $moonB->addUnit('cruiser', 10, false);
         $moonB->addUnit('battle_ship', 5, false);
         $moonB->save();
@@ -67,29 +67,29 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
         $this->assertEquals(0, $moonA->getObjectAmount('cruiser'));
         $this->assertEquals(0, $moonA->getObjectAmount('battle_ship'));
 
-        // Recharger le player pour voir toutes les lunes
+        // Reload player to load all moons
         $player->load($this->currentUserId);
 
-        // Exécuter le rapatriement par Porte de saut
+        // Execute Jump Gate transfer
         $botMoonService->processBotJumpGateTransfers($player, 'RAIDEUR');
 
-        // Recharger les lunes
+        // Reload moons
         $moonA->reloadPlanet();
         $moonB->reloadPlanet();
 
-        // Vérifier que les vaisseaux ont bien été transférés sur la lune principale
+        // Verify ships were transferred to the primary moon
         $this->assertEquals(10, $moonA->getObjectAmount('cruiser'), 'Les croiseurs doivent avoir sauté vers la lune principale.');
         $this->assertEquals(5, $moonA->getObjectAmount('battle_ship'), 'Les vaisseaux de bataille doivent avoir sauté vers la lune principale.');
         $this->assertEquals(0, $moonB->getObjectAmount('cruiser'), 'La lune secondaire ne doit plus avoir les croiseurs transférés.');
         $this->assertEquals(0, $moonB->getObjectAmount('battle_ship'), 'La lune secondaire ne doit plus avoir les vaisseaux de bataille.');
 
-        // Vérifier que les deux lunes sont en cooldown
+        // Verify both moons are now on cooldown
         $this->assertTrue($jumpGateService->isOnCooldown($moonA), 'La lune principale doit être en cooldown.');
         $this->assertTrue($jumpGateService->isOnCooldown($moonB), 'La lune secondaire doit être en cooldown.');
     }
 
     /**
-     * Teste que le bot scanne une planète ennemie avec la phalange de capteurs et déduit 5000 deutérium.
+     * Tests that a bot scans an enemy planet with Sensor Phalanx and deducts 5,000 deuterium.
      *
      * @throws BindingResolutionException
      */
@@ -98,17 +98,17 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
         $botMoonService = app(BotMoonService::class);
         $planetServiceFactory = app(PlanetServiceFactory::class);
 
-        // Créer une lune pour le bot avec une phalange niveau 3 (portée = 3^2 - 1 = 8 systèmes)
+        // Create a bot moon with level 3 Sensor Phalanx (range = 3^2 - 1 = 8 systems)
         $moon = $planetServiceFactory->createMoonForPlanet($this->planetService, 2000000, 20);
         $phalanxObj = ObjectService::getObjectByMachineName('sensor_phalanx');
         $moon->setObjectLevel($phalanxObj->id, 3);
-        $moon->addResources(new Resources(0, 0, 5000, 0)); // 5k deut (permet 1 scan de 5k)
+        $moon->addResources(new Resources(0, 0, 5000, 0)); // 5k deut (allows one 5k scan)
 
         /** @var PlayerService $player */
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // Créer un joueur ennemi avec une planète dans le même système
+        // Create an enemy player with a planet in the same system
         $enemyUser = User::factory()->create([
             'username' => 'TargetEnemyPhalanx_' . uniqid(),
             'is_bot' => false,
@@ -128,19 +128,19 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
         $initialDeut = $moon->deuterium()->get();
         $this->assertEquals(5000, $initialDeut);
 
-        // Exécuter le scan de phalange
+        // Run phalanx scan
         $botMoonService->processBotPhalanxScans($player, 'RAIDEUR');
 
         $moon->reloadPlanet();
         $finalDeut = $moon->deuterium()->get();
 
-        // 1 scan a été réalisé (5000 deut déduits)
+        // 1 scan was performed (5,000 deuterium deducted)
         $this->assertEquals(5000, $initialDeut - $finalDeut, '5000 deutérium doivent être consommés par le scan de phalange.');
         $this->assertEquals(0, $finalDeut, 'Le deutérium restant sur la lune doit être 0.');
     }
 
     /**
-     * Teste que la détection d'une flotte ennemie chargée via phalange déclenche une opportunité d'attaque par le bot.
+     * Tests that detecting a cargo-laden enemy fleet via phalanx triggers an opportunistic bot attack.
      *
      * @throws BindingResolutionException
      */
@@ -150,7 +150,7 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
         $planetServiceFactory = app(PlanetServiceFactory::class);
         $fleetMissionService = app(FleetMissionService::class);
 
-        // 1. Lune du bot avec phalange
+        // 1. Bot moon with Sensor Phalanx
         $moon = $planetServiceFactory->createMoonForPlanet($this->planetService, 2000000, 20);
         $phalanxObj = ObjectService::getObjectByMachineName('sensor_phalanx');
         $moon->setObjectLevel($phalanxObj->id, 3);
@@ -160,13 +160,13 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // 2. Équiper la planète du bot avec une flotte d'attaque et des ressources pour le vol
+        // 2. Equip bot planet with attack fleet and fuel resources
         $this->planetAddUnit('battle_ship', 5);
         $this->planetAddUnit('cruiser', 5);
         $this->planetAddUnit('large_cargo', 10);
         $this->planetAddResources(new Resources(100000, 100000, 100000, 0));
 
-        // 3. Créer un ennemi et sa planète
+        // 3. Create enemy player and planet
         $enemyUser = User::factory()->create([
             'username' => 'LoadedEnemy_' . uniqid(),
             'is_bot' => false,
@@ -182,7 +182,7 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
             new Coordinate($coords->galaxy, $coords->system, $targetPos)
         );
 
-        // 4. Créer une mission entrante vers la planète ennemie avec des ressources
+        // 4. Create incoming cargo mission toward the enemy planet
         $this->planetAddUnit('large_cargo', 10);
         $enemyUnits = new UnitCollection();
         $enemyUnits->addUnit(ObjectService::getUnitObjectByMachineName('large_cargo'), 10);
@@ -200,10 +200,10 @@ class BotPhalanxAndJumpGateTest extends IsolatedAccountTestCase
             retreatAfterDefenderRetreat: false
         );
 
-        // 5. Exécuter le scan de phalange du bot
+        // 5. Run bot phalanx scan
         $botMoonService->processBotPhalanxScans($player, 'RAIDEUR');
 
-        // 6. Vérifier qu'une mission d'attaque (Mission 1) a été lancée par le bot vers la planète cible
+        // 6. Verify an attack mission (Mission 1) was launched by the bot toward the target planet
         $attackMission = FleetMission::where('user_id', $this->currentUserId)
             ->where('mission_type', 1)
             ->where('galaxy_to', $enemyPlanet->getPlanetCoordinates()->galaxy)

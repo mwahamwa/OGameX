@@ -19,12 +19,12 @@ use OGame\Services\PlayerService;
 use Tests\IsolatedAccountTestCase;
 
 /**
- * Tests fonctionnels pour la gestion lunaire et les missions de destruction de lune par les bots.
+ * Feature tests for bot moon infrastructure and moon destruction missions.
  */
 class BotMoonAndDestructionTest extends IsolatedAccountTestCase
 {
     /**
-     * Teste que le bot construit en priorité une base lunaire lorsque les cases sont limitées.
+     * Tests that a bot prioritizes building a Lunar Base when free moon fields are low.
      *
      * @throws BindingResolutionException
      */
@@ -33,20 +33,20 @@ class BotMoonAndDestructionTest extends IsolatedAccountTestCase
         $botMoonService = app(BotMoonService::class);
         $planetServiceFactory = app(PlanetServiceFactory::class);
 
-        // Créer une lune pour la planète active
+        // Create a moon for the active planet
         $moon = $planetServiceFactory->createMoonForPlanet($this->planetService, 2000000, 20);
 
         /** @var PlayerService $player */
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // Donner des ressources à la lune
+        // Give resources to the moon
         $moon->addResources(new Resources(100000, 100000, 100000, 0));
 
-        // Exécuter la gestion lunaire
+        // Run moon infrastructure manager
         $botMoonService->processMoonInfrastructure($player, 'MINEUR');
 
-        // Vérifier que la Base lunaire (lunar_base) a été mise en file de construction
+        // Verify Lunar Base was queued
         $moonBaseObj = ObjectService::getObjectByMachineName('lunar_base');
         $queueItem = BuildingQueue::where('planet_id', $moon->getPlanetId())
             ->where('object_id', $moonBaseObj->id)
@@ -56,7 +56,7 @@ class BotMoonAndDestructionTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Teste que le bot développe les installations lunaires (robots, phalange) quand des cases sont disponibles.
+     * Tests that a bot develops moon facilities (Robotics Factory, Sensor Phalanx) when fields are available.
      *
      * @throws BindingResolutionException
      */
@@ -65,27 +65,27 @@ class BotMoonAndDestructionTest extends IsolatedAccountTestCase
         $botMoonService = app(BotMoonService::class);
         $planetServiceFactory = app(PlanetServiceFactory::class);
 
-        // Créer une lune
+        // Create a moon
         $moon = $planetServiceFactory->createMoonForPlanet($this->planetService, 2000000, 20);
 
         /** @var PlayerService $player */
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // Donner un niveau de base lunaire pour avoir des cases libres
+        // Grant Lunar Base levels for available fields
         $moonBaseObj = ObjectService::getObjectByMachineName('lunar_base');
         $moon->setObjectLevel($moonBaseObj->id, 3);
         $moon->addResources(new Resources(200000, 200000, 200000, 0));
 
         $botMoonService->processMoonInfrastructure($player, 'RAIDEUR');
 
-        // Vérifier qu'un bâtiment (robot_factory ou sensor_phalanx) a été mis en file
+        // Verify a facility (robot_factory or sensor_phalanx) was queued
         $queueItem = BuildingQueue::where('planet_id', $moon->getPlanetId())->first();
         $this->assertNotNull($queueItem, 'Une installation lunaire doit être mise en construction.');
     }
 
     /**
-     * Teste qu'un bot raideur possédant une RIP déclenche une mission de destruction de lune vers une lune ennemie.
+     * Tests that a raider bot with a Deathstar launches a Moon Destruction mission against an enemy moon.
      *
      * @throws BindingResolutionException
      */
@@ -113,7 +113,7 @@ class BotMoonAndDestructionTest extends IsolatedAccountTestCase
 
         $planetServiceFactory->createMoonForPlanet($enemyPlanet, 2000000, 20);
 
-        // Ajouter une RIP (deathstar) et du deutérium sur la planète du bot
+        // Add Deathstars and deuterium on bot planet
         $this->planetAddUnit('deathstar', 2);
         $this->planetAddResources(new Resources(0, 0, 100000, 0));
 
@@ -121,10 +121,10 @@ class BotMoonAndDestructionTest extends IsolatedAccountTestCase
         $player = app(PlayerService::class);
         $player->load($this->currentUserId);
 
-        // Déclencher la destruction de lune
+        // Trigger moon destruction
         $botMoonService->processMoonDestruction($player, 'RAIDEUR');
 
-        // Vérifier la mission de destruction (Type 9)
+        // Verify destruction mission (Type 9)
         $destructionMission = FleetMission::where('user_id', $this->currentUserId)
             ->where('mission_type', 9)
             ->first();
@@ -134,7 +134,7 @@ class BotMoonAndDestructionTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Teste l'intégration complète du cycle lunaire dans BotTurnService.
+     * Tests full moon lifecycle integration inside BotTurnService.
      *
      * @throws BindingResolutionException
      */
@@ -148,20 +148,20 @@ class BotMoonAndDestructionTest extends IsolatedAccountTestCase
         $botUser->is_bot = true;
         $botUser->save();
 
-        // Créer une lune avec ressources
+        // Create a moon with resources
         $moon = $planetServiceFactory->createMoonForPlanet($this->planetService, 2000000, 20);
         $moon->addResources(new Resources(100000, 100000, 100000, 0));
 
-        // Exécuter le tour complet
+        // Execute full bot turn
         $botTurnService->processBotTurn($this->currentUserId, null, true);
 
-        // Vérifier qu'une construction a été lancée sur la lune
+        // Verify a construction was started on the moon
         $queueItem = BuildingQueue::where('planet_id', $moon->getPlanetId())->first();
         $this->assertNotNull($queueItem, 'Le tour de bot doit gérer et développer la lune.');
     }
 
     /**
-     * Vérifie qu'une lune possédant Usine de robots niv.4 sans Base lunaire construit la Base lunaire sans lancer BOT_MOON_BUILD_ERROR.
+     * Verifies that a moon with Robotics Factory lv.4 and no Lunar Base queues Lunar Base without throwing BOT_MOON_BUILD_ERROR.
      */
     public function testBotBuildsLunarBaseInsteadOfThrowingRequirementsErrorWhenMoonHasRobotsWithoutLunarBase(): void
     {

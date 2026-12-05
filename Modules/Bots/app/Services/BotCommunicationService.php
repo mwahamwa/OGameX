@@ -14,8 +14,8 @@ use OGame\Services\PlayerService;
 use Throwable;
 
 /**
- * Service gérant la communication, les réponses aux messages privés,
- * les demandes d'amis et l'animation du chat d'alliance pour les bots.
+ * Manages bot communication, private message replies,
+ * friend requests, and alliance chat activity.
  */
 class BotCommunicationService
 {
@@ -26,7 +26,7 @@ class BotCommunicationService
     }
 
     /**
-     * Traite l'ensemble du cycle de communication d'un bot.
+     * Processes a bot's full communication cycle.
      *
      * @param PlayerService $player
      * @param string $profile
@@ -41,7 +41,7 @@ class BotCommunicationService
     }
 
     /**
-     * Analyse et répond aux messages directs reçus par le bot.
+     * Analyzes and replies to direct messages received by the bot.
      *
      * @param PlayerService $player
      * @param string $profile
@@ -63,7 +63,7 @@ class BotCommunicationService
                 continue;
             }
 
-            // Vérifier si le bot a déjà répondu à ce message spécifique
+            // Skip if the bot already replied to this specific message
             $alreadyReplied = ChatMessage::where('sender_id', $botId)
                 ->where('reply_to_id', $message->id)
                 ->exists();
@@ -93,7 +93,7 @@ class BotCommunicationService
     }
 
     /**
-     * Traite et valide les demandes d'amitié reçues.
+     * Processes and accepts incoming buddy requests.
      *
      * @param PlayerService $player
      * @param (callable(string): void)|null $logger
@@ -127,7 +127,7 @@ class BotCommunicationService
     }
 
     /**
-     * Publie occasionnellement un message d'ambiance dans le chat d'alliance.
+     * Occasionally posts an ambient message in alliance chat.
      *
      * @param PlayerService $player
      * @param string $profile
@@ -144,7 +144,7 @@ class BotCommunicationService
 
         $allianceId = $botUser->alliance_id;
 
-        // Limiter la fréquence des messages d'ambiance (au maximum 1 message par heure dans l'alliance)
+        // Rate-limit ambient messages (at most 1 message every 2 hours per alliance)
         $recentAllianceMessage = ChatMessage::where('alliance_id', $allianceId)
             ->where('created_at', '>=', Date::now()->subHours(2))
             ->exists();
@@ -153,7 +153,7 @@ class BotCommunicationService
             return;
         }
 
-        // Probabilité d'envoi par cycle pour éviter le spam
+        // Per-cycle dispatch probability to prevent spam
         if (!$force && mt_rand(1, 100) > 25) {
             return;
         }
@@ -175,7 +175,7 @@ class BotCommunicationService
     }
 
     /**
-     * Génère une réponse adaptée en fonction du texte reçu et de la personnalité du bot.
+     * Generates a tailored reply based on the incoming text and bot profile.
      *
      * @param string $incomingText
      * @param string $profile
@@ -236,7 +236,7 @@ class BotCommunicationService
     }
 
     /**
-     * Génère un message d'ambiance pour le chat d'alliance selon le profil.
+     * Generates an ambient alliance chat message for the given profile.
      *
      * @param string $profile
      * @return string

@@ -162,7 +162,7 @@ class DirectivesController extends OGameController
         }
 
         return match ($taskId) {
-            // Directive I : Une économie solide
+            // Directive I: A solid economy
             5001 => true,
             5002 => $planet->getObjectLevel('metal_mine') >= 1,
             5003 => $planet->getObjectLevel('solar_plant') >= 1,
@@ -177,7 +177,7 @@ class DirectivesController extends OGameController
             5012 => $planet->getObjectLevel('deuterium_synthesizer') >= 2 || ($planet->getObjectLevel('metal_mine') >= 6 && $planet->getObjectLevel('crystal_mine') >= 4),
             5013 => $planet->getObjectLevel('metal_store') >= 1 || $planet->getObjectLevel('crystal_store') >= 1 || $planet->getObjectLevel('deuterium_store') >= 1,
 
-            // Directive II : Le premier vaisseau
+            // Directive II: The first ship
             5014 => true,
             5015 => $planet->getObjectLevel('research_lab') >= 1,
             5016 => $player->getResearchLevel('energy_technology') >= 1,
@@ -189,7 +189,7 @@ class DirectivesController extends OGameController
             5022 => true,
             5023 => true,
 
-            // Directive III : Le savoir, c'est le pouvoir
+            // Directive III: Knowledge is power
             5024 => $player->getResearchLevel('energy_technology') >= 3,
             5025 => $planet->getObjectLevel('fusion_plant') >= 1,
             5026 => true,
@@ -200,7 +200,7 @@ class DirectivesController extends OGameController
             5031 => true,
             5032 => true,
 
-            // Directive IV : Espaces infinis
+            // Directive IV: Infinite spaces
             5033 => $planet->getObjectLevel('metal_mine') >= 14 && $planet->getObjectLevel('crystal_mine') >= 12 && $planet->getObjectLevel('deuterium_synthesizer') >= 10,
             5034 => $player->getResearchLevel('espionage_technology') >= 4 && $player->getResearchLevel('impulse_drive') >= 3,
             5035 => $player->getResearchLevel('astrophysics') >= 1,
@@ -212,7 +212,7 @@ class DirectivesController extends OGameController
             5041 => $player->getResearchLevel('computer_technology') >= 1,
             5042 => true,
 
-            // Directive V : Protéger les frontières
+            // Directive V: Protecting the borders
             5043 => $planet->getObjectAmount('rocket_launcher') >= 1,
             5044 => $player->getResearchLevel('laser_technology') >= 3,
             5045 => $planet->getObjectAmount('light_laser') >= 1,
@@ -225,7 +225,7 @@ class DirectivesController extends OGameController
             5052 => $player->getResearchLevel('shielding_technology') >= 1,
             5053 => $planet->getObjectAmount('heavy_fighter') >= 1,
 
-            // Directive VI : Vie extraterrestre
+            // Directive VI: Alien life
             5054 => $maxHousing >= 21 && $maxFood >= 22,
             5055 => $maxResearchCentre >= 1,
             5056 => $maxTech1 >= 1,
