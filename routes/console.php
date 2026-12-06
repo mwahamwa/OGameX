@@ -58,8 +58,8 @@ Schedule::command(CleanupBotAiData::class)->dailyAt('04:00')->withoutOverlapping
 // Permanently delete destroyed planets/moons flagged for at least 24 hours (official 3:00 cycle)
 Schedule::command(CleanupDestroyedPlanets::class)->dailyAt('03:00')->withoutOverlapping(60)->when(fn () => $isCronEnabled('ogamex:scheduler:cleanup-destroyed-planets'));
 
-// Purge old processed fleet missions older than retention period daily
-Schedule::command(ArchiveFleetMissions::class)->dailyAt('03:30')->withoutOverlapping(60)->when(fn () => $isCronEnabled('ogamex:scheduler:archive-fleet-missions'));
+// Purge old processed fleet missions and queues hourly (24h retention keeps tables compact without large flush spikes)
+Schedule::command(ArchiveFleetMissions::class, ['--days' => 1])->hourly()->withoutOverlapping(60)->when(fn () => $isCronEnabled('ogamex:scheduler:archive-fleet-missions'));
 
 // Process Dark Matter regeneration every 5 minutes
 Schedule::command(DarkMatterRegenerateCommand::class)->everyFiveMinutes()->withoutOverlapping(5)->when(fn () => $isCronEnabled('ogamex:scheduler:darkmatter-regenerate'));
