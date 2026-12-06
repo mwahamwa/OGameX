@@ -624,7 +624,7 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         self.assertEqual(dag_tensors[0].device.type, device.type)
         self.assertLessEqual(dag_tensors[0].shape[0], 128)
 
-        # 3. 16GB T4 vs 24GB L4 schedule tier split
+        # 3. 16GB T4 vs 24GB L4 vs 40GB+ A100/H100 schedule tier split
         if torch.cuda.is_available():
             with patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=15 * 1024**3)):
                 t4 = resolve_gpu_schedule(torch.device("cuda"), 0, 280)
@@ -634,6 +634,21 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
                 l4 = resolve_gpu_schedule(torch.device("cuda"), 0, 280)
             self.assertEqual(l4[0], 32768)
             self.assertEqual(l4[2], 65536)
+            with patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=40 * 1024**3)):
+                a100 = resolve_gpu_schedule(torch.device("cuda"), 0, 280)
+            self.assertEqual(a100[0], 65536)
+            self.assertEqual(a100[2], 131072)
+            self.assertEqual(a100[3], 8192)
+            self.assertEqual(a100[4], 4096)
+
+        # 4. Late-game random_curriculum includes tight fields, terraformer > 0, and large fleets
+        g_curr = torch.Generator(device=device).manual_seed(9876)
+        env_curr = TorchOGameVecEnv.random_curriculum(512, device=device, generator=g_curr)
+        free_fields = env_curr.max_fields - (env_curr.used_fields() + env_curr.building_queue_fill)
+        self.assertTrue(bool((free_fields <= 6).any().item()))
+        self.assertTrue(bool((env_curr.levels[:, 12] > 0).any().item()))
+        self.assertTrue(bool((env_curr.levels[:, 5] >= 6).any().item()))
+        self.assertTrue(bool((env_curr.cargos >= 500).any().item()))
 
     def test_terraformer_reserves_one_field_parity(self) -> None:
         from ogame_sim import SimPlanetState, valid_action_mask
@@ -704,6 +719,45 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
             m2.load_state_dict(torch.load(ckpt_path, weights_only=True), strict=True)
             for k, v in m1.state_dict().items():
                 self.assertTrue(torch.equal(v, m2.state_dict()[k]))
+
+            # Verify warm-start training skips Pass-1 BC wipeout and exports valid ONNX
+            import argparse
+            import io
+            from contextlib import redirect_stdout
+            from train_bot_ai import train_and_export
+
+            out_onnx = os.path.join(tmp, "warm_out.onnx")
+            out_ckpt = os.path.join(tmp, "warm_last.pt")
+            warm_args = argparse.Namespace(
+                dataset=out_gz,
+                battle_lib=None,
+                output=out_onnx,
+                export_test_fixture=None,
+                hidden_dim=64,
+                num_blocks=1,
+                passes=1,
+                synth_macro=64,
+                bc_epochs=4,
+                raid_epochs=2,
+                rl_episodes=1,
+                rl_batch_envs=64,
+                rl_horizon=4,
+                sim_battles=64,
+                lr=3e-4,
+                max_minutes=2.0,
+                seed=11,
+                init_checkpoint=ckpt_path,
+                save_checkpoint=out_ckpt,
+                cpu=not torch.cuda.is_available(),
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                train_and_export(warm_args)
+            log_txt = buf.getvalue()
+            self.assertIn("Warm-start baseline floor:", log_txt)
+            self.assertNotIn("Pass 1 BC Baseline Eval", log_txt)
+            self.assertTrue(os.path.isfile(out_onnx))
+            self.assertTrue(os.path.isfile(out_ckpt))
 
 
 if __name__ == "__main__":

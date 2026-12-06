@@ -388,9 +388,14 @@ def compute_masked_bc_loss(
     b_st: torch.Tensor,
     b_aux: torch.Tensor,
     b_w: torch.Tensor,
+    use_bf16: bool = False,
 ) -> torch.Tensor:
     """Compute v5 Masked-Logit Cross-Entropy + AWR weighting + invalid-action margin hinge."""
-    logits, _, pred_bs, pred_st = model(bx)
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+        logits_raw, _, pred_bs_raw, pred_st_raw = model(bx)
+    logits = logits_raw.float()
+    pred_bs = pred_bs_raw.float()
+    pred_st = pred_st_raw.float()
     bc_mask = infer_bc_legal_mask(bx, by)
     inv_mask = ~bc_mask
     masked_logits = logits.masked_fill(inv_mask, -1e9)
@@ -464,6 +469,17 @@ def _update_ema_state(
                 ema_state[k].mul_(decay).add_(src, alpha=1.0 - decay)
             else:
                 ema_state[k].copy_(src)
+
+
+def _supports_bf16_autocast(device: torch.device) -> bool:
+    """Enable bfloat16 Tensor Core autocast on Ampere/Ada/Hopper+ GPUs (CC >= 8.0; off on T4/CPU)."""
+    if device.type != "cuda":
+        return False
+    try:
+        major, _ = torch.cuda.get_device_capability(device)
+        return major >= 8 and bool(torch.cuda.is_bf16_supported())
+    except Exception:
+        return False
 
 
 def _configure_cuda_perf(device: torch.device) -> None:
@@ -780,25 +796,28 @@ def collect_expert_iteration_data(
 def evaluate_vec_rollout_score(
     model: BotBrainNetV4,
     device: torch.device,
-    seed: int = 999,
+    seed: int = 7777,
+    n_worlds: int = 2048,
 ) -> tuple[float, float]:
-    """Fast GPU policy check over 1024 diverse planets x 24 steps on pure macro reward."""
+    """Fast GPU policy check over 2048 diverse planets x 24 steps on pure macro reward."""
     gen = torch.Generator(device=device)
     gen.manual_seed(seed)
-    env = TorchOGameVecEnv.random_curriculum(1024, device=device, generator=gen)
-    total_rew = torch.zeros(1024, dtype=torch.float32, device=device)
+    env = TorchOGameVecEnv.random_curriculum(n_worlds, device=device, generator=gen)
+    total_rew = torch.zeros(n_worlds, dtype=torch.float32, device=device)
     tech_picks_t = torch.zeros((), dtype=torch.long, device=device)
     total_picks = 0
+    use_bf16 = _supports_bf16_autocast(device)
     model.eval()
     with torch.no_grad():
         for _ in range(24):
             feats, masks, _, _, step_ctx = env.observe_step(include_strategy_targets=False)
-            logits, _, _, pred_st = model(feats)
-            masked_logits = logits.masked_fill(~masks, -1e9)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                logits_raw, _, _, pred_st_raw = model(feats)
+            masked_logits = logits_raw.float().masked_fill(~masks, -1e9)
             acts = torch.argmax(masked_logits, dim=1)
             tech_picks_t += ((acts >= 13) & (acts <= 27)).sum()
-            total_picks += 1024
-            total_rew += env.step(acts, strategy_actions=pred_st, generator=gen, precomputed=step_ctx)
+            total_picks += n_worlds
+            total_rew += env.step(acts, strategy_actions=pred_st_raw.float(), generator=gen, precomputed=step_ctx)
     return float(total_rew.mean().item()), 100.0 * int(tech_picks_t.item()) / max(1, total_picks)
 
 
@@ -811,12 +830,16 @@ def resolve_gpu_schedule(
     req_eps = max(1, int(requested_episodes))
     if requested_batch_envs > 0:
         if device.type == "cuda":
-            mb = min(65536, max(8192, requested_batch_envs * 2))
+            mb = min(131072, max(8192, requested_batch_envs * 2))
             return requested_batch_envs, req_eps, mb, 4096, 2048
         return requested_batch_envs, req_eps, min(8192, max(2048, requested_batch_envs * 2)), 1024, 512
 
     if device.type == "cuda":
         vram_gb = torch.cuda.get_device_properties(device).total_memory / (1024 ** 3)
+        if vram_gb >= 38.0:
+            batch = 65536
+            eff_eps = max(48, round(req_eps * 4096 / batch * 2.4))
+            return batch, eff_eps, 131072, 8192, 4096
         if vram_gb >= 20.0:
             batch = 32768
             eff_eps = max(48, round(req_eps * 4096 / batch * 1.9))
@@ -850,10 +873,13 @@ def train_and_export(args: argparse.Namespace) -> None:
     deadline_ts = start_ts + args.max_minutes * 60.0
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
     _configure_cuda_perf(device)
+    use_bf16 = _supports_bf16_autocast(device)
     rl_batch_envs, rl_episodes_pass, rl_mb_size, bc_batch, raid_batch = resolve_gpu_schedule(
         device, args.rl_batch_envs, args.rl_episodes
     )
-    print(f"[BotAI {ver}] Device: {device} | Passes: {args.passes} | Budget cap: {args.max_minutes:.1f} min")
+    print(
+        f"[BotAI {ver}] Device: {device} (bf16={use_bf16}) | Passes: {args.passes} | Budget cap: {args.max_minutes:.1f} min"
+    )
     print(
         f"[BotAI {ver} Schedule] rl_batch_envs={rl_batch_envs:,} | rl_episodes/pass={rl_episodes_pass} "
         f"| mb_size={rl_mb_size:,} | bc_batch={bc_batch:,} | raid_batch={raid_batch:,}"
@@ -919,6 +945,15 @@ def train_and_export(args: argparse.Namespace) -> None:
         for k, v in model.state_dict().items()
         if k.startswith(raid_prefixes)
     }
+    if warm_started:
+        init_val_r, init_tech = evaluate_vec_rollout_score(model, device)
+        init_raid_mse = eval_raid_mse(model, raid_val, device)
+        best_score = init_val_r
+        best_raid_mse = init_raid_mse
+        print(
+            f"[BotAI {ver}] Warm-start baseline floor: 24-step_reward={init_val_r:.4f} "
+            f"(tech={init_tech:.1f}%) | raid_val_mse={init_raid_mse:.4f}"
+        )
     cumulative_ppo_steps = 0
     total_t0 = time.monotonic()
 
@@ -931,14 +966,14 @@ def train_and_export(args: argparse.Namespace) -> None:
         pass_lr = args.lr * lr_mult
         print(f"\n=== Training Pass {pass_idx}/{args.passes} (lr={pass_lr:.5f}) ===")
 
-        # Stage A1: Pass 1 = Foundation Masked-Logit BC | Pass >= 2 = Critic Warmup + ExIt/DAgger Replay (no BC wipeout)
-        if pass_idx == 1:
+        # Stage A1: Fresh Pass 1 = Foundation Masked-Logit BC | Warm-start or Pass >= 2 = ExIt/DAgger Replay (no BC wipeout)
+        if pass_idx == 1 and not warm_started:
             macro_data: list[tuple[Any, ...]] = (real_macro * 3) + base_synth_rows
-            bc_epochs_pass = max(8, min(args.bc_epochs, 20)) if warm_started else args.bc_epochs
+            bc_epochs_pass = args.bc_epochs
             mx, my, m_bs, m_st, m_aux, m_w = _pack_macro_tensors(macro_data, device)
             n_bc = mx.shape[0]
             bc_steps = max(1, (n_bc + bc_batch - 1) // bc_batch)
-            bc_lr = pass_lr * (1.8 if bc_batch >= 4096 else 1.0) * (0.35 if warm_started else 1.0)
+            bc_lr = pass_lr * (1.8 if bc_batch >= 4096 else 1.0)
 
             macro_opt = torch.optim.AdamW(macro_params, lr=bc_lr, weight_decay=1e-4)
             bc_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -954,7 +989,9 @@ def train_and_export(args: argparse.Namespace) -> None:
                 perm_bc = torch.randperm(n_bc, device=device)
                 for start in range(0, n_bc, bc_batch):
                     idx = perm_bc[start : start + bc_batch]
-                    loss = compute_masked_bc_loss(model, mx[idx], my[idx], m_bs[idx], m_st[idx], m_aux[idx], m_w[idx])
+                    loss = compute_masked_bc_loss(
+                        model, mx[idx], my[idx], m_bs[idx], m_st[idx], m_aux[idx], m_w[idx], use_bf16=use_bf16
+                    )
                     macro_opt.zero_grad(set_to_none=True)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(macro_params, 2.0)
@@ -966,7 +1003,7 @@ def train_and_export(args: argparse.Namespace) -> None:
             del mx, my, m_bs, m_st, m_aux, m_w
 
             ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
-            bc_val_r, bc_tech = evaluate_vec_rollout_score(model, device, seed=args.seed + 555)
+            bc_val_r, bc_tech = evaluate_vec_rollout_score(model, device)
             print(f"  [Pass 1 BC Baseline Eval] 24-step_reward={bc_val_r:.4f} | tech_share={bc_tech:.1f}%")
             best_score = bc_val_r
             best_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=True)
@@ -975,13 +1012,13 @@ def train_and_export(args: argparse.Namespace) -> None:
             replay_tensors = real_replay_tensors
             replay_coef = 0.01
         else:
-            # Start Pass >= 2 monotonically from best EMA checkpoint & refresh replay + critic warmup
+            # Start monotonically from best EMA/warm-start checkpoint & refresh ExIt/DAgger replay + critic warmup
             model.load_state_dict(best_macro_state, strict=False)
             ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
 
-            ex_worlds = 4096 if device.type == "cuda" else 512
-            ex_branches = 8 if device.type == "cuda" else 4
-            ex_horizon = 20 if device.type == "cuda" else 12
+            ex_worlds = 8192 if (device.type == "cuda" and rl_batch_envs >= 65536) else (4096 if device.type == "cuda" else 512)
+            ex_branches = 10 if (device.type == "cuda" and rl_batch_envs >= 65536) else (8 if device.type == "cuda" else 4)
+            ex_horizon = 24 if (device.type == "cuda" and rl_batch_envs >= 65536) else (20 if device.type == "cuda" else 12)
             expert_tensors, win_worlds, mean_adv = collect_expert_iteration_data(
                 model,
                 device,
@@ -994,17 +1031,17 @@ def train_and_export(args: argparse.Namespace) -> None:
             dagger_tensors, dis = collect_dagger_hard_states(
                 model,
                 device,
-                n_candidates=8000,
+                n_candidates=12000 if rl_batch_envs >= 65536 else 8000,
                 seed=args.seed + pass_idx * 1337,
                 return_tensors=True,
-                max_rows=16384,
+                max_rows=24576 if rl_batch_envs >= 65536 else 16384,
             )
             n_exp_rows = int(expert_tensors[0].shape[0])
             n_dag_rows = int(dagger_tensors[0].shape[0])
             replay_tensors = _concat_macro_tensors([expert_tensors, dagger_tensors, top_real_awr_tensors])
             if replay_tensors[0].shape[0] == 0:
                 replay_tensors = real_replay_tensors
-            replay_coef = 0.012 if pass_idx == 2 else 0.006
+            replay_coef = 0.012 if pass_idx <= 2 else 0.006
             print(
                 f"  [ExIt+Replay Pass {pass_idx}] win_worlds={win_worlds:,}/{ex_worlds:,} | mean_adv=+{mean_adv:.3f} "
                 f"| expert_rows={n_exp_rows:,} | dagger_anchor={n_dag_rows:,} (dis={dis:,}) "
@@ -1050,8 +1087,9 @@ def train_and_export(args: argparse.Namespace) -> None:
             perm_r = torch.randperm(n_raid, device=device)
             for start in range(0, n_raid, raid_batch):
                 idx = perm_r[start : start + raid_batch]
-                _, r_pred, _, _ = model(rx[idx])
-                loss = F.mse_loss(r_pred, ry[idx])
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    _, r_pred_raw, _, _ = model(rx[idx])
+                loss = F.mse_loss(r_pred_raw.float(), ry[idx])
                 raid_opt.zero_grad(set_to_none=True)
                 loss.backward()
                 raid_opt.step()
@@ -1062,7 +1100,7 @@ def train_and_export(args: argparse.Namespace) -> None:
         del rx, ry
 
         raid_val_mse = eval_raid_mse(model, raid_val, device)
-        if raid_val_mse < best_raid_mse or pass_idx == 1:
+        if raid_val_mse < best_raid_mse or (pass_idx == 1 and not warm_started):
             best_raid_mse = raid_val_mse
             best_raid_state = {
                 k: v.detach().cpu().clone()
@@ -1129,7 +1167,11 @@ def train_and_export(args: argparse.Namespace) -> None:
                     feats_t, masks_t, bs_tgt_t, st_tgt_t, step_ctx = vec_env.observe_step(include_strategy_targets=True)
                     assert bs_tgt_t is not None and st_tgt_t is not None
 
-                    logits, _, _, pred_st_roll, values = ppo_forward_with_value(feats_t)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        logits_r, _, _, pred_st_r, values_r = ppo_forward_with_value(feats_t)
+                    logits = logits_r.float()
+                    pred_st_roll = pred_st_r.float()
+                    values = values_r.float()
                     masked_logits = logits.masked_fill(~masks_t, -1e9)
                     log_probs = F.log_softmax(masked_logits, dim=-1)
                     actions = torch.multinomial(log_probs.exp(), 1, replacement=True, generator=vec_gen).squeeze(1)
@@ -1157,7 +1199,9 @@ def train_and_export(args: argparse.Namespace) -> None:
                     st_rew_buf.append(vec_env.last_st_reward)
 
                 next_feats_t = vec_env.to_features()
-                _, _, _, _, next_val = ppo_forward_with_value(next_feats_t)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    _, _, _, _, next_val_r = ppo_forward_with_value(next_feats_t)
+                next_val = next_val_r.float()
 
             advantages = torch.zeros(args.rl_horizon, rl_batch_envs, dtype=torch.float32, device=device)
             last_gae = torch.zeros(rl_batch_envs, dtype=torch.float32, device=device)
@@ -1196,7 +1240,12 @@ def train_and_export(args: argparse.Namespace) -> None:
                 perm = torch.randperm(n_total, device=device)
                 for start in range(0, n_total, mb_size):
                     idx = perm[start : start + mb_size]
-                    logits, _, pred_bs, pred_st, vals = ppo_forward_with_value(b_obs[idx])
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        logits_mb, _, pred_bs_mb, pred_st_mb, vals_mb = ppo_forward_with_value(b_obs[idx])
+                    logits = logits_mb.float()
+                    pred_bs = pred_bs_mb.float()
+                    pred_st = pred_st_mb.float()
+                    vals = vals_mb.float()
                     inv_mask = ~b_masks[idx]
                     masked_logits = logits.masked_fill(inv_mask, -1e9)
                     log_probs = F.log_softmax(masked_logits, dim=-1)
@@ -1239,7 +1288,14 @@ def train_and_export(args: argparse.Namespace) -> None:
                     if n_rep > 0 and replay_coef > 0.0:
                         r_idx = torch.randint(0, n_rep, (rep_mb,), device=device)
                         loss = loss + replay_coef * compute_masked_bc_loss(
-                            model, rep_x[r_idx], rep_y[r_idx], rep_bs[r_idx], rep_st[r_idx], rep_aux[r_idx], rep_w[r_idx]
+                            model,
+                            rep_x[r_idx],
+                            rep_y[r_idx],
+                            rep_bs[r_idx],
+                            rep_st[r_idx],
+                            rep_aux[r_idx],
+                            rep_w[r_idx],
+                            use_bf16=use_bf16,
                         )
 
                     ppo_opt.zero_grad(set_to_none=True)
@@ -1257,7 +1313,7 @@ def train_and_export(args: argparse.Namespace) -> None:
             evaluated_last = ((rl_ep + 1) % eval_interval == 0) or (rl_ep == rl_episodes_pass - 1)
             if evaluated_last:
                 mean_r = torch.stack(rew_buf).mean().item()
-                ema_r, ema_tech = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=args.seed + 555)
+                ema_r, ema_tech = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=7777)
                 tag = ""
                 if ema_r >= best_score:
                     best_score = ema_r
@@ -1275,7 +1331,7 @@ def train_and_export(args: argparse.Namespace) -> None:
             print(f"[Pass {pass_idx} VecEnv] Simulated {pass_ppo_steps:,} PPO turns in {ppo_dt:.1f}s ({pass_ppo_steps / ppo_dt:,.0f} env-steps/sec)")
 
         if pass_ppo_steps > 0 and not evaluated_last:
-            val_reward, val_tech_pct = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=args.seed + 555)
+            val_reward, val_tech_pct = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=7777)
             print(f"[Pass {pass_idx} Eval] ema_24-step_reward={val_reward:.4f} | tech_share={val_tech_pct:.1f}%")
             if val_reward >= best_score:
                 best_score = val_reward
