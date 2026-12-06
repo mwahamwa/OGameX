@@ -86,7 +86,7 @@ class BenchmarkBotAi extends Command
                 if (($b['type'] . ':' . $b['target']) !== ($a['type'] . ':' . $a['target'])) {
                     $changedCount++;
                 }
-                if ($b['score'] >= 1000.0) {
+                if ($b['score'] >= 1400.0) {
                     $safetyTotal++;
                     if (($b['type'] . ':' . $b['target']) === ($a['type'] . ':' . $a['target'])) {
                         $safetyPreserved++;
