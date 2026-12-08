@@ -45,100 +45,73 @@ class CombatStatisticsService
             'recent_battles' => [],
         ];
 
-        // Query all battle reports involving this user (either planet_user_id or JSON attacker/defender matches)
-        $reports = BattleReport::where('planet_user_id', $userId)
-            ->orWhereJsonContains('attacker->user_id', $userId)
-            ->orWhereJsonContains('attacker->player_id', $userId)
-            ->orWhereJsonContains('defender->user_id', $userId)
-            ->orWhereJsonContains('defender->player_id', $userId)
-            ->orderByDesc('id')
-            ->limit(200)
-            ->get();
+        // Query all battle reports involving this user (planet owner, attacker/defender, or ACS fleet participant)
+        BattleReport::query()
+            ->select(['id', 'planet_user_id', 'general', 'attacker', 'defender', 'loot', 'debris', 'rounds'])
+            ->where(function ($query) use ($userId): void {
+                $query->where('planet_user_id', $userId)
+                    ->orWhereJsonContains('attacker->user_id', $userId)
+                    ->orWhereJsonContains('attacker->player_id', $userId)
+                    ->orWhereJsonContains('attacker->fleets', [['player_id' => $userId]])
+                    ->orWhereJsonContains('defender->user_id', $userId)
+                    ->orWhereJsonContains('defender->player_id', $userId)
+                    ->orWhereJsonContains('defender->fleets', [['player_id' => $userId]]);
+            })
+            ->chunkById(200, function ($reports) use ($userId, &$summary): void {
+                foreach ($reports as $report) {
+                    $attackerData = $report->attacker ?? [];
+                    $defenderData = $report->defender ?? [];
+                    $loot = $report->loot ?? [];
+                    $debris = $report->debris ?? [];
 
-        foreach ($reports as $report) {
-            $general = $report->general ?? [];
-            $attackerData = $report->attacker ?? [];
-            $defenderData = $report->defender ?? [];
-            $loot = $report->loot ?? [];
-            $debris = $report->debris ?? [];
+                    $isAttacker = $this->participantContainsUser($attackerData, $userId);
+                    $isDefender = $this->participantContainsUser($defenderData, $userId, $report->planet_user_id);
 
-            $isAttacker = false;
-            $isDefender = false;
-
-            if (isset($attackerData[0]) && is_array($attackerData[0])) {
-                foreach ($attackerData as $att) {
-                    $uid = (int) ($att['player_id'] ?? $att['user_id'] ?? 0);
-                    if ($uid === $userId) {
-                        $isAttacker = true;
-                        break;
+                    if (!$isAttacker && !$isDefender) {
+                        continue;
                     }
-                }
-            } else {
-                $uid = (int) ($attackerData['player_id'] ?? $attackerData['user_id'] ?? 0);
-                if ($uid === $userId) {
-                    $isAttacker = true;
-                }
-            }
 
-            if (isset($defenderData[0]) && is_array($defenderData[0])) {
-                foreach ($defenderData as $def) {
-                    $uid = (int) ($def['player_id'] ?? $def['user_id'] ?? 0);
-                    if ($uid === $userId) {
-                        $isDefender = true;
-                        break;
+                    $summary['total_battles']++;
+                    $result = $this->resolveBattleOutcome($report);
+
+                    if ($isAttacker) {
+                        $summary['attacker_battles']++;
+                        if ($result === 'attacker') {
+                            $summary['attacker_wins']++;
+                            $summary['total_wins']++;
+                        } elseif ($result === 'defender') {
+                            $summary['attacker_losses']++;
+                            $summary['total_losses']++;
+                        } else {
+                            $summary['attacker_draws']++;
+                            $summary['total_draws']++;
+                        }
+
+                        $summary['loot_metal'] += (int) ($loot['metal'] ?? 0);
+                        $summary['loot_crystal'] += (int) ($loot['crystal'] ?? 0);
+                        $summary['loot_deuterium'] += (int) ($loot['deuterium'] ?? 0);
                     }
+
+                    if ($isDefender) {
+                        $summary['defender_battles']++;
+                        if ($result === 'defender') {
+                            $summary['defender_wins']++;
+                            $summary['total_wins']++;
+                        } elseif ($result === 'attacker') {
+                            $summary['defender_losses']++;
+                            $summary['total_losses']++;
+                        } else {
+                            $summary['defender_draws']++;
+                            $summary['total_draws']++;
+                        }
+                    }
+
+                    $debrisMetal = (int) ($debris['metal'] ?? 0);
+                    $debrisCrystal = (int) ($debris['crystal'] ?? 0);
+                    $debrisTotal = (int) ($debris['total'] ?? ($debrisMetal + $debrisCrystal));
+                    $summary['debris_created_total'] += $debrisTotal;
                 }
-            } else {
-                $uid = (int) ($defenderData['player_id'] ?? $defenderData['user_id'] ?? $report->planet_user_id ?? 0);
-                if ($uid === $userId) {
-                    $isDefender = true;
-                }
-            }
-
-            if (!$isAttacker && !$isDefender) {
-                continue;
-            }
-
-            $summary['total_battles']++;
-            $result = $general['result'] ?? 'draw';
-
-            if ($isAttacker) {
-                $summary['attacker_battles']++;
-                if ($result === 'attacker') {
-                    $summary['attacker_wins']++;
-                    $summary['total_wins']++;
-                } elseif ($result === 'defender') {
-                    $summary['attacker_losses']++;
-                    $summary['total_losses']++;
-                } else {
-                    $summary['attacker_draws']++;
-                    $summary['total_draws']++;
-                }
-
-                $summary['loot_metal'] += (int) ($loot['metal'] ?? 0);
-                $summary['loot_crystal'] += (int) ($loot['crystal'] ?? 0);
-                $summary['loot_deuterium'] += (int) ($loot['deuterium'] ?? 0);
-            }
-
-            if ($isDefender) {
-                $summary['defender_battles']++;
-                if ($result === 'defender') {
-                    $summary['defender_wins']++;
-                    $summary['total_wins']++;
-                } elseif ($result === 'attacker') {
-                    $summary['defender_losses']++;
-                    $summary['total_losses']++;
-                } else {
-                    $summary['defender_draws']++;
-                    $summary['total_draws']++;
-                }
-            }
-
-            $debrisMetal = (int) ($debris['metal'] ?? 0);
-            $debrisCrystal = (int) ($debris['crystal'] ?? 0);
-            $debrisTotal = (int) ($debris['total'] ?? ($debrisMetal + $debrisCrystal));
-            $summary['debris_created_total'] += $debrisTotal;
-        }
+            });
 
         $summary['loot_total'] = $summary['loot_metal'] + $summary['loot_crystal'] + $summary['loot_deuterium'];
 
@@ -155,5 +128,89 @@ class CombatStatisticsService
         $summary['biggest_battle'] = $hofEntries->first();
 
         return $summary;
+    }
+
+    /**
+     * Determine whether a battle report side (attacker or defender) includes the given user.
+     *
+     * @param array<int|string, mixed> $data
+     * @param int $userId
+     * @param int|null $fallbackUserId
+     * @return bool
+     */
+    private function participantContainsUser(array $data, int $userId, int|null $fallbackUserId = null): bool
+    {
+        if (isset($data[0]) && is_array($data[0])) {
+            foreach ($data as $participant) {
+                $uid = (int) ($participant['player_id'] ?? $participant['user_id'] ?? 0);
+                if ($uid === $userId) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        $uid = (int) ($data['player_id'] ?? $data['user_id'] ?? $fallbackUserId ?? 0);
+        if ($uid === $userId) {
+            return true;
+        }
+
+        if (is_array($data['fleets'] ?? null)) {
+            foreach ($data['fleets'] as $fleet) {
+                if (!is_array($fleet)) {
+                    continue;
+                }
+                $fleetUid = (int) ($fleet['player_id'] ?? $fleet['user_id'] ?? 0);
+                if ($fleetUid === $userId) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve the battle outcome ('attacker', 'defender', or 'draw') from a battle report.
+     *
+     * @param BattleReport $report
+     * @return string
+     */
+    private function resolveBattleOutcome(BattleReport $report): string
+    {
+        $general = $report->general ?? [];
+        if (isset($general['result']) && in_array($general['result'], ['attacker', 'defender', 'draw'], true)) {
+            return (string) $general['result'];
+        }
+
+        $rounds = $report->rounds ?? [];
+        if ($rounds === []) {
+            $retreat = $general['tactical_retreat'] ?? [];
+            if (!empty($retreat['attacker_also_retreated'])) {
+                return 'draw';
+            }
+
+            return 'attacker';
+        }
+
+        $lastRound = $rounds[array_key_last($rounds)];
+        $attackerShips = is_array($lastRound['attacker_ships'] ?? null) ? $lastRound['attacker_ships'] : [];
+        $defenderShips = is_array($lastRound['defender_ships'] ?? null) ? $lastRound['defender_ships'] : [];
+
+        $attackerRemaining = array_sum(array_map('intval', $attackerShips));
+        $defenderRemaining = array_sum(array_map('intval', $defenderShips));
+
+        if ($attackerRemaining > 0 && $defenderRemaining > 0) {
+            return 'draw';
+        }
+        if ($attackerRemaining > 0) {
+            return 'attacker';
+        }
+        if ($defenderRemaining > 0) {
+            return 'defender';
+        }
+
+        return 'draw';
     }
 }

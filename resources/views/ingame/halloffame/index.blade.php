@@ -13,7 +13,7 @@
                 <div class="content">
                     <div class="ogx-subbar">
                         <div style="color: #8f99a8;">
-                            {{ __('t_ingame.hof.subtitle', ['threshold' => \OGame\Facades\AppUtil::formatNumber($minThreshold)]) }}
+                            {{ __('t_ingame.hof.subtitle', ['threshold' => \OGame\Facades\AppUtil::formatNumberLong($minThreshold)]) }}
                         </div>
                         <div class="ogx-tabs">
                             <a href="{{ route('halloffame.index', ['tab' => 'hof', 'filter' => $currentFilter]) }}"
@@ -75,8 +75,8 @@
                                                     [{{ $entry->coordinates_galaxy }}:{{ $entry->coordinates_system }}:{{ $entry->coordinates_position }}] ({{ $entry->planet_type === 3 ? __('t_ingame.production_queue.moon') : __('t_ingame.production_queue.planet') }}) &bull; {{ $entry->battle_date->format('d/m/Y H:i') }}
                                                 </span>
                                             </div>
-                                            <span style="font-weight: 700; color: #ff6b6b;">
-                                                {{ \OGame\Facades\AppUtil::formatNumber($entry->units_destroyed_total) }} {{ __('t_ingame.hof.units_destroyed') }}
+                                            <span style="font-weight: 700; color: #ff6b6b;" title="{{ \OGame\Facades\AppUtil::formatNumber($entry->units_destroyed_total) }}">
+                                                {{ \OGame\Facades\AppUtil::formatNumberLong($entry->units_destroyed_total) }} {{ __('t_ingame.hof.units_destroyed') }}
                                             </span>
                                         </div>
 
@@ -95,15 +95,15 @@
                                                         </span>@if(!$loop->last), @endif
                                                     @endforeach
                                                 </div>
-                                                <div style="font-size: 10px; color: #ff6b6b; margin-top: 3px;">
-                                                    {{ __('t_ingame.hof.losses') }}: {{ \OGame\Facades\AppUtil::formatNumber($entry->units_destroyed_attacker) }}
+                                                <div style="font-size: 10px; color: #ff6b6b; margin-top: 3px;" title="{{ \OGame\Facades\AppUtil::formatNumber($entry->units_destroyed_attacker) }}">
+                                                    {{ __('t_ingame.hof.losses') }}: {{ \OGame\Facades\AppUtil::formatNumberLong($entry->units_destroyed_attacker) }}
                                                 </div>
                                             </div>
 
                                             <div style="text-align: center;">
                                                 <span class="ogx-badge">VS</span>
-                                                <div style="margin-top: 5px; font-size: 10px; color: #9c0;">
-                                                    CDR: {{ \OGame\Facades\AppUtil::formatNumber($entry->debris_total) }}
+                                                <div style="margin-top: 5px; font-size: 10px; color: #9c0;" title="{{ \OGame\Facades\AppUtil::formatNumber($entry->debris_total) }}">
+                                                    CDR: {{ \OGame\Facades\AppUtil::formatNumberLong($entry->debris_total) }}
                                                 </div>
                                             </div>
 
@@ -121,17 +121,17 @@
                                                         </span>@if(!$loop->last), @endif
                                                     @endforeach
                                                 </div>
-                                                <div style="font-size: 10px; color: #ff6b6b; margin-top: 3px;">
-                                                    {{ __('t_ingame.hof.losses') }}: {{ \OGame\Facades\AppUtil::formatNumber($entry->units_destroyed_defender) }}
+                                                <div style="font-size: 10px; color: #ff6b6b; margin-top: 3px;" title="{{ \OGame\Facades\AppUtil::formatNumber($entry->units_destroyed_defender) }}">
+                                                    {{ __('t_ingame.hof.losses') }}: {{ \OGame\Facades\AppUtil::formatNumberLong($entry->units_destroyed_defender) }}
                                                 </div>
                                             </div>
                                         </div>
 
                                         <div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #26323e; padding-top: 6px; margin-top: 8px; font-size: 10px;">
                                             <div style="display: flex; gap: 10px; color: #8f99a8;">
-                                                <span>{{ __('t_ingame.hof.debris') }}: <strong style="color: #d1d5db;">{{ \OGame\Facades\AppUtil::formatNumber($entry->debris_metal) }} M / {{ \OGame\Facades\AppUtil::formatNumber($entry->debris_crystal) }} C</strong></span>
+                                                <span>{{ __('t_ingame.hof.debris') }}: <strong style="color: #d1d5db;" title="{{ \OGame\Facades\AppUtil::formatNumber($entry->debris_metal) }} M / {{ \OGame\Facades\AppUtil::formatNumber($entry->debris_crystal) }} C">{{ \OGame\Facades\AppUtil::formatNumberLong($entry->debris_metal) }} M / {{ \OGame\Facades\AppUtil::formatNumberLong($entry->debris_crystal) }} C</strong></span>
                                                 @if ($entry->loot_total > 0)
-                                                    <span>{{ __('t_ingame.hof.loot') }}: <strong style="color: #ffd700;">{{ \OGame\Facades\AppUtil::formatNumber($entry->loot_total) }}</strong></span>
+                                                    <span>{{ __('t_ingame.hof.loot') }}: <strong style="color: #ffd700;" title="{{ \OGame\Facades\AppUtil::formatNumber($entry->loot_total) }}">{{ \OGame\Facades\AppUtil::formatNumberLong($entry->loot_total) }}</strong></span>
                                                 @endif
                                             </div>
                                             <a href="{{ route('halloffame.show', ['id' => $entry->id]) }}" class="btn_blue">
@@ -146,24 +146,28 @@
                         <div class="ogx-grid-4" style="margin-bottom: 12px;">
                             <div class="ogx-kpi">
                                 <div class="ogx-kpi-label">{{ __('t_ingame.hof.stats_total_battles') }}</div>
-                                <div class="ogx-kpi-value">{{ $userStats['total_battles'] }}</div>
+                                <div class="ogx-kpi-value" title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['total_battles']) }}">{{ \OGame\Facades\AppUtil::formatNumberLong($userStats['total_battles']) }}</div>
                                 <div class="ogx-kpi-sub" style="color: #9c0;">{{ $userStats['win_rate'] }}% {{ __('t_ingame.hof.win_rate') }}</div>
                             </div>
                             <div class="ogx-kpi">
                                 <div class="ogx-kpi-label">{{ __('t_ingame.hof.stats_total_loot') }}</div>
-                                <div class="ogx-kpi-value gold">{{ \OGame\Facades\AppUtil::formatNumber($userStats['loot_total']) }}</div>
-                                <div class="ogx-kpi-sub">M: {{ \OGame\Facades\AppUtil::formatNumber($userStats['loot_metal']) }} | C: {{ \OGame\Facades\AppUtil::formatNumber($userStats['loot_crystal']) }} | D: {{ \OGame\Facades\AppUtil::formatNumber($userStats['loot_deuterium']) }}</div>
+                                <div class="ogx-kpi-value gold" title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['loot_total']) }}">{{ \OGame\Facades\AppUtil::formatNumberLong($userStats['loot_total']) }}</div>
+                                <div class="ogx-kpi-sub">
+                                    M: <span title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['loot_metal']) }}">{{ \OGame\Facades\AppUtil::formatNumberLong($userStats['loot_metal']) }}</span> |
+                                    C: <span title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['loot_crystal']) }}">{{ \OGame\Facades\AppUtil::formatNumberLong($userStats['loot_crystal']) }}</span> |
+                                    D: <span title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['loot_deuterium']) }}">{{ \OGame\Facades\AppUtil::formatNumberLong($userStats['loot_deuterium']) }}</span>
+                                </div>
                             </div>
                             <div class="ogx-kpi">
                                 <div class="ogx-kpi-label">{{ __('t_ingame.hof.stats_destroyed_vs_lost') }}</div>
-                                <div class="ogx-kpi-value green">{{ \OGame\Facades\AppUtil::formatNumber($userStats['units_destroyed_points']) }}</div>
-                                <div class="ogx-kpi-sub" style="color: #ff6b6b;">{{ __('t_ingame.hof.lost') }}: {{ \OGame\Facades\AppUtil::formatNumber($userStats['units_lost_points']) }} pts</div>
+                                <div class="ogx-kpi-value green" title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['units_destroyed_points']) }}">{{ \OGame\Facades\AppUtil::formatNumberLong($userStats['units_destroyed_points']) }}</div>
+                                <div class="ogx-kpi-sub" style="color: #ff6b6b;" title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['units_lost_points']) }}">{{ __('t_ingame.hof.lost') }}: {{ \OGame\Facades\AppUtil::formatNumberLong($userStats['units_lost_points']) }} pts</div>
                             </div>
                             <div class="ogx-kpi">
                                 <div class="ogx-kpi-label">{{ __('t_ingame.hof.stats_hof_count') }}</div>
-                                <div class="ogx-kpi-value gold">{{ $userStats['hof_battles_count'] }}</div>
-                                <div class="ogx-kpi-sub" style="color: {{ $userStats['honor_points'] >= 0 ? '#ffd700' : '#ff6b6b' }};">
-                                    {{ $userStats['honor_points'] }} {{ __('t_ingame.hof.honor_points') }}
+                                <div class="ogx-kpi-value gold" title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['hof_battles_count']) }}">{{ \OGame\Facades\AppUtil::formatNumberLong($userStats['hof_battles_count']) }}</div>
+                                <div class="ogx-kpi-sub" style="color: {{ $userStats['honor_points'] >= 0 ? '#ffd700' : '#ff6b6b' }};" title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['honor_points']) }}">
+                                    {{ \OGame\Facades\AppUtil::formatNumberLong($userStats['honor_points']) }} {{ __('t_ingame.hof.honor_points') }}
                                 </div>
                             </div>
                         </div>
@@ -221,8 +225,8 @@
                                                 {{ $userStats['biggest_battle']->battle_date->format('d/m/Y H:i') }}
                                             </span>
                                         </div>
-                                        <div style="font-size: 12px; font-weight: 700; color: #ff6b6b; margin-bottom: 6px;">
-                                            {{ \OGame\Facades\AppUtil::formatNumber($userStats['biggest_battle']->units_destroyed_total) }} {{ __('t_ingame.hof.units_destroyed') }}
+                                        <div style="font-size: 12px; font-weight: 700; color: #ff6b6b; margin-bottom: 6px;" title="{{ \OGame\Facades\AppUtil::formatNumber($userStats['biggest_battle']->units_destroyed_total) }}">
+                                            {{ \OGame\Facades\AppUtil::formatNumberLong($userStats['biggest_battle']->units_destroyed_total) }} {{ __('t_ingame.hof.units_destroyed') }}
                                         </div>
                                         <div style="color: #d1d5db; margin-bottom: 8px;">
                                             {{ implode(', ', $userStats['biggest_battle']->attacker_names) }} VS {{ implode(', ', $userStats['biggest_battle']->defender_names) }}
