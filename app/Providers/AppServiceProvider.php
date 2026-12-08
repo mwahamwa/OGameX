@@ -4,6 +4,7 @@ namespace OGame\Providers;
 
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Facades\Vite;
 use Illuminate\Support\ServiceProvider;
@@ -15,6 +16,7 @@ use OGame\Models\FleetMission;
 use OGame\Models\User;
 use OGame\Observers\FleetMissionObserver;
 use OGame\Observers\UserObserver;
+use OGame\Queue\DeadlockRetryingDatabaseConnector;
 use OGame\Services\SettingsService;
 use RuntimeException;
 
@@ -50,6 +52,10 @@ class AppServiceProvider extends ServiceProvider
                 'Set QUEUE_CONNECTION=database in your .env file.'
             );
         }
+
+        Queue::addConnector('database', function (): DeadlockRetryingDatabaseConnector {
+            return new DeadlockRetryingDatabaseConnector($this->app->make('db'));
+        });
 
         // Register model observers
         FleetMission::observe(FleetMissionObserver::class);

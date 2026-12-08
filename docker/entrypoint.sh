@@ -60,11 +60,15 @@ elif [ "$role" = "queue" ]; then
         i=$((i + 1))
     done
 
-    # Default database queue (notifications, user actions) with fleet fallback
+    # Default database queue (notifications, user actions; only fall back to fleet lanes if no dedicated fleet workers exist)
+    default_queues="default"
+    if [ "$fleet_workers" -le 0 ] 2>/dev/null; then
+        default_queues="default,fleet-arrivals,fleet-arrivals-heavy"
+    fi
     i=1
     while [ "$i" -le "$default_workers" ]; do
         while true; do
-            php /var/www/artisan queue:work database --queue=default,fleet-arrivals,fleet-arrivals-heavy --sleep="$queue_sleep" --rest="$queue_rest" --max-jobs=200 --max-time=1800 --timeout=120 --verbose --no-interaction || true
+            php /var/www/artisan queue:work database --queue="$default_queues" --sleep="$queue_sleep" --rest="$queue_rest" --max-jobs=200 --max-time=1800 --timeout=120 --verbose --no-interaction || true
             sleep 1
         done &
         i=$((i + 1))

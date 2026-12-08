@@ -3,8 +3,12 @@
 namespace Tests\Feature;
 
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Database\Connection;
+use Illuminate\Database\QueryException;
+use Illuminate\Queue\Jobs\DatabaseJob;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Mockery;
 use Mockery\Expectation;
 use Mockery\MockInterface;
@@ -16,10 +20,12 @@ use OGame\Models\Message;
 use OGame\Models\Planet;
 use OGame\Models\Resources;
 use OGame\Models\User;
+use OGame\Queue\DeadlockRetryingDatabaseQueue;
 use OGame\Services\FleetMissionService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\SettingsService;
+use PDOException;
 use Tests\FleetDispatchTestCase;
 
 class FleetArrivalQueueTest extends FleetDispatchTestCase
@@ -397,5 +403,51 @@ class FleetArrivalQueueTest extends FleetDispatchTestCase
         $mission->saveQuietly();
 
         return $mission;
+    }
+
+    public function testDatabaseQueuePopRetriesOnDeadlock(): void
+    {
+        $queue = Queue::connection('database');
+        $this->assertInstanceOf(DeadlockRetryingDatabaseQueue::class, $queue);
+
+        ProcessFleetArrival::dispatch(999999)
+            ->onConnection('database')
+            ->onQueue(FleetMissionService::ARRIVAL_QUEUE_NAME);
+
+        $connection = DB::connection();
+        $this->assertInstanceOf(Connection::class, $connection);
+
+        $attempts = 0;
+        $retryingQueue = new class ($connection, 'jobs', 'default', 660, false, $attempts) extends DeadlockRetryingDatabaseQueue {
+            public int $counter;
+
+            public function __construct(Connection $database, string $table, string $default, int $retryAfter, bool $dispatchAfterCommit, int &$attempts)
+            {
+                parent::__construct($database, $table, $default, $retryAfter, $dispatchAfterCommit);
+                $this->counter = &$attempts;
+            }
+
+            protected function markJobAsReserved($job)
+            {
+                $this->counter++;
+                if ($this->counter === 1) {
+                    throw new QueryException(
+                        'mysql',
+                        'update `jobs` set `reserved_at` = ?',
+                        [],
+                        new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock', 40001)
+                    );
+                }
+
+                return parent::markJobAsReserved($job);
+            }
+        };
+        $retryingQueue->setContainer($this->app);
+
+        $popped = $retryingQueue->pop(FleetMissionService::ARRIVAL_QUEUE_NAME);
+        $this->assertInstanceOf(DatabaseJob::class, $popped);
+        $this->assertSame(2, $attempts);
+        $this->assertSame(0, DB::table('failed_jobs')->where('payload', 'like', '%999999%')->count());
+        $popped->delete();
     }
 }
