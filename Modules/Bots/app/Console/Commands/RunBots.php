@@ -107,6 +107,11 @@ class RunBots extends Command
 
             return Command::SUCCESS;
         } catch (Throwable $e) {
+            if (BotTurnService::isTransientDbDisconnect($e)) {
+                $this->warn('Transient DB disconnect while running bot:run; skipping cycle cleanly.');
+                $this->logJson('BOT_CYCLE_DB_UNAVAILABLE', ['message' => $e->getMessage()]);
+                return Command::SUCCESS;
+            }
             $this->error('Critical error executing bot:run: ' . $e->getMessage());
             $this->logJson('BOT_COMMAND_CRITICAL_ERROR', [], $e);
             return Command::FAILURE;

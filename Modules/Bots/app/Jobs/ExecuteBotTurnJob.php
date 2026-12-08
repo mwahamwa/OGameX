@@ -14,7 +14,7 @@ class ExecuteBotTurnJob implements ShouldQueue, ShouldBeUnique
 {
     use Queueable;
 
-    public int $tries = 2;
+    public int $tries = 3;
     public int $timeout = 300;
     public int $uniqueFor = 600;
 
@@ -42,6 +42,12 @@ class ExecuteBotTurnJob implements ShouldQueue, ShouldBeUnique
         try {
             $botTurnService->processBotTurn($this->botId);
         } catch (Throwable $e) {
+            if (BotTurnService::isTransientDbDisconnect($e)) {
+                Log::channel('bots')->warning("Transient DB disconnect during bot turn {$this->botId}; releasing job for 15s.");
+                $this->release(15);
+
+                return;
+            }
             Log::channel('bots')->error("Failed to execute bot turn for bot ID {$this->botId}: " . $e->getMessage(), [
                 'exception' => $e,
             ]);

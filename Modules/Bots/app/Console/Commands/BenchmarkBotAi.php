@@ -17,6 +17,8 @@ use Modules\Bots\Services\BotTurnService;
 use Modules\Bots\Services\DynamicDecisionEngine;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\Models\User;
+use OGame\Services\PlanetService;
+use OGame\Services\UnitQueueService;
 use Throwable;
 
 /**
@@ -178,6 +180,13 @@ class BenchmarkBotAi extends Command
         foreach ($bots as $bot) {
             try {
                 $player = $playerServiceFactory->make($bot->id, true);
+                $allBodyIds = array_map(
+                    static fn (PlanetService $body): int => $body->getPlanetId(),
+                    $player->planets->all()
+                );
+                if ($allBodyIds !== []) {
+                    UnitQueueService::preloadForPlanets($allBodyIds);
+                }
                 $profile = $bot->bot_profile ?: $botTurnService->determineProfile($bot->id);
                 $subType = $bot->bot_sub_type ?: $botTurnService->determineSubType($bot->id);
                 $researches = [];
@@ -229,6 +238,14 @@ class BenchmarkBotAi extends Command
         Config::set('bots.ai_mode', $mode);
         Config::set('bots.ai_shadow_log', false);
         BotAiFfiService::clearCache();
+        $warmedPlayers = [];
+        foreach ($contexts as $ctx) {
+            $botId = $ctx->botId;
+            if (!isset($warmedPlayers[$botId])) {
+                $warmedPlayers[$botId] = true;
+                $aiFfiService->preloadInFlightUnits($ctx->playerService);
+            }
+        }
 
         $engine = new DynamicDecisionEngine($planner, $threatService, $aiFfiService);
 

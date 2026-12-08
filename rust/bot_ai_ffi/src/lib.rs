@@ -118,7 +118,7 @@ fn run_inference_raw(
         .iter()
         .copied()
         .take(MACRO_ACTION_DIM)
-        .map(|v| if v.is_finite() { v.clamp(-50.0, 50.0) } else { 0.0 })
+        .map(|v| if v.is_finite() { v } else { 0.0 })
         .collect();
     if macro_logits.len() < MACRO_ACTION_DIM {
         return Err(-3);

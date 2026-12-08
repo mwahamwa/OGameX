@@ -29,6 +29,7 @@ use OGame\Models\UserItem;
 use OGame\Services\AllianceJumpBeaconService;
 use OGame\Services\AuctioneerService;
 use OGame\Services\BuildingQueueService;
+use OGame\Services\CharacterClassService;
 use OGame\Services\ExpeditionDepletionService;
 use OGame\Services\FleetMissionService;
 use OGame\Services\ImportExportService;
@@ -777,6 +778,7 @@ class BotTurnService
                 UnitQueueService::preloadForPlanets($allBodyIds);
                 PlanetService::preloadActiveItemsForPlanets($allBodyServices);
                 $this->botFleetsaveService->preloadIncomingThreatsForPlanets($allBodyIds);
+                $this->botAiFfiService->preloadInFlightUnits($playerService);
             }
 
             $planets = $playerService->planets->allPlanets();
@@ -1120,6 +1122,9 @@ class BotTurnService
                 $this->logJson('OFFICERS_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
             }
         } catch (Throwable $e) {
+            if (self::isTransientDbDisconnect($e)) {
+                throw $e;
+            }
             $this->logJson('BOT_ERROR', [
                 'bot_id' => $botId,
             ], $e);
@@ -2157,33 +2162,61 @@ class BotTurnService
             return;
         }
 
-        $maxUseful = ($planetService->getObjectLevel('metal_mine')
+        $player = $planetService->getPlayer();
+        if ($player === null) {
+            return;
+        }
+
+        $user = $player->getUser();
+        $characterClassService = app(CharacterClassService::class);
+        $baseMaxUseful = ($planetService->getObjectLevel('metal_mine')
             + $planetService->getObjectLevel('crystal_mine')
             + $planetService->getObjectLevel('deuterium_synthesizer')) * 8;
+        $maxUseful = (int) floor(
+            $baseMaxUseful * $characterClassService->getUsableCrawlersMultiplier($user, $player->hasGeologist())
+        );
         $effectiveCrawlers = min($crawlerCount, $maxUseful);
         if ($effectiveCrawlers <= 0) {
             return;
         }
 
-        $energyPerStep = $effectiveCrawlers * 5;
+        $maxPct = max(10, (int) floor($characterClassService->getMaxCrawlerOverload($user) / 10));
+        $baseStepEnergy = $effectiveCrawlers * 5;
+        $overloadStepEnergy = $effectiveCrawlers * 10; // Overload > 100% consumes 2x energy per 10% step
         $currentPct = $planetService->getBuildingPercent('crawler');
         $energy = $planetService->energy()->get();
         $crawlerObj = $this->objectService->getObjectByMachineName('crawler');
 
         if ($energy < 0 && $currentPct > 0) {
-            $stepsToDrop = (int) ceil(abs($energy) / $energyPerStep);
-            $targetPct = max(0, $currentPct - $stepsToDrop);
+            $deficit = abs($energy);
+            $targetPct = $currentPct;
+            while ($deficit > 0 && $targetPct > 0) {
+                $stepCost = $targetPct > 10 ? $overloadStepEnergy : $baseStepEnergy;
+                $deficit -= $stepCost;
+                $targetPct--;
+            }
             if ($targetPct < $currentPct) {
                 $planetService->setBuildingPercent($crawlerObj->id, $targetPct, true);
                 if ($logger) {
                     $logger("   ⚡ Régulation des foreuses : {$currentPct}0% -> {$targetPct}0% sur {$planetService->getPlanetName()}");
                 }
             }
-        } elseif ($energy >= $energyPerStep && $currentPct < 10) {
-            $stepsToAdd = (int) floor($energy / $energyPerStep);
-            $targetPct = min(10, $currentPct + $stepsToAdd);
+        } elseif ($energy >= $baseStepEnergy && $currentPct < $maxPct) {
+            $avail = $energy;
+            $targetPct = $currentPct;
+            while ($targetPct < $maxPct) {
+                $stepCost = $targetPct >= 10 ? $overloadStepEnergy : $baseStepEnergy;
+                if ($avail < $stepCost) {
+                    break;
+                }
+                $avail -= $stepCost;
+                $targetPct++;
+            }
             if ($targetPct > $currentPct) {
                 $planetService->setBuildingPercent($crawlerObj->id, $targetPct, true);
+                if ($logger) {
+                    $logger("   ⚡ Surcharge des foreuses : {$currentPct}0% -> {$targetPct}0% sur {$planetService->getPlanetName()}");
+                }
             }
         }
     }
@@ -2276,6 +2309,17 @@ class BotTurnService
         }
     }
 
+    public static function isTransientDbDisconnect(Throwable $e): bool
+    {
+        $msg = $e->getMessage();
+
+        return str_contains($msg, 'Connection refused')
+            || str_contains($msg, 'SQLSTATE[HY000] [2002]')
+            || str_contains($msg, 'SQLSTATE[HY000] [2006]')
+            || str_contains($msg, 'MySQL server has gone away')
+            || str_contains($msg, 'Lost connection to MySQL server');
+    }
+
     /**
      * Unblocks a full planet by buying a field extension (DM) or downgrading a redundant building.
      */
@@ -2288,7 +2332,21 @@ class BotTurnService
         $queue = $this->buildingQueueService->retrieveQueue($planetService);
         $queuedCount = $queue->count();
         $remainingFields = $planetService->getPlanetFieldMax() - ($planetService->getBuildingCount() + $queuedCount);
+        $solarLevel = $planetService->getObjectLevel('solar_plant');
+        $fusionLevel = $planetService->getObjectLevel('fusion_plant');
+
+        // Proactive Fusion transition: reclaim obsolete solar_plant levels once Fusion dominates
+        // (fusion >= 12 regardless of free fields, or fusion >= 8 when approaching field cap).
         if ($remainingFields > 1) {
+            if (
+                $queuedCount === 0
+                && $solarLevel >= 1
+                && ($fusionLevel >= 12 || ($fusionLevel >= 8 && $remainingFields <= 4))
+                && $this->canSafelyDowngradeSolarPlant($planetService, $solarLevel, 500)
+            ) {
+                $this->tryQueueBuildingDowngrade($playerService, $planetService, 'solar_plant', $solarLevel, $logger);
+            }
+
             return;
         }
 
@@ -2296,8 +2354,9 @@ class BotTurnService
             && $playerService->getResearchLevel('energy_technology') >= 12
             && $planetService->energy()->get() >= 0;
 
-        // If 1 field is reserved and terraformer is unlocked/already in queue, let normal build handle it
-        if ($remainingFields === 1 && $hasTerraformerUnlocked) {
+        // If 1 field is reserved and terraformer is unlocked, let normal build handle it
+        // (unless fusion >= 8 already makes solar_plant obsolete).
+        if ($remainingFields === 1 && $hasTerraformerUnlocked && $fusionLevel < 8) {
             return;
         }
 
@@ -2349,15 +2408,92 @@ class BotTurnService
             return;
         }
 
-        $solarLevel = $planetService->getObjectLevel('solar_plant');
-        if ($solarLevel >= 1) {
+        if ($solarLevel >= 1 && $this->canSafelyDowngradeSolarPlant($planetService, $solarLevel, 250)) {
+            $this->tryQueueBuildingDowngrade($playerService, $planetService, 'solar_plant', $solarLevel, $logger);
+            return;
+        }
+
+        // 3. Reclaim fields from overbuilt storages when stored resources fit comfortably in level - 1
+        $this->tryDowngradeOverbuiltStorage($playerService, $planetService, $logger);
+    }
+
+    /**
+     * Check whether removing 1 level of solar_plant preserves positive energy headroom
+     * using exact game production (including Lifeform & Officer bonuses) and safe fusion deut feed.
+     */
+    private function canSafelyDowngradeSolarPlant(PlanetService $planetService, int $solarLevel, int $minMargin): bool
+    {
+        if ($solarLevel <= 0) {
+            return false;
+        }
+
+        try {
+            $currSolarEnergy = (int) $planetService->getObjectProduction('solar_plant', $solarLevel, true)->energy->get();
+            $prevSolarEnergy = $solarLevel > 1
+                ? (int) $planetService->getObjectProduction('solar_plant', $solarLevel - 1, true)->energy->get()
+                : 0;
+        } catch (Throwable) {
             $currSolarEnergy = (int) floor(20 * $solarLevel * pow(1.1, $solarLevel));
             $prevSolarEnergy = ($solarLevel - 1) > 0 ? (int) floor(20 * ($solarLevel - 1) * pow(1.1, $solarLevel - 1)) : 0;
-            $solarDrop = max(1, $currSolarEnergy - $prevSolarEnergy);
-            if ($planetService->energy()->get() >= ($solarDrop + 250)) {
-                $this->tryQueueBuildingDowngrade($playerService, $planetService, 'solar_plant', $solarLevel, $logger);
+        }
+        $solarDrop = max(1, $currSolarEnergy - $prevSolarEnergy);
+
+        // If relying on fusion without solar satellites, verify deuterium isn't critically dry
+        if (
+            $planetService->getObjectLevel('fusion_plant') > 0
+            && $planetService->getObjectAmount('solar_satellite') === 0
+            && $planetService->deuterium()->get() < 500
+            && $planetService->getDeuteriumProductionPerHour() <= 0
+        ) {
+            return false;
+        }
+
+        return $planetService->energy()->get() >= ($solarDrop + $minMargin);
+    }
+
+    /**
+     * Safely step down overbuilt resource storages above floor levels without overflowing current stockpiles.
+     */
+    private function tryDowngradeOverbuiltStorage(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        callable|null $logger = null
+    ): bool {
+        $candidates = [
+            [
+                'name' => 'metal_store',
+                'floor' => 12,
+                'amount' => (float) $planetService->metal()->get(),
+                'level' => $planetService->getObjectLevel('metal_store'),
+            ],
+            [
+                'name' => 'crystal_store',
+                'floor' => 11,
+                'amount' => (float) $planetService->crystal()->get(),
+                'level' => $planetService->getObjectLevel('crystal_store'),
+            ],
+            [
+                'name' => 'deuterium_store',
+                'floor' => 10,
+                'amount' => (float) $planetService->deuterium()->get(),
+                'level' => $planetService->getObjectLevel('deuterium_store'),
+            ],
+        ];
+
+        usort($candidates, static fn (array $a, array $b): int => $b['level'] <=> $a['level']);
+
+        foreach ($candidates as $entry) {
+            $curLvl = $entry['level'];
+            if ($curLvl <= $entry['floor']) {
+                continue;
+            }
+            $postCap = 5000.0 * floor(2.5 * exp(20.0 * ($curLvl - 1) / 33.0));
+            if ($entry['amount'] <= ($postCap * 0.80)) {
+                return $this->tryQueueBuildingDowngrade($playerService, $planetService, $entry['name'], $curLvl, $logger);
             }
         }
+
+        return false;
     }
 
     private function tryQueueBuildingDowngrade(

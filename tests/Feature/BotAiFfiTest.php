@@ -20,6 +20,7 @@ use Modules\Bots\Services\CriticalStateEvaluator;
 use Modules\Bots\Services\DynamicDecisionEngine;
 use Modules\Bots\Services\ProfileStrategyEvaluator;
 use OGame\Enums\CharacterClass;
+use OGame\Factories\PlayerServiceFactory;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\BattleReport;
 use OGame\Models\BuildingQueue;
@@ -36,6 +37,7 @@ use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
 use OGame\Services\SettingsService;
 use ReflectionMethod;
+use RuntimeException;
 use Tests\IsolatedAccountTestCase;
 
 /**
@@ -2057,5 +2059,157 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $blockedPlans = $combatService->evaluateTopRaidPlans($playerService, $planet, BotTurnService::PROFILE_RAIDER, BotTurnService::SUBTYPE_OFFENSIVE, 3);
         $this->assertCount(0, $blockedPlans);
         $this->assertStringStartsWith('v7+', BotAiFfiService::getModelBuildVersion());
+    }
+
+    public function test_autonomous_caps_respect_in_flight_fleets_and_proactive_downgrade(): void
+    {
+        $service = resolve(BotAiFfiService::class);
+        $botTurnService = resolve(BotTurnService::class);
+        BotAiFfiService::clearCache();
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        // Set up Fusion >= 8 with surplus energy, 3 free fields, shipyard + requirements for probes/cargos, and 0 docked ships
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 12, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('fusion_plant')->id, 12, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 6, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 16, true);
+        $playerService->setResearchLevel('energy_technology', 12);
+        $playerService->setResearchLevel('combustion_drive', 6);
+        $playerService->setResearchLevel('espionage_technology', 6);
+        $this->planetAddResources(new Resources(5000000, 5000000, 5000000, 0));
+        $planet->updateResourceProductionStats(true);
+
+        // Simulate night fleetsave: 0 docked probes/cargos on planet, 800 probes & 12000 large_cargos currently flying
+        $mission = new FleetMission();
+        $mission->user_id = $this->currentUserId;
+        $mission->planet_id_from = $planet->getPlanetId();
+        $mission->planet_id_to = $planet->getPlanetId();
+        $mission->galaxy_from = $planet->getPlanetCoordinates()->galaxy;
+        $mission->system_from = $planet->getPlanetCoordinates()->system;
+        $mission->position_from = $planet->getPlanetCoordinates()->position;
+        $mission->type_from = 1;
+        $mission->galaxy_to = $planet->getPlanetCoordinates()->galaxy;
+        $mission->system_to = $planet->getPlanetCoordinates()->system;
+        $mission->position_to = $planet->getPlanetCoordinates()->position;
+        $mission->type_to = 3;
+        $mission->mission_type = 4;
+        $mission->espionage_probe = 800;
+        $mission->large_cargo = 12000;
+        $mission->time_departure = (int) Date::now()->timestamp;
+        $mission->time_arrival = (int) Date::now()->addMinutes(30)->timestamp;
+        $mission->processed = 0;
+        $mission->canceled = 0;
+        $mission->save();
+
+        BotAiFfiService::clearCache();
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'bot_cap_check',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['energy_technology' => 12, 'combustion_drive' => 6, 'espionage_technology' => 6],
+            characterClass: 0,
+            subType: BotTurnService::SUBTYPE_BALANCED,
+        );
+
+        $probs = array_fill(0, 48, 0.001);
+        $probs[38] = 0.40; // espionage_probe (docked=0, empire in-flight=800)
+        $probs[29] = 0.35; // large_cargo (docked=0, empire in-flight=12000)
+        $probs[5] = 0.15;  // metal_store (already lvl 16 >= cap)
+        $probs[3] = 0.05;  // solar_plant (fusion >= 8 covers energy)
+        $probs[0] = 0.04;  // metal_mine
+        $prediction = [
+            'macro_probs' => $probs,
+            'raid_score' => 0.0,
+            'batch_scale' => 0.5,
+            'strategy' => ['expedition_appetite' => 0.5, 'merchant_urgency' => 0.5, 'colonize_priority' => 0.5, 'fleet_aggression' => 0.5],
+            'top_bucket_index' => 38,
+            'top_bucket' => 'build_unit:espionage_probe',
+            'top_prob' => 0.40,
+            'latency_us' => 100.0,
+        ];
+
+        $actions = $service->buildAutonomousActions($context, $prediction);
+        $keys = array_map(static fn (BotAction $a): string => $a->type . ':' . $a->target, $actions);
+        $this->assertNotContains('build_unit:espionage_probe', $keys);
+        $this->assertNotContains('build_unit:large_cargo', $keys);
+        $this->assertNotContains('build_building:metal_store', $keys);
+        $this->assertNotContains('build_building:solar_plant', $keys);
+
+        // Proactive solar_plant downgrade triggers at 3 remaining fields when fusion_plant >= 8 provides high surplus
+        User::where('id', $this->currentUserId)->update(['dark_matter' => 0]);
+        $usedWithMargin = $planet->getBuildingCount() + 3;
+        Planet::where('id', $planet->getPlanetId())->update(['field_max' => $usedWithMargin]);
+        $planet->reloadPlanet();
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+        $planet->updateResourceProductionStats(true);
+
+        $rescueMethod = new ReflectionMethod(BotTurnService::class, 'manageFullPlanetFields');
+        $rescueMethod->setAccessible(true);
+        $rescueMethod->invoke($botTurnService, $playerService, $planet);
+
+        $solarObj = ObjectService::getObjectByMachineName('solar_plant');
+        $this->assertDatabaseHas('building_queues', [
+            'planet_id' => $planet->getPlanetId(),
+            'object_id' => $solarObj->id,
+            'is_downgrade' => 1,
+            'processed' => 0,
+        ]);
+
+        // Overbuilt metal_store (lvl 16 -> 15) downgrades cleanly when solar_plant is 0 and stored metal fits safely
+        BuildingQueue::where('planet_id', $planet->getPlanetId())->delete();
+        BuildingQueueService::clearCache($planet->getPlanetId());
+        $planet->setObjectLevel($solarObj->id, 0, true);
+        $planet->addResources(new Resources(40000000, 0, 0, 0));
+        Planet::where('id', $planet->getPlanetId())->update(['field_max' => $planet->getBuildingCount()]);
+        $planet->reloadPlanet();
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $rescueMethod->invoke($botTurnService, $playerService, $planet);
+        $metalStoreObj = ObjectService::getObjectByMachineName('metal_store');
+        $this->assertDatabaseHas('building_queues', [
+            'planet_id' => $planet->getPlanetId(),
+            'object_id' => $metalStoreObj->id,
+            'is_downgrade' => 1,
+            'processed' => 0,
+        ]);
+
+        // Collector bots push crawlers to 150% (15) when surplus energy allows 2x overload step cost
+        User::where('id', $this->currentUserId)->update(['character_class' => CharacterClass::COLLECTOR->value]);
+        resolve(PlayerServiceFactory::class)->clearInstances();
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $collectorPlanet = $playerService->planets->current();
+        $collectorPlanet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 20, false);
+        $collectorPlanet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 25, false);
+        $collectorPlanet->addUnit('crawler', 50, true);
+        $collectorPlanet->updateResourceProductionStats(true);
+
+        $crawlerMethod = new ReflectionMethod(BotTurnService::class, 'manageBotCrawlerEnergy');
+        $crawlerMethod->setAccessible(true);
+        $crawlerMethod->invoke($botTurnService, $collectorPlanet);
+
+        $collectorPlanet->reloadPlanet();
+        $this->assertSame(15, $collectorPlanet->getBuildingPercent('crawler'));
+
+        // Transient DB disconnects (e.g., MariaDB restart) release ExecuteBotTurnJob cleanly without spamming BOT_ERROR
+        $dbExc = new RuntimeException('SQLSTATE[HY000] [2002] Connection refused');
+        $this->assertTrue(BotTurnService::isTransientDbDisconnect($dbExc));
+
+        $mockTurnService = $this->createMock(BotTurnService::class);
+        $mockTurnService->expects($this->once())
+            ->method('processBotTurn')
+            ->willThrowException($dbExc);
+
+        $job = new ExecuteBotTurnJob(987654);
+        $job->handle($mockTurnService);
+        $this->assertFalse(Cache::has('bot_turn_exec_987654'));
     }
 }

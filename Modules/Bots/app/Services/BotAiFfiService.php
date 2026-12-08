@@ -6,9 +6,11 @@ use FFI;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Log;
 use OGame\Enums\CharacterClass;
+use OGame\Models\FleetMission;
 use OGame\Services\BuildingQueueService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
+use OGame\Services\PlayerService;
 use OGame\Services\UnitQueueService;
 use Throwable;
 
@@ -215,10 +217,16 @@ class BotAiFfiService
         ],
     ];
 
+    /**
+     * @var array<int, array<string, int>>
+     */
+    private static array $inFlightUnitsCache = [];
+
     public static function clearCache(): void
     {
         self::$turnInferenceCount = 0;
         self::$turnTotalLatencyUs = 0.0;
+        self::$inFlightUnitsCache = [];
         self::$lastStrategy = [
             'expedition_appetite' => 0.5,
             'merchant_urgency' => 0.5,
@@ -253,6 +261,90 @@ class BotAiFfiService
     public function getLastAux(): array
     {
         return self::$lastAux;
+    }
+
+    /**
+     * Preload active (in-flight / non-canceled / unprocessed) ship counts once per bot turn.
+     *
+     * @return array<string, int>
+     */
+    public function preloadInFlightUnits(PlayerService $player): array
+    {
+        $botId = $player->getId();
+        if (isset(self::$inFlightUnitsCache[$botId])) {
+            return self::$inFlightUnitsCache[$botId];
+        }
+
+        $shipCols = [
+            'small_cargo',
+            'large_cargo',
+            'light_fighter',
+            'heavy_fighter',
+            'cruiser',
+            'battle_ship',
+            'battlecruiser',
+            'destroyer',
+            'bomber',
+            'recycler',
+            'espionage_probe',
+            'pathfinder',
+            'reaper',
+            'colony_ship',
+        ];
+        $selectExpr = implode(', ', array_map(
+            static fn (string $col): string => "COALESCE(SUM({$col}), 0) as {$col}",
+            $shipCols
+        ));
+
+        /** @var object|null $row */
+        $row = FleetMission::where('user_id', $botId)
+            ->where('canceled', 0)
+            ->where('processed', 0)
+            ->selectRaw($selectExpr)
+            ->first();
+
+        $totals = [];
+        foreach ($shipCols as $col) {
+            $totals[$col] = $row !== null ? max(0, (int) ($row->{$col} ?? 0)) : 0;
+        }
+
+        self::$inFlightUnitsCache[$botId] = $totals;
+
+        return $totals;
+    }
+
+    /**
+     * Compute total empire ships across all planets, moons, active unit queues, and in-flight missions.
+     *
+     * @return array<string, int>
+     */
+    private function getEmpireUnitTotals(PlayerService $player): array
+    {
+        $totals = $this->preloadInFlightUnits($player);
+        $unitQueueService = resolve(UnitQueueService::class);
+        $trackedByObjectId = [];
+        foreach (array_keys($totals) as $machineName) {
+            try {
+                $obj = ObjectService::getUnitObjectByMachineName($machineName);
+                $trackedByObjectId[$obj->id] = $machineName;
+            } catch (Throwable) {
+                // Ignore unknown ship types
+            }
+        }
+
+        foreach ($player->planets->all() as $body) {
+            foreach (array_keys($totals) as $machineName) {
+                $totals[$machineName] += $body->getObjectAmount($machineName);
+            }
+            foreach ($unitQueueService->retrieveQueueItems($body) as $qItem) {
+                $objId = (int) $qItem->object_id;
+                if (isset($trackedByObjectId[$objId])) {
+                    $totals[$trackedByObjectId[$objId]] += (int) $qItem->object_amount;
+                }
+            }
+        }
+
+        return $totals;
     }
 
     public function getMode(): string
@@ -831,8 +923,26 @@ class BotAiFfiService
             ],
         };
 
-        $planetCount = $player->planets->planetCount();
+        $planetCount = max(1, $player->planets->planetCount());
         $maxPlanets = $player->getMaxPlanetAmount();
+        $empireUnits = $this->getEmpireUnitTotals($player);
+        $empireProbes = $empireUnits['espionage_probe'] ?? 0;
+        $empireProbeCap = max(180, $probeCap * min(5, max(2, $planetCount)));
+        $empireCargos = ($empireUnits['small_cargo'] ?? 0) + ($empireUnits['large_cargo'] ?? 0);
+        $empireCargoCap = $cargoCap * max(2, $planetCount);
+        $empireRecyclers = $empireUnits['recycler'] ?? 0;
+        $empireRecyclerCap = $recyclerCap * min(4, max(2, $planetCount));
+        $empirePathfinders = $empireUnits['pathfinder'] ?? 0;
+        $empirePathfinderCap = $pathfinderCap * min(3, max(1, $planetCount));
+        $empireCombatShips = ($empireUnits['light_fighter'] ?? 0)
+            + ($empireUnits['heavy_fighter'] ?? 0)
+            + ($empireUnits['cruiser'] ?? 0)
+            + ($empireUnits['battle_ship'] ?? 0)
+            + ($empireUnits['battlecruiser'] ?? 0)
+            + ($empireUnits['destroyer'] ?? 0)
+            + ($empireUnits['bomber'] ?? 0)
+            + ($empireUnits['reaper'] ?? 0);
+        $empireCombatCap = max(30, $combatFleetCap * min(5, max(2, $planetCount)));
         $remainingFields = $planet->getPlanetFieldMax() - ($planet->getBuildingCount() + $queuedCount);
         $savingForTopTarget = !$hasEnergyEmergency && $this->shouldSaveForTopTarget(
             $orderedBuckets,
@@ -856,55 +966,17 @@ class BotAiFfiService
                 }
 
                 $machineName = self::BUILDING_BUCKETS[$bucketIdx];
-                if ($isMoon && !in_array($machineName, ['robot_factory', 'shipyard'], true)) {
-                    continue;
-                }
-
-                $object = ObjectService::getObjectByMachineName($machineName);
-                // Always keep at least 1 field free on non-moons so terraformer stays queueable.
-                $reserveOneForTerraformer = !$isMoon && $machineName !== 'terraformer' && $remainingFields <= 1;
-                $hasFreeField = !$object->consumesPlanetField || (!$reserveOneForTerraformer && $remainingFields > 0);
-                if ($freeFields <= 0 || !$hasFreeField) {
-                    continue;
-                }
-                if (in_array($machineName, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)) {
-                    if ($hasEnergyEmergency) {
-                        continue;
-                    }
-                    if ($queuedCount > 0 && $energy < 50) {
-                        continue;
-                    }
-                    $curLvl = $context->getBuildingLevel($machineName);
-                    $nextLvl = $curLvl + 1;
-                    $factor = $machineName === 'deuterium_synthesizer' ? 20.0 : 10.0;
-                    $deltaEnergy = (int) ceil($factor * $nextLvl * pow(1.1, $nextLvl))
-                        - ($curLvl > 0 ? (int) ceil($factor * $curLvl * pow(1.1, $curLvl)) : 0);
-                    if ($energy < max(1, $deltaEnergy)) {
-                        continue;
-                    }
-                } elseif ($machineName === 'fusion_plant') {
-                    if ($deutLevel < 5 || $context->getResearchLevel('energy_technology') < 3) {
-                        continue;
-                    }
-                } elseif ($machineName === 'metal_store' && $context->getBuildingLevel('metal_store') >= 1 && $metalRatio < 0.72) {
-                    continue;
-                } elseif ($machineName === 'crystal_store' && $context->getBuildingLevel('crystal_store') >= 1 && $crystalRatio < 0.72) {
-                    continue;
-                } elseif ($machineName === 'deuterium_store' && $context->getBuildingLevel('deuterium_store') >= 1 && $deutRatio < 0.72) {
-                    continue;
-                } elseif ($machineName === 'nano_factory' && ($robotLevel < 10 || $context->getResearchLevel('computer_technology') < 10)) {
-                    continue;
-                } elseif ($machineName === 'terraformer' && ($freeFields > 10 || $nanoLevel < 1 || $context->getResearchLevel('energy_technology') < 12)) {
-                    continue;
-                }
-
-                if (!ObjectService::objectRequirementsMet($machineName, $planet)) {
-                    continue;
-                }
-                if (
-                    in_array($machineName, ['metal_store', 'crystal_store', 'deuterium_store'], true)
-                    && isset($queuedBuildingObjectIds[$object->id])
-                ) {
+                if (!$this->isBuildingCandidateAllowed(
+                    $machineName,
+                    $context,
+                    $planet,
+                    $freeFields,
+                    $remainingFields,
+                    $queuedCount,
+                    $queuedBuildingObjectIds,
+                    $hasEnergyEmergency,
+                    $econLvl
+                )) {
                     continue;
                 }
 
@@ -990,19 +1062,19 @@ class BotAiFfiService
                 if ($unitName === 'colony_ship' && ($planetCount >= $maxPlanets || $unitTotal >= 1)) {
                     continue;
                 }
-                if ($unitName === 'espionage_probe' && $unitTotal >= $probeCap) {
+                if ($unitName === 'espionage_probe' && ($unitTotal >= $probeCap || $empireProbes >= $empireProbeCap)) {
                     continue;
                 }
-                if ($unitName === 'recycler' && $unitTotal >= $recyclerCap) {
+                if ($unitName === 'recycler' && ($unitTotal >= $recyclerCap || $empireRecyclers >= $empireRecyclerCap)) {
                     continue;
                 }
-                if ($unitName === 'pathfinder' && $unitTotal >= $pathfinderCap) {
+                if ($unitName === 'pathfinder' && ($unitTotal >= $pathfinderCap || $empirePathfinders >= $empirePathfinderCap)) {
                     continue;
                 }
                 if ($unitName === 'small_cargo' && $econLvl >= 12.0 && $unitTotal >= min(600, (int) ceil($cargoCap / 4))) {
                     continue;
                 }
-                if (in_array($unitName, ['small_cargo', 'large_cargo'], true) && $currentCargos >= $cargoCap) {
+                if (in_array($unitName, ['small_cargo', 'large_cargo'], true) && ($currentCargos >= $cargoCap || $empireCargos >= $empireCargoCap)) {
                     continue;
                 }
                 if (isset($defenseCaps[$unitName]) && $unitTotal >= $defenseCaps[$unitName]) {
@@ -1010,7 +1082,7 @@ class BotAiFfiService
                 }
                 if (
                     in_array($unitName, ['light_fighter', 'heavy_fighter', 'cruiser', 'battle_ship', 'battlecruiser', 'destroyer', 'bomber'], true)
-                    && $totalCombatShips >= $combatFleetCap
+                    && ($totalCombatShips >= $combatFleetCap || $empireCombatShips >= $empireCombatCap)
                 ) {
                     continue;
                 }
@@ -1253,15 +1325,13 @@ class BotAiFfiService
         array $queuedBuildingObjectIds,
     ): bool {
         $isMoon = $planet->isMoon();
-        $energy = $context->getEnergy();
         $freeFields = $context->getMaxFields() - $context->getUsedFields();
-        $deutLevel = $context->getBuildingLevel('deuterium_synthesizer');
-        $robotLevel = $context->getBuildingLevel('robot_factory');
-        $nanoLevel = $context->getBuildingLevel('nano_factory');
         $labLevel = $context->getBuildingLevel('research_lab');
-        $metalRatio = $context->getMetal() / max(10000.0, $context->getMetalStorage());
-        $crystalRatio = $context->getCrystal() / max(10000.0, $context->getCrystalStorage());
-        $deutRatio = $context->getDeuterium() / max(10000.0, $context->getDeuteriumStorage());
+        $econLvl = (
+            $context->getBuildingLevel('metal_mine')
+            + $context->getBuildingLevel('crystal_mine')
+            + $context->getBuildingLevel('deuterium_synthesizer')
+        ) / 3.0;
 
         foreach (array_slice($orderedBuckets, 0, 2) as $rank => $bucketIdx) {
             $prob = (float) ($probs[$bucketIdx] ?? 0.0);
@@ -1283,43 +1353,17 @@ class BotAiFfiService
                     continue;
                 }
                 $machineName = self::BUILDING_BUCKETS[$bucketIdx];
-                if ($isMoon && !in_array($machineName, ['robot_factory', 'shipyard'], true)) {
-                    continue;
-                }
-                $object = ObjectService::getObjectByMachineName($machineName);
-                $reserveOneForTerraformer = !$isMoon && $machineName !== 'terraformer' && $remainingFields <= 1;
-                if ($object->consumesPlanetField && ($reserveOneForTerraformer || $remainingFields <= 0)) {
-                    continue;
-                }
-                if (isset($queuedBuildingObjectIds[$object->id]) && in_array($machineName, ['metal_store', 'crystal_store', 'deuterium_store'], true)) {
-                    continue;
-                }
-                if (in_array($machineName, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)) {
-                    if ($queuedCount > 0 && $energy < 50) {
-                        continue;
-                    }
-                    $curLvl = $context->getBuildingLevel($machineName);
-                    $nextLvl = $curLvl + 1;
-                    $factor = $machineName === 'deuterium_synthesizer' ? 20.0 : 10.0;
-                    $deltaEnergy = (int) ceil($factor * $nextLvl * pow(1.1, $nextLvl))
-                        - ($curLvl > 0 ? (int) ceil($factor * $curLvl * pow(1.1, $curLvl)) : 0);
-                    if ($energy < max(1, $deltaEnergy)) {
-                        continue;
-                    }
-                } elseif ($machineName === 'fusion_plant' && ($deutLevel < 5 || $context->getResearchLevel('energy_technology') < 3)) {
-                    continue;
-                } elseif ($machineName === 'metal_store' && $context->getBuildingLevel('metal_store') >= 1 && $metalRatio < 0.72) {
-                    continue;
-                } elseif ($machineName === 'crystal_store' && $context->getBuildingLevel('crystal_store') >= 1 && $crystalRatio < 0.72) {
-                    continue;
-                } elseif ($machineName === 'deuterium_store' && $context->getBuildingLevel('deuterium_store') >= 1 && $deutRatio < 0.72) {
-                    continue;
-                } elseif ($machineName === 'nano_factory' && ($robotLevel < 10 || $context->getResearchLevel('computer_technology') < 10)) {
-                    continue;
-                } elseif ($machineName === 'terraformer' && ($freeFields > 10 || $nanoLevel < 1 || $context->getResearchLevel('energy_technology') < 12)) {
-                    continue;
-                }
-                if (!ObjectService::objectRequirementsMet($machineName, $planet)) {
+                if (!$this->isBuildingCandidateAllowed(
+                    $machineName,
+                    $context,
+                    $planet,
+                    $freeFields,
+                    $remainingFields,
+                    $queuedCount,
+                    $queuedBuildingObjectIds,
+                    false,
+                    $econLvl
+                )) {
                     continue;
                 }
                 $price = ObjectService::getObjectPrice($machineName, $planet);
@@ -1357,6 +1401,97 @@ class BotAiFfiService
         }
 
         return false;
+    }
+
+    /**
+     * Validate structural, field, energy, and storage ceilings for an autonomous building candidate.
+     *
+     * @param array<int, bool> $queuedBuildingObjectIds
+     */
+    private function isBuildingCandidateAllowed(
+        string $machineName,
+        BotContext $context,
+        PlanetService $planet,
+        int $freeFields,
+        int $remainingFields,
+        int $queuedCount,
+        array $queuedBuildingObjectIds,
+        bool $hasEnergyEmergency,
+        float $econLvl,
+    ): bool {
+        $isMoon = $planet->isMoon();
+        if ($isMoon && !in_array($machineName, ['robot_factory', 'shipyard'], true)) {
+            return false;
+        }
+
+        $object = ObjectService::getObjectByMachineName($machineName);
+        // Always keep at least 1 field free on non-moons so terraformer stays queueable.
+        $reserveOneForTerraformer = !$isMoon && $machineName !== 'terraformer' && $remainingFields <= 1;
+        $hasFreeField = !$object->consumesPlanetField || (!$reserveOneForTerraformer && $remainingFields > 0);
+        if ($freeFields <= 0 || !$hasFreeField) {
+            return false;
+        }
+
+        $energy = $context->getEnergy();
+        $deutLevel = $context->getBuildingLevel('deuterium_synthesizer');
+        $robotLevel = $context->getBuildingLevel('robot_factory');
+        $nanoLevel = $context->getBuildingLevel('nano_factory');
+        $fusionLevel = $context->getBuildingLevel('fusion_plant');
+
+        if (in_array($machineName, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)) {
+            if ($hasEnergyEmergency) {
+                return false;
+            }
+            if ($queuedCount > 0 && $energy < 50) {
+                return false;
+            }
+            $curLvl = $context->getBuildingLevel($machineName);
+            $nextLvl = $curLvl + 1;
+            $factor = $machineName === 'deuterium_synthesizer' ? 20.0 : 10.0;
+            $deltaEnergy = (int) ceil($factor * $nextLvl * pow(1.1, $nextLvl))
+                - ($curLvl > 0 ? (int) ceil($factor * $curLvl * pow(1.1, $curLvl)) : 0);
+            if ($energy < max(1, $deltaEnergy)) {
+                return false;
+            }
+        } elseif ($machineName === 'solar_plant') {
+            if (!$hasEnergyEmergency && $fusionLevel >= 8 && ($energy >= 100 || $remainingFields <= 5)) {
+                return false;
+            }
+        } elseif ($machineName === 'fusion_plant') {
+            if ($deutLevel < 5 || $context->getResearchLevel('energy_technology') < 3) {
+                return false;
+            }
+        } elseif (in_array($machineName, ['metal_store', 'crystal_store', 'deuterium_store'], true)) {
+            if (isset($queuedBuildingObjectIds[$object->id])) {
+                return false;
+            }
+            $curLvl = $context->getBuildingLevel($machineName);
+            $ratio = match ($machineName) {
+                'metal_store' => $context->getMetal() / max(10000.0, $context->getMetalStorage()),
+                'crystal_store' => $context->getCrystal() / max(10000.0, $context->getCrystalStorage()),
+                default => $context->getDeuterium() / max(10000.0, $context->getDeuteriumStorage()),
+            };
+            $storageCap = $econLvl >= 26.0 ? 15 : ($econLvl >= 18.0 ? 13 : 11);
+            if ($curLvl >= $storageCap) {
+                return false;
+            }
+            if ($curLvl >= 1 && $ratio < 0.72) {
+                return false;
+            }
+            if (!$isMoon && $remainingFields <= 3 && $curLvl >= 10 && $ratio < 0.92) {
+                return false;
+            }
+        } elseif ($machineName === 'nano_factory') {
+            if ($robotLevel < 10 || $context->getResearchLevel('computer_technology') < 10) {
+                return false;
+            }
+        } elseif ($machineName === 'terraformer') {
+            if ($freeFields > 10 || $nanoLevel < 1 || $context->getResearchLevel('energy_technology') < 12) {
+                return false;
+            }
+        }
+
+        return ObjectService::objectRequirementsMet($machineName, $planet);
     }
 
     private function clamp(float $value, float $min, float $max): float
