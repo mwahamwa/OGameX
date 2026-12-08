@@ -19,6 +19,7 @@ from ogame_sim import (
     STRATEGY_DIM,
     TECH_NAMES,
     TECH_PRICES,
+    TECH_SOFT_CAPS,
     UNIT_NAMES,
     UNIT_PRICES,
     SimPlanetState,
@@ -133,6 +134,7 @@ class TorchOGameVecEnv:
         self._econ_tech_indices = torch.tensor([0, 1, 2, 13, 14, 15, 16, 18, 21, 22], dtype=torch.long, device=device)
         self._core_tech_indices = torch.tensor([13, 14, 15, 16, 18, 19, 20, 21, 22, 23], dtype=torch.long, device=device)
         self._save_block_indices = torch.tensor([0, 1, 2, 3, 13, 14, 15], dtype=torch.long, device=device)
+        self._tech_soft_caps = torch.tensor([TECH_SOFT_CAPS[t] for t in TECH_NAMES], dtype=torch.long, device=device)
         self._save_bridge_indices = torch.tensor([0, 1, 2, 11, 13, 14, 15, 16], dtype=torch.long, device=device)
 
         # Lookup unit categories
@@ -240,7 +242,12 @@ class TorchOGameVecEnv:
         """Sample diverse empire/planet curriculum across fresh, early, mid, and late tiers directly on device."""
         b = batch_size
         kw = {"device": device, "generator": generator}
-        tier = torch.randint(0, 4, (b,), **kw)  # 0=fresh, 1=early, 2=mid, 3=late
+        tier_draw = torch.rand(b, **kw)
+        tier = torch.where(
+            tier_draw < 0.25,
+            0,
+            torch.where(tier_draw < 0.55, 1, torch.where(tier_draw < 0.85, 2, 3)),
+        )  # 25% fresh, 30% early, 30% mid, 15% late/tight-fields
 
         profile = torch.randint(0, 3, (b,), **kw)
         sub_type = torch.randint(0, 3, (b,), **kw)
@@ -291,7 +298,7 @@ class TorchOGameVecEnv:
         normal_fields = torch.maximum(max_fields, used_base + torch.randint(10, 45, (b,), **kw))
         max_fields = torch.where(tight_late, tight_fields, normal_fields)
 
-        # Resource distributions proportional to tier (native Python scalars, zero H2D scalar allocs)
+        # Resource distributions proportional to tier (mix saving states + high-fill late states matching Gate)
         res_scale = torch.where(
             tier == 0,
             8000.0,
@@ -301,9 +308,14 @@ class TorchOGameVecEnv:
                 torch.where(tier == 2, 600000.0, 8000000.0),
             ),
         )
-        metal = (0.1 + torch.rand(b, **kw) * 1.4) * res_scale
-        crystal = (0.1 + torch.rand(b, **kw) * 1.1) * (res_scale * 0.55)
-        deut = (0.05 + torch.rand(b, **kw) * 0.9) * (res_scale * 0.28)
+        m_cap_cur = (5000.0 * torch.floor(2.5 * torch.exp(20.0 * levels[:, 5].float() / 33.0))).clamp(min=10000.0)
+        c_cap_cur = (5000.0 * torch.floor(2.5 * torch.exp(20.0 * levels[:, 6].float() / 33.0))).clamp(min=10000.0)
+        d_cap_cur = (5000.0 * torch.floor(2.5 * torch.exp(20.0 * levels[:, 7].float() / 33.0))).clamp(min=10000.0)
+        rich_late = (tier >= 2) & (torch.rand(b, **kw) < 0.50)
+        fill_r = 0.45 + torch.rand(b, **kw) * 0.50
+        metal = torch.where(rich_late, m_cap_cur * fill_r, (0.1 + torch.rand(b, **kw) * 1.4) * res_scale)
+        crystal = torch.where(rich_late, c_cap_cur * fill_r * 0.85, (0.1 + torch.rand(b, **kw) * 1.1) * (res_scale * 0.55))
+        deut = torch.where(rich_late, d_cap_cur * fill_r * 0.70, (0.05 + torch.rand(b, **kw) * 0.9) * (res_scale * 0.28))
 
         astro = techs[:, 0]
         max_pl = 1 + torch.div(astro + 1, 2, rounding_mode="floor")
@@ -1055,17 +1067,24 @@ class TorchOGameVecEnv:
         )
         rewards = rewards + bld_bonus
 
-        # Researches (13..27) — branch-free one-hot tech update
+        # Researches (13..27) — branch-free one-hot tech update + diminishing returns past soft cap
         is_tech = active & (actions >= 13) & (actions <= 27)
         tech_col = (actions - 13).clamp(0, self.techs.shape[1] - 1)
+        prev_tech_lvl = self.techs.gather(1, tech_col.unsqueeze(1)).squeeze(1)
+        tech_soft_cap = self._tech_soft_caps.gather(0, tech_col)
         self.techs += F.one_hot(tech_col, self.techs.shape[1]) * is_tech.unsqueeze(1).long()
         self.research_busy = self.research_busy | is_tech
         is_astro = actions == 13
         is_core_tech = (actions == 14) | (actions == 15) | (actions == 16)
-        tech_r = torch.where(
+        base_tech_r = torch.where(
             is_astro,
             torch.where(self.profile == 2, 0.52, 0.38),
             torch.where(is_core_tech, 0.42, torch.where(self.profile == 1, 0.36, 0.28)),
+        )
+        tech_r = torch.where(
+            prev_tech_lvl >= tech_soft_cap + 3,
+            -0.08,
+            torch.where(prev_tech_lvl >= tech_soft_cap, 0.08, base_tech_r),
         )
         rewards = torch.where(is_tech, rewards + tech_r, rewards)
 

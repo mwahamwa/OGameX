@@ -517,6 +517,45 @@ def _eval_ema_macro_score(
     return score, tech_pct
 
 
+def _eval_gate_slice_score(
+    model: BotBrainNetV4,
+    candidate_state: dict[str, torch.Tensor],
+    raid_prefixes: tuple[str, ...],
+    device: torch.device,
+    episodes: int = 72,
+    seed: int = 123,
+) -> float:
+    """Evaluate a macro state directly on the fixed 4-tier Promotion Gate episode slice."""
+    from benchmark_ai import eval_economy_policy
+
+    live_backup = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
+    was_training = model.training
+    model.load_state_dict(candidate_state, strict=False)
+    model.eval()
+    use_bf16 = _supports_bf16_autocast(device)
+
+    def _policy(s: SimPlanetState, _rng: random.Random) -> int:
+        with torch.inference_mode():
+            x = torch.tensor([s.to_features()], dtype=torch.float32, device=device)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                logits_t, _, _, _ = model(x)
+            logits = logits_t[0].float().cpu().tolist()
+        mask = valid_action_mask(s)
+        best_i = 47
+        best_v = -1e18
+        for idx, ok in enumerate(mask):
+            if ok and logits[idx] > best_v:
+                best_v = logits[idx]
+                best_i = idx
+        return best_i
+
+    metrics = eval_economy_policy(_policy, episodes=episodes, seed=seed)
+    model.load_state_dict(live_backup, strict=False)
+    if was_training:
+        model.train()
+    return float(metrics["mean_reward"])
+
+
 def warmup_critic(
     model: BotBrainNetV4,
     device: torch.device,
@@ -937,6 +976,8 @@ def train_and_export(args: argparse.Namespace) -> None:
     print(f"[BotAI {ver}] Raid split: train_real={len(raid_train_real)} | val_holdout={len(raid_val)}")
 
     best_score = -1e9
+    best_gate_score = -1e9
+    best_gate_macro_state: dict[str, torch.Tensor] | None = None
     best_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=True)
     ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
     best_raid_mse = 1e9
@@ -947,12 +988,15 @@ def train_and_export(args: argparse.Namespace) -> None:
     }
     if warm_started:
         init_val_r, init_tech = evaluate_vec_rollout_score(model, device)
+        init_gate_r = _eval_gate_slice_score(
+            model, best_macro_state, raid_prefixes, device, episodes=72 if rl_episodes_pass >= 10 else 36
+        )
         init_raid_mse = eval_raid_mse(model, raid_val, device)
         best_score = init_val_r
         best_raid_mse = init_raid_mse
         print(
             f"[BotAI {ver}] Warm-start baseline floor: 24-step_reward={init_val_r:.4f} "
-            f"(tech={init_tech:.1f}%) | raid_val_mse={init_raid_mse:.4f}"
+            f"(tech={init_tech:.1f}%) | gate_slice={init_gate_r:.4f} | raid_val_mse={init_raid_mse:.4f}"
         )
     cumulative_ppo_steps = 0
     total_t0 = time.monotonic()
@@ -1330,15 +1374,30 @@ def train_and_export(args: argparse.Namespace) -> None:
         if pass_ppo_steps > 0:
             print(f"[Pass {pass_idx} VecEnv] Simulated {pass_ppo_steps:,} PPO turns in {ppo_dt:.1f}s ({pass_ppo_steps / ppo_dt:,.0f} env-steps/sec)")
 
-        if pass_ppo_steps > 0 and not evaluated_last:
-            val_reward, val_tech_pct = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=7777)
-            print(f"[Pass {pass_idx} Eval] ema_24-step_reward={val_reward:.4f} | tech_share={val_tech_pct:.1f}%")
-            if val_reward >= best_score:
-                best_score = val_reward
-                best_macro_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
+        if pass_ppo_steps > 0:
+            if not evaluated_last:
+                val_reward, val_tech_pct = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=7777)
+                print(f"[Pass {pass_idx} Eval] ema_24-step_reward={val_reward:.4f} | tech_share={val_tech_pct:.1f}%")
+                if val_reward >= best_score:
+                    best_score = val_reward
+                    best_macro_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
+            gate_eps = 72 if rl_episodes_pass >= 10 else 36
+            pass_gate_r = _eval_gate_slice_score(model, best_macro_state, raid_prefixes, device, episodes=gate_eps)
+            ema_gate_r = _eval_gate_slice_score(model, ema_macro_state, raid_prefixes, device, episodes=gate_eps)
+            pick_state = ema_macro_state if ema_gate_r > pass_gate_r else best_macro_state
+            pick_gate_r = max(pass_gate_r, ema_gate_r)
+            gate_tag = ""
+            if pick_gate_r >= best_gate_score:
+                best_gate_score = pick_gate_r
+                best_gate_macro_state = {k: v.detach().cpu().clone() for k, v in pick_state.items()}
+                gate_tag = " [BEST GATE]"
+            print(
+                f"[Pass {pass_idx} Gate-{gate_eps}] best_ema={pass_gate_r:.4f} | end_ema={ema_gate_r:.4f}{gate_tag}"
+            )
         del rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w
 
-    model.load_state_dict({**best_macro_state, **best_raid_state})
+    final_macro_state = best_gate_macro_state if best_gate_macro_state is not None else best_macro_state
+    model.load_state_dict({**final_macro_state, **best_raid_state})
     total_dt = max(1e-6, time.monotonic() - total_t0)
     print(
         f"\n[BotAI {ver} Multi-Pass] Total simulated PPO turns: {cumulative_ppo_steps:,} in {total_dt:.1f}s "

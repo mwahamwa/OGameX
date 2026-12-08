@@ -85,6 +85,24 @@ TECH_NAMES: list[str] = [
     "intergalactic_research_network",
 ]
 
+TECH_SOFT_CAPS: dict[str, int] = {
+    "astrophysics": 25,
+    "energy_technology": 20,
+    "plasma_technology": 20,
+    "computer_technology": 18,
+    "espionage_technology": 12,
+    "weapon_technology": 20,
+    "shielding_technology": 20,
+    "armor_technology": 20,
+    "combustion_drive": 18,
+    "impulse_drive": 16,
+    "hyperspace_drive": 16,
+    "laser_technology": 12,
+    "ion_technology": 8,
+    "hyperspace_technology": 12,
+    "intergalactic_research_network": 10,
+}
+
 UNIT_NAMES: list[str] = [
     "small_cargo",
     "large_cargo",
@@ -570,8 +588,12 @@ def heuristic_teacher_v4(state: SimPlanetState) -> tuple[int, float, list[float]
     mask = [is_action_valid(state, i) for i in range(MACRO_ACTION_DIM)]
     batch_scale, strategy = compute_strategy_targets(state)
 
-    # 1. Energy recovery (solar_plant -> fusion_plant -> solar_satellite)
+    # 1. Energy recovery (prefer fusion_plant over solar_plant on high-solar/tight planets)
     if not state.is_moon and (state.energy_balance() < 20 or (state.levels[3] == 0 and state.levels[4] == 0)):
+        free_fields = max(0, state.max_fields - state.used_fields())
+        prefer_fusion = mask[4] and state.deut > 500.0 and (state.levels[3] >= 15 or free_fields <= 10 or state.levels[4] >= 8)
+        if prefer_fusion:
+            return 4, batch_scale, strategy
         if mask[3]:
             return 3, batch_scale, strategy
         if mask[4] and state.levels[3] >= 12:
@@ -911,9 +933,15 @@ def step_planet(
             reward += 0.35
     elif 13 <= action_idx <= 27:
         tname = TECH_NAMES[action_idx - 13]
-        state.techs[tname] = state.tech(tname) + 1
+        prev_t = state.tech(tname)
+        state.techs[tname] = prev_t + 1
         state.research_busy = True
-        if tname == "astrophysics":
+        soft_cap = TECH_SOFT_CAPS.get(tname, 16)
+        if prev_t >= soft_cap + 3:
+            reward -= 0.08
+        elif prev_t >= soft_cap:
+            reward += 0.08
+        elif tname == "astrophysics":
             reward += 0.52 if state.profile == 2 else 0.38
         elif tname in ("plasma_technology", "energy_technology", "computer_technology"):
             reward += 0.42

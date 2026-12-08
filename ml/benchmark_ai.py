@@ -44,7 +44,7 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
     for ep in range(episodes):
         prof = profile_filter if profile_filter is not None else (ep % 3)
         sub = (ep // 3) % 3
-        tier = (ep // 9) % 3  # 0=early, 1=mid, 2=late (tight fields & high storage)
+        tier = (ep // 9) % 4  # 0=early, 1=mid, 2=late, 3=ultra-late tight-fields
         if tier == 0:
             m_lv, c_lv, d_lv = rng.randint(1, 8), rng.randint(0, 7), rng.randint(0, 5)
             sol_lv, fus_lv = rng.randint(2, 10), 0
@@ -74,7 +74,7 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             metal_amt = rng.uniform(20000, 300000)
             crystal_amt = rng.uniform(10000, 150000)
             deut_amt = rng.uniform(3000, 60000)
-        else:
+        elif tier == 2:
             m_lv, c_lv, d_lv = rng.randint(22, 31), rng.randint(19, 28), rng.randint(16, 25)
             sol_lv = rng.randint(max(24, m_lv - 1), min(33, m_lv + 3))
             fus_lv = rng.randint(8, 15)
@@ -92,6 +92,24 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             metal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
             crystal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
             deut_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
+        else:
+            m_lv, c_lv, d_lv = rng.randint(29, 35), rng.randint(26, 32), rng.randint(23, 29)
+            sol_lv = rng.randint(30, 35)
+            fus_lv = rng.randint(12, 18)
+            st_lvs = [rng.randint(9, 14), rng.randint(8, 13), rng.randint(7, 12)]
+            rob_lv, sy_lv, lab_lv = rng.randint(11, 14), rng.randint(11, 14), rng.randint(10, 15)
+            nan_lv, tf_lv = rng.randint(3, 6), rng.randint(1, 4)
+            used_base = m_lv + c_lv + d_lv + sol_lv + fus_lv + sum(st_lvs) + rob_lv + sy_lv + lab_lv + nan_lv + tf_lv
+            max_fields = used_base + rng.choice([1, 2, 3, 5])
+            techs = {
+                "energy_technology": rng.randint(13, 19),
+                "computer_technology": rng.randint(12, 18),
+                "combustion_drive": rng.randint(11, 17),
+            }
+            fill_r = rng.uniform(0.50, 0.95)
+            metal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
+            crystal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
+            deut_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
 
         state = SimPlanetState(
             profile=prof,
@@ -101,7 +119,11 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             deut=deut_amt,
             levels=[m_lv, c_lv, d_lv, sol_lv, fus_lv, st_lvs[0], st_lvs[1], st_lvs[2], rob_lv, sy_lv, lab_lv, nan_lv, tf_lv],
             techs=techs,
-            solar_satellites=rng.randint(80, 300) if tier == 2 else (rng.randint(0, 40) if tier == 1 else 0),
+            solar_satellites=(
+                rng.randint(150, 450)
+                if tier == 3
+                else (rng.randint(80, 300) if tier == 2 else (rng.randint(0, 40) if tier == 1 else 0))
+            ),
             max_fields=max_fields,
         )
         start_prod = sum(state.hourly_prod())
