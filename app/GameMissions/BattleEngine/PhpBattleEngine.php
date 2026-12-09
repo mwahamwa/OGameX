@@ -68,7 +68,8 @@ class PhpBattleEngine extends BattleEngine
                 $structuralIntegrity = (int) round($unit->unitObject->properties->structural_integrity->calculate($attackerFleet->player)->totalValue * $armorMult);
                 $shieldPoints = (int) round($unit->unitObject->properties->shield->calculate($attackerFleet->player)->totalValue * $shieldMult);
                 $attackPower = (int) round($unit->unitObject->properties->attack->calculate($attackerFleet->player)->totalValue * $weaponMult);
-                $unitObject = new BattleUnit($unit->unitObject, $structuralIntegrity, $shieldPoints, $attackPower, $attackerFleet->fleetMissionId, $attackerFleet->ownerId);
+                $unitWeight = $attackerFleet->unitWeights[$unit->unitObject->id] ?? 1.0;
+                $unitObject = new BattleUnit($unit->unitObject, $structuralIntegrity, $shieldPoints, $attackPower, $attackerFleet->fleetMissionId, $attackerFleet->ownerId, $unitWeight);
 
                 for ($i = 0; $i < $unit->amount; $i++) {
                     // Clone the unit object for each individual entry of this ship add it to the array.
@@ -93,13 +94,15 @@ class PhpBattleEngine extends BattleEngine
                 $shieldPoints = (int) round($unit->unitObject->properties->shield->calculate($defenderFleet->player)->totalValue * $shieldMult);
                 $attackPower = (int) round($unit->unitObject->properties->attack->calculate($defenderFleet->player)->totalValue * $weaponMult);
 
+                $unitWeight = $defenderFleet->unitWeights[$unit->unitObject->id] ?? 1.0;
                 $unitObject = new BattleUnit(
                     $unit->unitObject,
                     $structuralIntegrity,
                     $shieldPoints,
                     $attackPower,
                     $defenderFleet->fleetMissionId,  // Track which fleet this unit belongs to
-                    $defenderFleet->ownerId          // Track which player owns this unit
+                    $defenderFleet->ownerId,         // Track which player owns this unit
+                    $unitWeight
                 );
 
                 // Create individual BattleUnit for each ship
@@ -154,30 +157,9 @@ class PhpBattleEngine extends BattleEngine
                 $round->damagePerAttackerFleet[$attackerFleet->fleetMissionId] = 0;
             }
 
-            // Let the attacker attack the defender.
-            foreach ($attackerUnits as $unit) {
-                // Every single unit attacks a random unit from the defender's units.
-                // If the attacker has rapidfire against the defender and successfully rolled a dice,
-                // the attacker can attack a random unit again.
-                do {
-                    $targetUnitKey = array_rand($defenderUnits);
-                    $targetUnit = $defenderUnits[$targetUnitKey];
-
-                    $rapidfire = $this->attackUnit(true, $round, $unit, $targetUnit);
-                } while ($rapidfire);
-            }
-
-            // Let the defender attack the attacker.
-            foreach ($defenderUnits as $unit) {
-                // If the attacker has rapidfire against the defender and successfully rolled a dice,
-                // the attacker can attack a random unit again.
-                do {
-                    $targetUnitKey = array_rand($attackerUnits);
-                    $targetUnit = $attackerUnits[$targetUnitKey];
-
-                    $rapidfire = $this->attackUnit(false, $round, $unit, $targetUnit);
-                } while ($rapidfire);
-            }
+            // Let the attacker attack the defender, then the defender attack the attacker.
+            $this->processCombatPhase(true, $round, $attackerUnits, $defenderUnits);
+            $this->processCombatPhase(false, $round, $defenderUnits, $attackerUnits);
 
             // All shots have been fired: truncate the absorbed damage totals once for the report.
             $round->absorbedDamageAttacker = (int)$this->absorbedDamageAttackerRound;
@@ -270,6 +252,131 @@ class PhpBattleEngine extends BattleEngine
     }
 
     /**
+     * Execute one side's attack phase against the opposing units (with weighted target/shot
+     * scaling when scaled battle weights are present).
+     *
+     * @param bool $isAttacker
+     * @param BattleResultRound $round
+     * @param array<BattleUnit> $attackers
+     * @param array<BattleUnit> $defenders
+     */
+    private function processCombatPhase(bool $isAttacker, BattleResultRound $round, array $attackers, array $defenders): void
+    {
+        $attackerWeighted = false;
+        foreach ($attackers as $unit) {
+            if (abs($unit->weight - 1.0) > 1e-9) {
+                $attackerWeighted = true;
+                break;
+            }
+        }
+
+        $defenderWeighted = false;
+        foreach ($defenders as $unit) {
+            if (abs($unit->weight - 1.0) > 1e-9) {
+                $defenderWeighted = true;
+                break;
+            }
+        }
+
+        if (!$attackerWeighted && !$defenderWeighted) {
+            foreach ($attackers as $unit) {
+                do {
+                    $targetUnitKey = array_rand($defenders);
+                    $targetUnit = $defenders[$targetUnitKey];
+                    $rapidfire = $this->attackUnit($isAttacker, $round, $unit, $targetUnit);
+                } while ($rapidfire);
+            }
+
+            return;
+        }
+
+        $defenderList = array_values($defenders);
+        $defenderCount = count($defenderList);
+        $cumWeights = [];
+        $totalDefenderWeight = 0.0;
+        if ($defenderWeighted) {
+            foreach ($defenderList as $target) {
+                $totalDefenderWeight += $target->weight;
+                $cumWeights[] = $totalDefenderWeight;
+            }
+        }
+
+        foreach ($attackers as $unit) {
+            $macroShots = $attackerWeighted ? $this->sampleStochasticCount($unit->weight) : 1;
+            $damage = $unit->attackPower;
+
+            for ($s = 0; $s < $macroShots; $s++) {
+                do {
+                    if ($defenderWeighted && $totalDefenderWeight > 0.0) {
+                        $targetUnit = $this->pickWeightedTarget($defenderList, $cumWeights, $totalDefenderWeight);
+                    } else {
+                        $targetUnit = $defenderList[random_int(0, $defenderCount - 1)];
+                    }
+
+                    $subHits = $defenderWeighted ? $this->sampleStochasticCount(1.0 / $targetUnit->weight) : 1;
+
+                    if ($targetUnit->currentHullPlating <= 0 || $subHits === 0) {
+                        $totalAbsorbedReal = 0.0;
+                    } elseif ($subHits > 1 && $targetUnit->currentShieldPoints > 0 && $damage < (0.01 * $targetUnit->originalShieldPoints)) {
+                        // O(1) bounce shortcut: shots weaker than 1% of max shield never strip shield
+                        // or trigger hull explosion, so all sub-hits bounce identically.
+                        $totalAbsorbedReal = $damage * $subHits;
+                    } else {
+                        $totalAbsorbedReal = 0.0;
+                        for ($h = 0; $h < $subHits; $h++) {
+                            $totalAbsorbedReal += $this->applySingleShot($damage, $targetUnit);
+                            if ($targetUnit->currentHullPlating <= 0) {
+                                break;
+                            }
+                        }
+                    }
+
+                    $this->recordShotStats($isAttacker, $round, $unit, $damage, $totalAbsorbedReal * $targetUnit->weight);
+
+                    $rapidfire = $unit->unitObject->didSuccessfulRapidfire($targetUnit->unitObject);
+                } while ($rapidfire);
+            }
+        }
+    }
+
+    /**
+     * Draw an integer count matching a positive fractional expectation.
+     */
+    private function sampleStochasticCount(float $value): int
+    {
+        $base = (int)floor($value);
+        $frac = $value - $base;
+        if ($frac > 0.0 && (mt_rand() / mt_getrandmax()) < $frac) {
+            return $base + 1;
+        }
+
+        return $base;
+    }
+
+    /**
+     * Binary-search a target from cumulative weights.
+     *
+     * @param array<int, BattleUnit> $defenderList
+     * @param array<int, float> $cumWeights
+     */
+    private function pickWeightedTarget(array $defenderList, array $cumWeights, float $totalWeight): BattleUnit
+    {
+        $r = (mt_rand() / mt_getrandmax()) * $totalWeight;
+        $lo = 0;
+        $hi = count($cumWeights) - 1;
+        while ($lo < $hi) {
+            $mid = intdiv($lo + $hi, 2);
+            if ($cumWeights[$mid] <= $r) {
+                $lo = $mid + 1;
+            } else {
+                $hi = $mid;
+            }
+        }
+
+        return $defenderList[$lo];
+    }
+
+    /**
      * Let one unit attack another unit and apply the damage to the defending unit.
      *
      * @param bool $isAttacker True if the attacker is attacking, false if the defender is attacking. This is used
@@ -284,13 +391,29 @@ class PhpBattleEngine extends BattleEngine
     {
         // Calculate the damage dealt by the attacker to the defender.
         $damage = $attacker->attackPower;
-        $shieldAbsorption = 0;
+        $shieldAbsorption = $this->applySingleShot($damage, $defender);
+        $this->recordShotStats($isAttacker, $round, $attacker, $damage, $shieldAbsorption);
+
+        // Rapidfire: if the attacker has a rapidfire bonus against the defender, roll a dice to see if the
+        // attacker can attack again.
+        return $attacker->unitObject->didSuccessfulRapidfire($defender->unitObject);
+    }
+
+    /**
+     * Apply one shot of damage against a defending unit and return the shield damage absorbed.
+     */
+    private function applySingleShot(int $damage, BattleUnit $defender): float
+    {
+        $shieldAbsorption = 0.0;
         $bounced = false;
 
         if ($defender->currentHullPlating <= 0) {
             // Target was already destroyed earlier this round: the shot is wasted.
             // It still counts towards the round statistics and still rolls rapidfire.
-        } elseif ($defender->currentShieldPoints <= 0) {
+            return 0.0;
+        }
+
+        if ($defender->currentShieldPoints <= 0) {
             // Shield is stripped: full damage goes to the hull, however weak the shot.
             $defender->currentHullPlating = max(0, $defender->currentHullPlating - $damage);
         } else {
@@ -322,6 +445,14 @@ class PhpBattleEngine extends BattleEngine
             $defender->currentHullPlating = 0;
         }
 
+        return $shieldAbsorption;
+    }
+
+    /**
+     * Update round and per-fleet shot statistics.
+     */
+    private function recordShotStats(bool $isAttacker, BattleResultRound $round, BattleUnit $attacker, int $damage, float $shieldAbsorption): void
+    {
         if ($isAttacker) {
             $round->hitsAttacker += 1;
             $round->fullStrengthAttacker += $damage;
@@ -337,15 +468,6 @@ class PhpBattleEngine extends BattleEngine
             $round->fullStrengthDefender += $damage;
             $this->absorbedDamageAttackerRound += $shieldAbsorption;
         }
-
-        // Rapidfire: if the attacker has a rapidfire bonus against the defender, roll a dice to see if the
-        // attacker can attack again.
-        if ($attacker->unitObject->didSuccessfulRapidfire($defender->unitObject)) {
-            // Rapidfire was successful, return true to indicate that the attacker can attack again.
-            return true;
-        }
-
-        return false;
     }
 
     /**

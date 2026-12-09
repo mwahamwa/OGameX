@@ -885,6 +885,14 @@ abstract class BattleEngine
     public const MAX_SIMULATION_UNITS = 25000;
 
     /**
+     * Maximum simulated units supported by the active battle engine implementation.
+     */
+    protected function getMaxSimulationUnits(): int
+    {
+        return self::MAX_SIMULATION_UNITS;
+    }
+
+    /**
      * Executes battle rounds with automatic proportional scaling if unit count is massive.
      *
      * @param BattleResult $result
@@ -895,12 +903,13 @@ abstract class BattleEngine
         $totalAttackerUnits = $result->attackerUnitsStart->getAmount();
         $totalDefenderUnits = $result->defenderUnitsStart->getAmount();
         $totalUnits = $totalAttackerUnits + $totalDefenderUnits;
+        $maxSimulationUnits = $this->getMaxSimulationUnits();
 
-        if ($totalUnits <= self::MAX_SIMULATION_UNITS) {
+        if ($totalUnits <= $maxSimulationUnits) {
             return $this->fightBattleRounds($result);
         }
 
-        $scaleFactor = $totalUnits / (float)self::MAX_SIMULATION_UNITS;
+        $scaleFactor = $totalUnits / (float)$maxSimulationUnits;
 
         // 1. Save original fleets and fleet results
         $originalAttackers = $this->attackers;
@@ -913,7 +922,7 @@ abstract class BattleEngine
         $scaledAttackerFleetResults = [];
         $scaledAttackerStart = new UnitCollection();
         foreach ($this->attackers as $fleet) {
-            $scaledUnits = $this->scaleUnitCollection($fleet->units, $scaleFactor);
+            [$scaledUnits, $unitWeights] = $this->scaleUnitCollection($fleet->units, $scaleFactor);
             $scaledAttackerStart->addCollection($scaledUnits);
 
             $scaledFleet = new AttackerFleet();
@@ -924,6 +933,8 @@ abstract class BattleEngine
             $scaledFleet->cargoResources = $fleet->cargoResources ?? new Resources(0, 0, 0, 0);
             $scaledFleet->isInitiator = $fleet->isInitiator ?? false;
             $scaledFleet->fleetMission = $fleet->fleetMission ?? null;
+            $scaledFleet->combatBonusMultiplier = $fleet->combatBonusMultiplier;
+            $scaledFleet->unitWeights = $unitWeights;
             $scaledAttackers[] = $scaledFleet;
 
             $scaledAttackerFleetResults[] = new AttackerFleetResult(
@@ -938,7 +949,7 @@ abstract class BattleEngine
         $scaledDefenderFleetResults = [];
         $scaledDefenderStart = new UnitCollection();
         foreach ($this->defenders as $fleet) {
-            $scaledUnits = $this->scaleUnitCollection($fleet->units, $scaleFactor);
+            [$scaledUnits, $unitWeights] = $this->scaleUnitCollection($fleet->units, $scaleFactor);
             $scaledDefenderStart->addCollection($scaledUnits);
 
             $scaledFleet = new DefenderFleet();
@@ -948,6 +959,8 @@ abstract class BattleEngine
             $scaledFleet->ownerId = $fleet->ownerId;
             $scaledFleet->isPlanetOwner = $fleet->isPlanetOwner;
             $scaledFleet->fleetMission = $fleet->fleetMission ?? null;
+            $scaledFleet->combatBonusMultiplier = $fleet->combatBonusMultiplier;
+            $scaledFleet->unitWeights = $unitWeights;
             $scaledDefenders[] = $scaledFleet;
 
             $scaledDefenderFleetResults[] = new DefenderFleetResult(
@@ -1071,17 +1084,27 @@ abstract class BattleEngine
     }
 
     /**
-     * Proportionally scale down a UnitCollection by a scale factor (minimum 1 per unit type).
+     * Proportionally scale down a UnitCollection by a scale factor (minimum 1 per unit type)
+     * and compute per-unit relative weights (`orig / (scaled * scaleFactor)`) so small stacks
+     * are not over-represented in combat.
+     *
+     * @return array{0: UnitCollection, 1: array<int, float>} [scaledUnits, unitWeights]
      */
-    private function scaleUnitCollection(UnitCollection $units, float $scaleFactor): UnitCollection
+    private function scaleUnitCollection(UnitCollection $units, float $scaleFactor): array
     {
         $scaled = new UnitCollection();
+        $weights = [];
         foreach ($units->units as $entry) {
+            if ($entry->amount <= 0) {
+                continue;
+            }
+
             $scaledAmount = (int)max(1, round($entry->amount / $scaleFactor));
             $scaled->addUnit($entry->unitObject, $scaledAmount);
+            $weights[$entry->unitObject->id] = $entry->amount / ($scaledAmount * $scaleFactor);
         }
 
-        return $scaled;
+        return [$scaled, $weights];
     }
 
     /**

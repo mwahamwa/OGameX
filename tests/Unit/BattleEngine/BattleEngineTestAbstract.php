@@ -1009,4 +1009,55 @@ abstract class BattleEngineTestAbstract extends UnitTestCase
         $this->assertEquals(0, $battleResult->attackerFleetResults[0]->unitsLost->getAmount());
         $this->assertEquals(0, $battleResult->defenderUnitsResult->getAmount());
     }
+
+    /**
+     * Test that a small tough defender stack against a massive fleet preserves weighted target/shot
+     * scaling (sub-hits kill the small stack and absorbed shield damage is not inflated by scaleFactor).
+     */
+    public function testMassiveScaledBattleDoesNotInflateSmallDefenderStack(): void
+    {
+        $this->createAndSetPlanetModel([
+            'deathstar' => 1,
+        ]);
+
+        $attackerFleet = new UnitCollection();
+        $battleship = ObjectService::getUnitObjectByMachineName('battle_ship');
+        $attackerFleet->addUnit($battleship, 300_000);
+
+        $battleResult = $this->createBattleEngine($attackerFleet)->simulateBattle();
+
+        $this->assertCount(1, $battleResult->rounds);
+        $round = $battleResult->rounds[0];
+
+        // 1 Deathstar has 50,000 shield; without weight compensation, BattleEngine multiplied the
+        // simulated shield absorption by scaleFactor (~12 on PHP), inflating it to ~600,000.
+        $this->assertEquals(0, $battleResult->defenderUnitsResult->getAmount());
+        $this->assertLessThanOrEqual(75_000, $round->absorbedDamageDefender);
+        $this->assertGreaterThan(0, $round->absorbedDamageDefender);
+    }
+
+    /**
+     * Test that O(1) bounce handling on weighted small defender stacks preserves exact shield bounce
+     * and round absorption statistics.
+     */
+    public function testMassiveScaledBattleBouncedShotAgainstSmallDefenderPreservesShield(): void
+    {
+        $this->createAndSetPlanetModel([
+            'large_shield_dome' => 1,
+        ]);
+
+        $attackerFleet = new UnitCollection();
+        $lightFighter = ObjectService::getUnitObjectByMachineName('light_fighter');
+        $attackerFleet->addUnit($lightFighter, 300_000);
+
+        $battleResult = $this->createBattleEngine($attackerFleet)->simulateBattle();
+
+        $this->assertCount(6, $battleResult->rounds);
+        $this->assertEquals(1, $battleResult->defenderUnitsResult->getAmountByMachineName('large_shield_dome'));
+
+        // All 300,000 light fighters bounce (50 < 1% of 10,000) every round: ~15,000,000 absorbed/round.
+        $round = $battleResult->rounds[0];
+        $this->assertGreaterThan(14_000_000, $round->absorbedDamageDefender);
+        $this->assertLessThan(16_000_000, $round->absorbedDamageDefender);
+    }
 }

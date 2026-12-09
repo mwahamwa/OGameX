@@ -57,6 +57,11 @@ class AttackerFleet
     public float $combatBonusMultiplier = 1.0;
 
     /**
+     * @var array<int, float> Relative unit weights keyed by unit ID for scaled battles (1.0 when unscaled).
+     */
+    public array $unitWeights = [];
+
+    /**
      * Create an AttackerFleet from a fleet mission.
      *
      * @param FleetMission $mission

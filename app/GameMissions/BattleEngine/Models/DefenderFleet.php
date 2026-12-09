@@ -53,6 +53,11 @@ class DefenderFleet
     public float $combatBonusMultiplier = 1.0;
 
     /**
+     * @var array<int, float> Relative unit weights keyed by unit ID for scaled battles (1.0 when unscaled).
+     */
+    public array $unitWeights = [];
+
+    /**
      * Create a DefenderFleet from a planet's stationary forces.
      *
      * Note: This excludes interplanetary missiles and anti-ballistic missiles

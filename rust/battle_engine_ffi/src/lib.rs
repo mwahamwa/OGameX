@@ -68,10 +68,16 @@ struct FleetInput {
 struct BattleUnitInfo {
     unit_id: i16,
     amount: u32,
+    #[serde(default = "default_unit_weight")]
+    weight: f64,
     attack_power: f32,
     shield_points: f32,
     hull_plating: f32,
     rapidfire: HashMap<i16, u16>,
+}
+
+fn default_unit_weight() -> f64 {
+    1.0
 }
 
 /// Battle unit count to keep track of the amount of units of a certain type.
@@ -91,6 +97,8 @@ struct CombatUnitInfo {
     owner_id: u32,
     /// Amount of units of this type the fleet started the battle with.
     amount_start: u32,
+    /// Relative weight of each simulated unit for scaled battles (1.0 when unscaled).
+    weight: f64,
     attack_power: f32,
     shield_points: f32,
     hull_plating: f32,
@@ -339,6 +347,7 @@ fn build_combat_infos(own_fleets: &[FleetInput], opposing_fleets: &[FleetInput])
                 fleet_mission_id: fleet.fleet_mission_id,
                 owner_id: fleet.owner_id,
                 amount_start: unit.amount,
+                weight: if unit.weight > 0.0 { unit.weight } else { 1.0 },
                 attack_power: unit.attack_power,
                 shield_points: unit.shield_points,
                 hull_plating: unit.hull_plating,
@@ -378,6 +387,78 @@ fn expand_units(infos: &[CombatUnitInfo]) -> Vec<CombatUnit> {
     units
 }
 
+/// Draw a stochastic integer count matching a positive fractional expectation `value`.
+#[inline]
+fn sample_stochastic_count(value: f64, rng: &mut SmallRng) -> u32 {
+    let base = value.floor() as u32;
+    let frac = value.fract();
+    if frac > 0.0 && rng.random_range(0.0..1.0) < frac {
+        base + 1
+    } else {
+        base
+    }
+}
+
+/// Apply one shot of `damage` against `target`, returning shield damage absorbed.
+#[inline]
+fn apply_single_shot(
+    damage: f32,
+    target: &mut CombatUnit,
+    target_info: &CombatUnitInfo,
+    rng: &mut SmallRng,
+) -> f32 {
+    let mut shield_absorption = 0.0;
+    let mut bounced = false;
+
+    if target.hull <= 0.0 {
+        return 0.0;
+    } else if target.shield <= 0.0 {
+        // Shield is stripped: full damage goes to the hull, however weak the shot.
+        if damage >= target.hull {
+            target.hull = 0.0;
+        } else {
+            target.hull -= damage;
+        }
+    } else {
+        // Shield damage is dealt in whole multiples of 1% of the max shield.
+        // A shot weaker than 1% of max shield depletes zero multiples: it is
+        // fully absorbed without effect (the classic "bounce" rule).
+        let shield_percentile = target_info.shield_percentile;
+        let depleted_percentiles = (damage / shield_percentile).floor();
+        if target.shield < depleted_percentiles * shield_percentile {
+            // Shield breaks: the overflow beyond the remaining shield hits the hull.
+            shield_absorption = target.shield;
+            let hull_damage = damage - target.shield;
+            if hull_damage >= target.hull {
+                target.hull = 0.0;
+            } else {
+                target.hull -= hull_damage;
+            }
+            target.shield = 0.0;
+        } else {
+            // Shot fully absorbed; the shield only loses whole percentiles.
+            target.shield -= depleted_percentiles * shield_percentile;
+            shield_absorption = damage;
+            bounced = depleted_percentiles == 0.0;
+        }
+    }
+
+    // If hull integrity < 70%, then unit can explode randomly. Roll dice to see if it does.
+    // Bounced shots never trigger the roll, otherwise massed weak shots could explode a
+    // damaged unit straight through an intact shield.
+    if !bounced && target.hull > 0.0 && target.hull < target_info.hull_explosion_threshold {
+        let explosion_chance = 100.0 - ((target.hull / target_info.hull_plating) * 100.0);
+        let roll = rng.random_range(0..=100);
+        if roll < explosion_chance as i32 {
+            // Unit explodes, set current hull plating and shield points to 0.
+            target.hull = 0.0;
+            target.shield = 0.0;
+        }
+    }
+
+    shield_absorption
+}
+
 /// Simulates combat for a single round between two groups of units.
 ///
 /// # Why:
@@ -402,92 +483,96 @@ fn process_combat(
 ) {
     let mut rng = SmallRng::from_rng(&mut rand::rng());
 
+    let attacker_weighted = attacker_infos.iter().any(|info| (info.weight - 1.0).abs() > 1e-9);
+    let defender_weighted = defender_infos.iter().any(|info| (info.weight - 1.0).abs() > 1e-9);
+
+    let cum_weights: Vec<f64> = if defender_weighted {
+        let mut weights = Vec::with_capacity(defenders.len());
+        let mut running = 0.0;
+        for unit in defenders.iter() {
+            running += defender_infos[unit.info as usize].weight;
+            weights.push(running);
+        }
+        weights
+    } else {
+        Vec::new()
+    };
+    let total_defender_weight = cum_weights.last().copied().unwrap_or(0.0);
+
     for attacker in attackers.iter() {
         // Get the static values of the attacking unit.
         let attacker_info = &attacker_infos[attacker.info as usize];
         let damage = attacker_info.attack_power;
+        let macro_shots = if attacker_weighted {
+            sample_stochastic_count(attacker_info.weight, &mut rng)
+        } else {
+            1
+        };
 
-        loop {
-            // Select a random defender as a target
-            let target_idx = rng.random_range(0..defenders.len());
-            let target = &mut defenders[target_idx];
-
-            // Get the static values of the defending unit.
-            let target_info = &defender_infos[target.info as usize];
-
-            let mut shield_absorption = 0.0;
-            let mut bounced = false;
-            if target.hull <= 0.0 {
-                // Target was already destroyed earlier this round: the shot is wasted.
-                // It still counts towards the round statistics and still rolls rapidfire.
-            } else if target.shield <= 0.0 {
-                // Shield is stripped: full damage goes to the hull, however weak the shot.
-                if damage >= target.hull {
-                    target.hull = 0.0;
+        for _ in 0..macro_shots {
+            loop {
+                // Select a random defender as a target (weighted when battle is scaled).
+                let target_idx = if defender_weighted && total_defender_weight > 0.0 {
+                    let r = rng.random_range(0.0..total_defender_weight);
+                    cum_weights.partition_point(|&cw| cw <= r).min(defenders.len() - 1)
                 } else {
-                    target.hull -= damage;
-                }
-            } else {
-                // Shield damage is dealt in whole multiples of 1% of the max shield.
-                // A shot weaker than 1% of max shield depletes zero multiples: it is
-                // fully absorbed without effect (the classic "bounce" rule).
-                let shield_percentile = target_info.shield_percentile;
-                let depleted_percentiles = (damage / shield_percentile).floor();
-                if target.shield < depleted_percentiles * shield_percentile {
-                    // Shield breaks: the overflow beyond the remaining shield hits the hull.
-                    shield_absorption = target.shield;
-                    let hull_damage = damage - target.shield;
-                    if hull_damage >= target.hull {
-                        target.hull = 0.0;
-                    } else {
-                        target.hull -= hull_damage;
+                    rng.random_range(0..defenders.len())
+                };
+                let target = &mut defenders[target_idx];
+
+                // Get the static values of the defending unit.
+                let target_info = &defender_infos[target.info as usize];
+
+                let sub_hits = if defender_weighted {
+                    sample_stochastic_count(1.0 / target_info.weight, &mut rng)
+                } else {
+                    1
+                };
+
+                let total_absorbed_real: f64 = if target.hull <= 0.0 || sub_hits == 0 {
+                    0.0
+                } else if sub_hits > 1 && target.shield > 0.0 && damage < target_info.shield_percentile {
+                    // O(1) bounce shortcut: shots weaker than 1% of max shield never strip shield
+                    // or trigger hull explosion, so all sub-hits bounce identically.
+                    damage as f64 * (sub_hits as f64)
+                } else {
+                    let mut absorbed = 0.0;
+                    for _ in 0..sub_hits {
+                        absorbed += apply_single_shot(damage, target, target_info, &mut rng) as f64;
+                        if target.hull <= 0.0 {
+                            break;
+                        }
                     }
-                    target.shield = 0.0;
+                    absorbed
+                };
+
+                let reported_absorbed = total_absorbed_real * target_info.weight;
+
+                // Update round statistics for hits and damage absorbed
+                if is_attacker {
+                    round.hits_attacker += 1;
+                    round.full_strength_attacker += damage as f64;
+                    round.absorbed_damage_defender += reported_absorbed;
                 } else {
-                    // Shot fully absorbed; the shield only loses whole percentiles.
-                    target.shield -= depleted_percentiles * shield_percentile;
-                    shield_absorption = damage;
-                    bounced = depleted_percentiles == 0.0;
+                    round.hits_defender += 1;
+                    round.full_strength_defender += damage as f64;
+                    round.absorbed_damage_attacker += reported_absorbed;
                 }
-            }
 
-            // If hull integrity < 70%, then unit can explode randomly. Roll dice to see if it does.
-            // Bounced shots never trigger the roll, otherwise massed weak shots could explode a
-            // damaged unit straight through an intact shield.
-            if !bounced && target.hull > 0.0 && target.hull < target_info.hull_explosion_threshold {
-                let explosion_chance = 100.0 - ((target.hull / target_info.hull_plating) * 100.0);
-                let roll = rng.random_range(0..=100);
-                if roll < explosion_chance as i32 {
-                    // Unit explodes, set current hull plating and shield points to 0.
-                    target.hull = 0.0;
-                    target.shield = 0.0;
+                // Check if the current unit has rapidfire against the target unit. If so, then
+                // roll dice to see if the current unit can attack again. Like the original game
+                // this roll happens after every shot, including bounced and wasted ones.
+                let rapidfire_chance = attacker_info.rapidfire_chance[target.info as usize];
+                if rapidfire_chance.is_nan() {
+                    break;
                 }
-            }
 
-            // Update round statistics for hits and damage absorbed
-            if is_attacker {
-                round.hits_attacker += 1;
-                round.full_strength_attacker += damage as f64;
-                round.absorbed_damage_defender += shield_absorption as f64;
-            } else {
-                round.hits_defender += 1;
-                round.full_strength_defender += damage as f64;
-                round.absorbed_damage_attacker += shield_absorption as f64;
-            }
-
-            // Check if the current unit has rapidfire against the target unit. If so, then
-            // roll dice to see if the current unit can attack again. Like the original game
-            // this roll happens after every shot, including bounced and wasted ones.
-            let rapidfire_chance = attacker_info.rapidfire_chance[target.info as usize];
-            if rapidfire_chance.is_nan() {
-                break;
-            }
-
-            // Roll for rapidfire. If the roll is below the rapidfire chance the unit
-            // attacks again and the loop continues.
-            let roll = rng.random_range(0.0..1.0);
-            if roll >= rapidfire_chance {
-                break;
+                // Roll for rapidfire. If the roll is below the rapidfire chance the unit
+                // attacks again and the loop continues.
+                let roll = rng.random_range(0.0..1.0);
+                if roll >= rapidfire_chance {
+                    break;
+                }
             }
         }
     }
@@ -624,6 +709,7 @@ mod tests {
             fleet_mission_id: 0,
             owner_id: 0,
             amount_start,
+            weight: 1.0,
             attack_power,
             shield_points,
             hull_plating,
@@ -677,6 +763,7 @@ mod tests {
             units.insert(unit_id, BattleUnitInfo {
                 unit_id,
                 amount: 1,
+                weight: 1.0,
                 attack_power: 1.0,
                 shield_points: 1.0,
                 hull_plating: 1.0,
@@ -733,5 +820,42 @@ mod tests {
         // remaining 1.000 hull plating, so only a successful explosion roll (~90% chance per
         // shot) can have destroyed it.
         assert_eq!(defenders[0].hull, 0.0);
+    }
+
+    /// A clamped small defender stack (weight < 1.0) must receive 1/weight sub-hits per macro-shot
+    /// so scaled-down attackers deal their full real firepower against it.
+    #[test]
+    fn weighted_sub_hits_destroy_small_stack_and_preserve_absorbed_stats() {
+        let attacker_info = info(400.0, 10.0, 1000.0, 1000);
+        let mut defender_info = info(1.0, 10000.0, 50000.0, 1);
+        // Represents 1 real unit when scaleFactor = 100 (1000 scaled attackers = 100.000 real).
+        defender_info.weight = 0.01;
+
+        let defender = CombatUnit { info: 0, shield: 10000.0, hull: 50000.0 };
+        let (round, defenders) = fire_shots(1000, attacker_info, defender_info, defender);
+
+        // Without sub-hits, 1000 x 400 = 400.000 damage; with weight = 0.01 (100x), it easily breaks
+        // 10.000 shield + 50.000 hull on the very first macro-shot, and reported absorbed damage
+        // scales back by weight (10.000 * 0.01 = 100.0).
+        assert_eq!(defenders[0].hull, 0.0);
+        assert_eq!(round.hits_attacker, 1000);
+        assert!((round.absorbed_damage_defender - 100.0).abs() < 1e-6);
+    }
+
+    /// The O(1) bounce shortcut for weighted small stacks must preserve exact absorbed stats and
+    /// leave the target untouched.
+    #[test]
+    fn weighted_bounced_shot_preserves_absorbed_stats() {
+        let attacker_info = info(50.0, 10.0, 400.0, 300);
+        let mut defender_info = info(1.0, 10000.0, 10000.0, 1);
+        defender_info.weight = 0.01;
+
+        let defender = CombatUnit { info: 0, shield: 10000.0, hull: 1000.0 };
+        let (round, defenders) = fire_shots(300, attacker_info, defender_info, defender);
+
+        assert_eq!(defenders[0].hull, 1000.0);
+        assert_eq!(defenders[0].shield, 10000.0);
+        assert_eq!(round.hits_attacker, 300);
+        assert!((round.absorbed_damage_defender - 300.0 * 50.0).abs() < 1e-6);
     }
 }

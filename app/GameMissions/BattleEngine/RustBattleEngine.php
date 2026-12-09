@@ -92,6 +92,14 @@ class RustBattleEngine extends BattleEngine
     }
 
     /**
+     * Maximum simulated units in Rust FFI before proportional scaling is applied.
+     */
+    protected function getMaxSimulationUnits(): int
+    {
+        return 250000;
+    }
+
+    /**
      * Fight the battle in max 6 rounds.
      *
      * @param BattleResult $result
@@ -171,6 +179,7 @@ class RustBattleEngine extends BattleEngine
                 $attackerUnits->{$unit->unitObject->id} = (object)[
                     'unit_id' => $unit->unitObject->id,
                     'amount' => $unit->amount,
+                    'weight' => $attackerFleet->unitWeights[$unit->unitObject->id] ?? 1.0,
                     'shield_points' => round($unit->unitObject->properties->shield->calculate($attackerFleet->player)->totalValue * $shieldMult),
                     'attack_power' => round($unit->unitObject->properties->attack->calculate($attackerFleet->player)->totalValue * $weaponMult),
                     'hull_plating' => floor(round($unit->unitObject->properties->structural_integrity->calculate($attackerFleet->player)->totalValue * $armorMult) / 10),
@@ -207,6 +216,7 @@ class RustBattleEngine extends BattleEngine
                 $defenderUnits->{$unit->unitObject->id} = (object)[
                     'unit_id' => $unit->unitObject->id,
                     'amount' => $unit->amount,
+                    'weight' => $defenderFleet !== null ? ($defenderFleet->unitWeights[$unit->unitObject->id] ?? 1.0) : 1.0,
                     'shield_points' => round($unit->unitObject->properties->shield->calculate($defenderFleetPlayer)->totalValue * $shieldMult),
                     'attack_power' => round($unit->unitObject->properties->attack->calculate($defenderFleetPlayer)->totalValue * $weaponMult),
                     'hull_plating' => floor(round($unit->unitObject->properties->structural_integrity->calculate($defenderFleetPlayer)->totalValue * $armorMult) / 10),

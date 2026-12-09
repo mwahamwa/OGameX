@@ -36,8 +36,9 @@ class BattleUnit
      * @param int $attackPower
      * @param int $fleetMissionId
      * @param int $ownerId
+     * @param float $weight
      */
-    public function __construct(public UnitObject $unitObject, int $structuralIntegrity, public int $originalShieldPoints, public int $attackPower, public int $fleetMissionId, public int $ownerId)
+    public function __construct(public UnitObject $unitObject, int $structuralIntegrity, public int $originalShieldPoints, public int $attackPower, public int $fleetMissionId, public int $ownerId, public float $weight = 1.0)
     {
         // Hull plating is the structural integrity divided by 10.
         $hullPlating = $structuralIntegrity / 10;
