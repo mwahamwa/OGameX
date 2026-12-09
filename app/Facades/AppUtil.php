@@ -79,7 +79,7 @@ class AppUtil extends Facade
         } elseif ($abs > 1000) {
             $sign = $number < 0 ? '-' : '';
             $thousands = floor(($abs / 1000) * 10) / 10;
-            $decimalPlaces = ($abs % 1000) == 0 ? 0 : 1;
+            $decimalPlaces = ((int) $abs % 1000) === 0 ? 0 : 1;
             return $sign . number_format($thousands, $decimalPlaces, ',', '') . 'K';
         } else {
             return number_format($number, 0, ',', ',');

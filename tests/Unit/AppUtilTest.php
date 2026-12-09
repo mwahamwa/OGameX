@@ -101,6 +101,7 @@ class AppUtilTest extends TestCase
         try {
             $this->assertSame('3h 31m', AppUtil::formatTimeDuration(12675.383333333333));
             $this->assertSame('PT3H31M15S', AppUtil::formatDateTimeDuration(12675.383333333333));
+            $this->assertSame('1,2K', AppUtil::formatNumberShort(1250.75));
         } finally {
             restore_error_handler();
         }
