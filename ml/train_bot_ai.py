@@ -986,13 +986,16 @@ def train_and_export(args: argparse.Namespace) -> None:
         for k, v in model.state_dict().items()
         if k.startswith(raid_prefixes)
     }
+    gate_eps = 108 if rl_episodes_pass >= 10 else 36
     if warm_started:
         init_val_r, init_tech = evaluate_vec_rollout_score(model, device)
         init_gate_r = _eval_gate_slice_score(
-            model, best_macro_state, raid_prefixes, device, episodes=72 if rl_episodes_pass >= 10 else 36
+            model, best_macro_state, raid_prefixes, device, episodes=gate_eps
         )
         init_raid_mse = eval_raid_mse(model, raid_val, device)
         best_score = init_val_r
+        best_gate_score = init_gate_r
+        best_gate_macro_state = {k: v.detach().cpu().clone() for k, v in best_macro_state.items()}
         best_raid_mse = init_raid_mse
         print(
             f"[BotAI {ver}] Warm-start baseline floor: 24-step_reward={init_val_r:.4f} "
@@ -1056,41 +1059,66 @@ def train_and_export(args: argparse.Namespace) -> None:
             replay_tensors = real_replay_tensors
             replay_coef = 0.01
         else:
-            # Start monotonically from best EMA/warm-start checkpoint & refresh ExIt/DAgger replay + critic warmup
-            model.load_state_dict(best_macro_state, strict=False)
+            # Start monotonically from best Gate-verified checkpoint (fallback to best VecEnv state on fresh runs)
+            resume_state = best_gate_macro_state if best_gate_macro_state is not None else best_macro_state
+            model.load_state_dict(resume_state, strict=False)
             ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
 
-            ex_worlds = 8192 if (device.type == "cuda" and rl_batch_envs >= 65536) else (4096 if device.type == "cuda" else 512)
-            ex_branches = 10 if (device.type == "cuda" and rl_batch_envs >= 65536) else (8 if device.type == "cuda" else 4)
-            ex_horizon = 24 if (device.type == "cuda" and rl_batch_envs >= 65536) else (20 if device.type == "cuda" else 12)
-            expert_tensors, win_worlds, mean_adv = collect_expert_iteration_data(
-                model,
-                device,
-                n_worlds=ex_worlds,
-                k_branches=ex_branches,
-                horizon=ex_horizon,
-                seed=args.seed + pass_idx * 2029,
-                return_tensors=True,
-            )
-            dagger_tensors, dis = collect_dagger_hard_states(
-                model,
-                device,
-                n_candidates=12000 if rl_batch_envs >= 65536 else 8000,
-                seed=args.seed + pass_idx * 1337,
-                return_tensors=True,
-                max_rows=24576 if rl_batch_envs >= 65536 else 16384,
-            )
-            n_exp_rows = int(expert_tensors[0].shape[0])
-            n_dag_rows = int(dagger_tensors[0].shape[0])
-            replay_tensors = _concat_macro_tensors([expert_tensors, dagger_tensors, top_real_awr_tensors])
-            if replay_tensors[0].shape[0] == 0:
-                replay_tensors = real_replay_tensors
-            replay_coef = 0.012 if pass_idx <= 2 else 0.006
-            print(
-                f"  [ExIt+Replay Pass {pass_idx}] win_worlds={win_worlds:,}/{ex_worlds:,} | mean_adv=+{mean_adv:.3f} "
-                f"| expert_rows={n_exp_rows:,} | dagger_anchor={n_dag_rows:,} (dis={dis:,}) "
-                f"| inline_replay={int(replay_tensors[0].shape[0]):,} (coef={replay_coef:.3f})"
-            )
+            if warm_started:
+                # Warm-start fine-tuning keeps champion logits intact instead of regressing to heuristic teacher
+                ex_worlds = 4096 if device.type == "cuda" else 512
+                ex_branches = 8 if device.type == "cuda" else 4
+                ex_horizon = 20 if device.type == "cuda" else 12
+                expert_tensors, win_worlds, mean_adv = collect_expert_iteration_data(
+                    model,
+                    device,
+                    n_worlds=ex_worlds,
+                    k_branches=ex_branches,
+                    horizon=ex_horizon,
+                    seed=args.seed + pass_idx * 2029,
+                    return_tensors=True,
+                )
+                replay_parts = [expert_tensors, top_real_awr_tensors] if win_worlds > 0 else [top_real_awr_tensors]
+                replay_tensors = _concat_macro_tensors(replay_parts)
+                if replay_tensors[0].shape[0] == 0:
+                    replay_tensors = real_replay_tensors
+                replay_coef = 0.004
+                print(
+                    f"  [WarmReplay Pass {pass_idx}] win_worlds={win_worlds:,}/{ex_worlds:,} | mean_adv=+{mean_adv:.3f} "
+                    f"| expert_rows={int(expert_tensors[0].shape[0]):,} | inline_replay={int(replay_tensors[0].shape[0]):,} (coef={replay_coef:.3f})"
+                )
+            else:
+                ex_worlds = 8192 if (device.type == "cuda" and rl_batch_envs >= 65536) else (4096 if device.type == "cuda" else 512)
+                ex_branches = 10 if (device.type == "cuda" and rl_batch_envs >= 65536) else (8 if device.type == "cuda" else 4)
+                ex_horizon = 24 if (device.type == "cuda" and rl_batch_envs >= 65536) else (20 if device.type == "cuda" else 12)
+                expert_tensors, win_worlds, mean_adv = collect_expert_iteration_data(
+                    model,
+                    device,
+                    n_worlds=ex_worlds,
+                    k_branches=ex_branches,
+                    horizon=ex_horizon,
+                    seed=args.seed + pass_idx * 2029,
+                    return_tensors=True,
+                )
+                dagger_tensors, dis = collect_dagger_hard_states(
+                    model,
+                    device,
+                    n_candidates=12000 if rl_batch_envs >= 65536 else 8000,
+                    seed=args.seed + pass_idx * 1337,
+                    return_tensors=True,
+                    max_rows=24576 if rl_batch_envs >= 65536 else 16384,
+                )
+                n_exp_rows = int(expert_tensors[0].shape[0])
+                n_dag_rows = int(dagger_tensors[0].shape[0])
+                replay_tensors = _concat_macro_tensors([expert_tensors, dagger_tensors, top_real_awr_tensors])
+                if replay_tensors[0].shape[0] == 0:
+                    replay_tensors = real_replay_tensors
+                replay_coef = 0.012 if pass_idx <= 2 else 0.006
+                print(
+                    f"  [ExIt+Replay Pass {pass_idx}] win_worlds={win_worlds:,}/{ex_worlds:,} | mean_adv=+{mean_adv:.3f} "
+                    f"| expert_rows={n_exp_rows:,} | dagger_anchor={n_dag_rows:,} (dis={dis:,}) "
+                    f"| inline_replay={int(replay_tensors[0].shape[0]):,} (coef={replay_coef:.3f})"
+                )
             warmup_critic(model, device, seed=args.seed + pass_idx * 4049, batch_envs=rl_batch_envs, horizon=24, epochs=5, lr=2e-3)
 
         rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w = replay_tensors
@@ -1154,7 +1182,7 @@ def train_and_export(args: argparse.Namespace) -> None:
         print(f"  [Pass {pass_idx} Raid Holdout] val_mse={raid_val_mse:.4f} | best_val_mse={best_raid_mse:.4f}")
 
         # Stage B: GPU-Vectorized Masked PPO-clip + GAE optimization
-        ppo_batch_scale = min(2.8, math.sqrt(max(1.0, rl_mb_size / 8192.0)))
+        ppo_batch_scale = min(1.8 if warm_started else 2.8, math.sqrt(max(1.0, rl_mb_size / 8192.0)))
         ppo_lr = args.lr * (0.18 if pass_idx == 1 else (0.11 if pass_idx == 2 else (0.06 if pass_idx == 3 else 0.035))) * ppo_batch_scale
         ppo_opt = torch.optim.AdamW(macro_core_params, lr=ppo_lr, weight_decay=1e-4)
         ppo_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -1172,12 +1200,14 @@ def train_and_export(args: argparse.Namespace) -> None:
         vec_gen.manual_seed(args.seed + pass_idx * 10007)
         gamma = 0.97
         gae_lambda = 0.95
-        clip_eps = 0.2 if pass_idx <= 2 else 0.15
-        ent_start, ent_end = (
+        clip_eps = 0.15 if (warm_started or pass_idx >= 3) else 0.2
+        ent_scale = 0.45 if warm_started else 1.0
+        ent_base_start, ent_base_end = (
             (0.028, 0.010)
             if pass_idx == 1
             else ((0.014, 0.004) if pass_idx == 2 else ((0.006, 0.0015) if pass_idx == 3 else (0.004, 0.001)))
         )
+        ent_start, ent_end = ent_base_start * ent_scale, ent_base_end * ent_scale
 
         if device.type == "cuda":
             torch.cuda.synchronize()
@@ -1381,7 +1411,6 @@ def train_and_export(args: argparse.Namespace) -> None:
                 if val_reward >= best_score:
                     best_score = val_reward
                     best_macro_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
-            gate_eps = 72 if rl_episodes_pass >= 10 else 36
             pass_gate_r = _eval_gate_slice_score(model, best_macro_state, raid_prefixes, device, episodes=gate_eps)
             ema_gate_r = _eval_gate_slice_score(model, ema_macro_state, raid_prefixes, device, episodes=gate_eps)
             pick_state = ema_macro_state if ema_gate_r > pass_gate_r else best_macro_state

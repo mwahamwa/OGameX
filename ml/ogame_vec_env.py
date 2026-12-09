@@ -246,8 +246,8 @@ class TorchOGameVecEnv:
         tier = torch.where(
             tier_draw < 0.25,
             0,
-            torch.where(tier_draw < 0.55, 1, torch.where(tier_draw < 0.85, 2, 3)),
-        )  # 25% fresh, 30% early, 30% mid, 15% late/tight-fields
+            torch.where(tier_draw < 0.50, 1, torch.where(tier_draw < 0.75, 2, 3)),
+        )  # balanced 25% per tier (fresh, early, mid, late/tight-fields matching Gate)
 
         profile = torch.randint(0, 3, (b,), **kw)
         sub_type = torch.randint(0, 3, (b,), **kw)
@@ -260,11 +260,13 @@ class TorchOGameVecEnv:
         r0 = torch.rand(b, **kw)
         r1 = torch.rand(b, **kw)
         r2 = torch.rand(b, **kw)
-        # Scale max levels smoothly by tier
-        tier_cap = torch.where(tier == 0, 5, torch.where(tier == 1, 12, torch.where(tier == 2, 22, 34)))
-        levels[:, 0] = (r0 * tier_cap.float()).long().clamp(min=0)
-        levels[:, 1] = (r1 * (tier_cap.float() * 0.9)).long().clamp(min=0)
-        levels[:, 2] = (r2 * (tier_cap.float() * 0.8)).long().clamp(min=0)
+        # Scale mines smoothly inside each tier's floor..cap range
+        tier_floor = torch.where(tier == 0, 0, torch.where(tier == 1, 6, torch.where(tier == 2, 16, 25)))
+        tier_cap = torch.where(tier == 0, 8, torch.where(tier == 1, 18, torch.where(tier == 2, 28, 35)))
+        span = (tier_cap - tier_floor).clamp(min=1).float()
+        levels[:, 0] = (tier_floor + (r0 * span).long()).clamp(min=0)
+        levels[:, 1] = ((tier_floor.float() * 0.85).long() + (r1 * span * 0.9).long()).clamp(min=0)
+        levels[:, 2] = ((tier_floor.float() * 0.70).long() + (r2 * span * 0.8).long()).clamp(min=0)
         levels[:, 3] = (torch.rand(b, **kw) * (tier_cap.float() + 2.0)).long().clamp(min=1)
         # Introduce occasional 0-solar planets in fresh tier for energy safety learning
         zero_solar = (tier == 0) & (torch.rand(b, **kw) < 0.25)

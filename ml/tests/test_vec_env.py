@@ -755,9 +755,32 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
                 train_and_export(warm_args)
             log_txt = buf.getvalue()
             self.assertIn("Warm-start baseline floor:", log_txt)
+            self.assertIn("[WarmReplay Pass 1]", log_txt)
             self.assertNotIn("Pass 1 BC Baseline Eval", log_txt)
             self.assertTrue(os.path.isfile(out_onnx))
             self.assertTrue(os.path.isfile(out_ckpt))
+
+    def test_gate_curriculum_covers_late_techs_and_balanced_tiers(self) -> None:
+        from benchmark_ai import eval_economy_policy
+        from ogame_vec_env import TorchOGameVecEnv
+
+        seen_tier3_espio: list[int] = []
+        seen_classes: set[int] = set()
+
+        def probe_pol(state, _rng) -> int:
+            seen_classes.add(state.character_class)
+            if state.levels[0] >= 29:
+                seen_tier3_espio.append(state.tech("espionage_technology"))
+            return 47
+
+        eval_economy_policy(probe_pol, episodes=36, horizon=1, seed=123)
+        self.assertEqual(seen_classes, {0, 1, 2, 3})
+        self.assertGreater(len(seen_tier3_espio), 0)
+        self.assertTrue(all(lvl >= 8 for lvl in seen_tier3_espio))
+
+        env = TorchOGameVecEnv.random_curriculum(4096, torch.device("cpu"))
+        late_share = float((env.levels[:, 0] >= 25).float().mean().item())
+        self.assertGreater(late_share, 0.08)
 
 
 if __name__ == "__main__":

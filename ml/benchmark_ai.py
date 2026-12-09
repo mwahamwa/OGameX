@@ -52,9 +52,14 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             rob_lv, sy_lv, lab_lv, nan_lv, tf_lv = rng.randint(0, 4), rng.randint(0, 4), rng.randint(1, 4), 0, 0
             max_fields = 163
             techs = {
+                "astrophysics": rng.randint(0, 2),
                 "energy_technology": rng.randint(0, 4),
+                "plasma_technology": 0,
                 "computer_technology": rng.randint(0, 4),
+                "espionage_technology": rng.randint(0, 2),
+                "armor_technology": rng.randint(0, 2),
                 "combustion_drive": rng.randint(0, 4),
+                "laser_technology": rng.randint(0, 3),
             }
             metal_amt = rng.uniform(2000, 40000)
             crystal_amt = rng.uniform(1000, 20000)
@@ -67,9 +72,20 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             nan_lv, tf_lv = rng.randint(0, 2), 0
             max_fields = 195
             techs = {
+                "astrophysics": rng.randint(2, 7),
                 "energy_technology": rng.randint(3, 9),
+                "plasma_technology": rng.randint(0, 4),
                 "computer_technology": rng.randint(3, 9),
+                "espionage_technology": rng.randint(3, 8),
+                "weapon_technology": rng.randint(3, 8),
+                "shielding_technology": rng.randint(3, 8),
+                "armor_technology": rng.randint(3, 8),
                 "combustion_drive": rng.randint(3, 9),
+                "impulse_drive": rng.randint(2, 6),
+                "hyperspace_drive": rng.randint(0, 3),
+                "laser_technology": rng.randint(3, 8),
+                "ion_technology": rng.randint(0, 4),
+                "hyperspace_technology": rng.randint(0, 4),
             }
             metal_amt = rng.uniform(20000, 300000)
             crystal_amt = rng.uniform(10000, 150000)
@@ -84,9 +100,21 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             used_base = m_lv + c_lv + d_lv + sol_lv + fus_lv + sum(st_lvs) + rob_lv + sy_lv + lab_lv + nan_lv + tf_lv
             max_fields = used_base + rng.choice([1, 2, 4, 12, 24])
             techs = {
+                "astrophysics": rng.randint(9, 15),
                 "energy_technology": rng.randint(10, 14),
+                "plasma_technology": rng.randint(7, 12),
                 "computer_technology": rng.randint(10, 13),
+                "espionage_technology": rng.randint(8, 13),
+                "weapon_technology": rng.randint(9, 14),
+                "shielding_technology": rng.randint(9, 14),
+                "armor_technology": rng.randint(9, 14),
                 "combustion_drive": rng.randint(8, 13),
+                "impulse_drive": rng.randint(7, 12),
+                "hyperspace_drive": rng.randint(6, 10),
+                "laser_technology": rng.randint(10, 13),
+                "ion_technology": rng.randint(5, 9),
+                "hyperspace_technology": rng.randint(6, 10),
+                "intergalactic_research_network": rng.randint(1, 4),
             }
             fill_r = rng.uniform(0.55, 0.96)
             metal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
@@ -94,7 +122,7 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             deut_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
         else:
             m_lv, c_lv, d_lv = rng.randint(29, 35), rng.randint(26, 32), rng.randint(23, 29)
-            sol_lv = rng.randint(30, 35)
+            sol_lv = rng.randint(18, 25) if (ep % 2 == 0) else rng.randint(30, 35)
             fus_lv = rng.randint(12, 18)
             st_lvs = [rng.randint(9, 14), rng.randint(8, 13), rng.randint(7, 12)]
             rob_lv, sy_lv, lab_lv = rng.randint(11, 14), rng.randint(11, 14), rng.randint(10, 15)
@@ -102,9 +130,21 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             used_base = m_lv + c_lv + d_lv + sol_lv + fus_lv + sum(st_lvs) + rob_lv + sy_lv + lab_lv + nan_lv + tf_lv
             max_fields = used_base + rng.choice([1, 2, 3, 5])
             techs = {
+                "astrophysics": rng.randint(13, 21),
                 "energy_technology": rng.randint(13, 19),
+                "plasma_technology": rng.randint(11, 18),
                 "computer_technology": rng.randint(12, 18),
+                "espionage_technology": rng.randint(12, 17),
+                "weapon_technology": rng.randint(13, 19),
+                "shielding_technology": rng.randint(13, 19),
+                "armor_technology": rng.randint(13, 19),
                 "combustion_drive": rng.randint(11, 17),
+                "impulse_drive": rng.randint(10, 15),
+                "hyperspace_drive": rng.randint(9, 14),
+                "laser_technology": rng.randint(12, 16),
+                "ion_technology": rng.randint(8, 12),
+                "hyperspace_technology": rng.randint(8, 13),
+                "intergalactic_research_network": rng.randint(3, 7),
             }
             fill_r = rng.uniform(0.50, 0.95)
             metal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
@@ -119,6 +159,7 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
             deut=deut_amt,
             levels=[m_lv, c_lv, d_lv, sol_lv, fus_lv, st_lvs[0], st_lvs[1], st_lvs[2], rob_lv, sy_lv, lab_lv, nan_lv, tf_lv],
             techs=techs,
+            character_class=(ep // 9 + ep) % 4,
             solar_satellites=(
                 rng.randint(150, 450)
                 if tier == 3
