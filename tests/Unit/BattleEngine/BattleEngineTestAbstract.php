@@ -970,4 +970,43 @@ abstract class BattleEngineTestAbstract extends UnitTestCase
         $this->assertEquals(400, $battleResult->attackerUnitsResult->getAmountByMachineName('light_fighter'));
         $this->assertEquals(25, $battleResult->attackerUnitsResult->getAmountByMachineName('cruiser'));
     }
+
+    /**
+     * Test that massive battles scaled down for simulation do not suffer rounding-drift phantom
+     * losses when a fleet takes zero actual losses in combat.
+     */
+    public function testMassiveScaledBattleWithZeroLossesHasNoRoundingDrift(): void
+    {
+        // Defender unit sum (4,467) causes 23,000,000 / scaleFactor (24,995.1455) to round down to
+        // 24,995, which previously unscaled to 22,999,866 and invented 134 phantom Deathstar losses.
+        $this->createAndSetPlanetModel([
+            'solar_satellite' => 27,
+            'rocket_launcher' => 2500,
+            'light_laser' => 1500,
+            'heavy_laser' => 300,
+            'gauss_cannon' => 100,
+            'plasma_turret' => 40,
+        ]);
+
+        $attackerFleet = new UnitCollection();
+        $deathstar = ObjectService::getUnitObjectByMachineName('deathstar');
+        $attackerFleet->addUnit($deathstar, 23_000_000);
+
+        $battleResult = $this->createBattleEngine($attackerFleet)->simulateBattle();
+
+        $this->assertCount(1, $battleResult->rounds);
+        $round = $battleResult->rounds[0];
+
+        $this->assertEquals(23_000_000, $round->attackerShips->getAmountByMachineName('deathstar'));
+        $this->assertEquals(0, $round->attackerLosses->getAmount());
+        $this->assertEquals(0, $round->attackerLossesInRound->getAmount());
+
+        $this->assertEquals(23_000_000, $battleResult->attackerUnitsResult->getAmountByMachineName('deathstar'));
+        $this->assertEquals(0, $battleResult->attackerUnitsLost->getAmount());
+        $this->assertEquals(0, $battleResult->attackerResourceLoss->sum());
+
+        $this->assertEquals(23_000_000, $battleResult->attackerFleetResults[0]->unitsResult->getAmountByMachineName('deathstar'));
+        $this->assertEquals(0, $battleResult->attackerFleetResults[0]->unitsLost->getAmount());
+        $this->assertEquals(0, $battleResult->defenderUnitsResult->getAmount());
+    }
 }

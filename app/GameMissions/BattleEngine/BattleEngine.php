@@ -911,12 +911,11 @@ abstract class BattleEngine
         // 2. Build scaled attacker fleets & results
         $scaledAttackers = [];
         $scaledAttackerFleetResults = [];
+        $scaledAttackerStart = new UnitCollection();
         foreach ($this->attackers as $fleet) {
-            $scaledUnits = new UnitCollection();
-            foreach ($fleet->units->units as $entry) {
-                $scaledAmount = (int)max(1, round($entry->amount / $scaleFactor));
-                $scaledUnits->addUnit($entry->unitObject, $scaledAmount);
-            }
+            $scaledUnits = $this->scaleUnitCollection($fleet->units, $scaleFactor);
+            $scaledAttackerStart->addCollection($scaledUnits);
+
             $scaledFleet = new AttackerFleet();
             $scaledFleet->fleetMissionId = $fleet->fleetMissionId;
             $scaledFleet->player = $fleet->player;
@@ -937,12 +936,11 @@ abstract class BattleEngine
         // 3. Build scaled defender fleets & results
         $scaledDefenders = [];
         $scaledDefenderFleetResults = [];
+        $scaledDefenderStart = new UnitCollection();
         foreach ($this->defenders as $fleet) {
-            $scaledUnits = new UnitCollection();
-            foreach ($fleet->units->units as $entry) {
-                $scaledAmount = (int)max(1, round($entry->amount / $scaleFactor));
-                $scaledUnits->addUnit($entry->unitObject, $scaledAmount);
-            }
+            $scaledUnits = $this->scaleUnitCollection($fleet->units, $scaleFactor);
+            $scaledDefenderStart->addCollection($scaledUnits);
+
             $scaledFleet = new DefenderFleet();
             $scaledFleet->fleetMissionId = $fleet->fleetMissionId;
             $scaledFleet->player = $fleet->player;
@@ -974,6 +972,8 @@ abstract class BattleEngine
         }
 
         // 4. Unscale the per-fleet results
+        $totalAttackerResultFromFleets = new UnitCollection();
+        $totalAttackerLostFromFleets = new UnitCollection();
         $unscaledAttackerResults = [];
         foreach ($originalAttackerFleetResults as $origFleetResult) {
             $scaledResult = null;
@@ -984,44 +984,25 @@ abstract class BattleEngine
                 }
             }
 
-            $unscaledUnitsResult = new UnitCollection();
-            $unscaledUnitsLost = new UnitCollection();
-
-            foreach ($origFleetResult->unitsStart->units as $origEntry) {
-                $origAmount = $origEntry->amount;
-                $unitObj = $origEntry->unitObject;
-                $scaledStartAmount = $scaledResult ? $scaledResult->unitsStart->getAmountByMachineName($unitObj->machine_name) : 0;
-                $scaledResultAmount = $scaledResult ? $scaledResult->unitsResult->getAmountByMachineName($unitObj->machine_name) : 0;
-                $scaledLostAmount = $scaledResult ? $scaledResult->unitsLost->getAmountByMachineName($unitObj->machine_name) : 0;
-
-                if ($scaledStartAmount <= 0 || $scaledResultAmount <= 0) {
-                    $lost = $origAmount;
-                    $remaining = 0;
-                } elseif ($scaledLostAmount <= 0) {
-                    $lost = 0;
-                    $remaining = $origAmount;
-                } else {
-                    $lossRatio = min(1.0, (float)$scaledLostAmount / (float)$scaledStartAmount);
-                    $lost = (int)min($origAmount, round($lossRatio * $origAmount));
-                    $remaining = $origAmount - $lost;
-                }
-
-                if ($remaining > 0) {
-                    $unscaledUnitsResult->addUnit($unitObj, $remaining);
-                }
-                if ($lost > 0) {
-                    $unscaledUnitsLost->addUnit($unitObj, $lost);
-                }
-            }
+            [$unscaledUnitsResult, $unscaledUnitsLost] = $this->unscaleFleetUnits(
+                $origFleetResult->unitsStart,
+                $scaledResult?->unitsStart,
+                $scaledResult?->unitsResult,
+                $scaledResult?->unitsLost
+            );
 
             $origFleetResult->unitsResult = $unscaledUnitsResult;
             $origFleetResult->unitsLost = $unscaledUnitsLost;
             $origFleetResult->completelyDestroyed = ($unscaledUnitsResult->getAmount() === 0);
             $origFleetResult->calculateResourceLoss();
+            $totalAttackerResultFromFleets->addCollection($unscaledUnitsResult);
+            $totalAttackerLostFromFleets->addCollection($unscaledUnitsLost);
             $unscaledAttackerResults[] = $origFleetResult;
         }
         $result->attackerFleetResults = $unscaledAttackerResults;
 
+        $totalDefenderResultFromFleets = new UnitCollection();
+        $totalDefenderLostFromFleets = new UnitCollection();
         $unscaledDefenderResults = [];
         foreach ($originalDefenderFleetResults as $origFleetResult) {
             $scaledResult = null;
@@ -1032,45 +1013,27 @@ abstract class BattleEngine
                 }
             }
 
-            $unscaledUnitsResult = new UnitCollection();
-            $unscaledUnitsLost = new UnitCollection();
-
-            foreach ($origFleetResult->unitsStart->units as $origEntry) {
-                $origAmount = $origEntry->amount;
-                $unitObj = $origEntry->unitObject;
-                $scaledStartAmount = $scaledResult ? $scaledResult->unitsStart->getAmountByMachineName($unitObj->machine_name) : 0;
-                $scaledResultAmount = $scaledResult ? $scaledResult->unitsResult->getAmountByMachineName($unitObj->machine_name) : 0;
-                $scaledLostAmount = $scaledResult ? $scaledResult->unitsLost->getAmountByMachineName($unitObj->machine_name) : 0;
-
-                if ($scaledStartAmount <= 0 || $scaledResultAmount <= 0) {
-                    $lost = $origAmount;
-                    $remaining = 0;
-                } elseif ($scaledLostAmount <= 0) {
-                    $lost = 0;
-                    $remaining = $origAmount;
-                } else {
-                    $lossRatio = min(1.0, (float)$scaledLostAmount / (float)$scaledStartAmount);
-                    $lost = (int)min($origAmount, round($lossRatio * $origAmount));
-                    $remaining = $origAmount - $lost;
-                }
-
-                if ($remaining > 0) {
-                    $unscaledUnitsResult->addUnit($unitObj, $remaining);
-                }
-                if ($lost > 0) {
-                    $unscaledUnitsLost->addUnit($unitObj, $lost);
-                }
-            }
+            [$unscaledUnitsResult, $unscaledUnitsLost] = $this->unscaleFleetUnits(
+                $origFleetResult->unitsStart,
+                $scaledResult?->unitsStart,
+                $scaledResult?->unitsResult,
+                $scaledResult?->unitsLost
+            );
 
             $origFleetResult->unitsResult = $unscaledUnitsResult;
             $origFleetResult->unitsLost = $unscaledUnitsLost;
             $origFleetResult->completelyDestroyed = ($unscaledUnitsResult->getAmount() === 0);
+            $totalDefenderResultFromFleets->addCollection($unscaledUnitsResult);
+            $totalDefenderLostFromFleets->addCollection($unscaledUnitsLost);
             $unscaledDefenderResults[] = $origFleetResult;
         }
         $result->defenderFleetResults = $unscaledDefenderResults;
 
-        // 5. Unscale round statistics and collections
-        foreach ($rounds as $round) {
+        // 5. Unscale round statistics and collections using scaled starting counts (avoids rounding-drift phantom losses)
+        $prevAttackerLosses = new UnitCollection();
+        $prevDefenderLosses = new UnitCollection();
+        $lastRoundIndex = count($rounds) - 1;
+        foreach ($rounds as $index => $round) {
             $round->hitsAttacker = (int)round($round->hitsAttacker * $scaleFactor);
             $round->hitsDefender = (int)round($round->hitsDefender * $scaleFactor);
             $round->absorbedDamageAttacker = (int)round($round->absorbedDamageAttacker * $scaleFactor);
@@ -1078,33 +1041,107 @@ abstract class BattleEngine
             $round->fullStrengthAttacker = (int)round($round->fullStrengthAttacker * $scaleFactor);
             $round->fullStrengthDefender = (int)round($round->fullStrengthDefender * $scaleFactor);
 
-            $round->attackerShips = $this->unscaleUnitCollection($round->attackerShips, $result->attackerUnitsStart, $scaleFactor);
-            $round->defenderShips = $this->unscaleUnitCollection($round->defenderShips, $result->defenderUnitsStart, $scaleFactor);
-            $round->attackerLosses = $this->unscaleUnitCollection($round->attackerLosses, $result->attackerUnitsStart, $scaleFactor);
-            $round->defenderLosses = $this->unscaleUnitCollection($round->defenderLosses, $result->defenderUnitsStart, $scaleFactor);
-            $round->attackerLossesInRound = $this->unscaleUnitCollection($round->attackerLossesInRound, $result->attackerUnitsStart, $scaleFactor);
-            $round->defenderLossesInRound = $this->unscaleUnitCollection($round->defenderLossesInRound, $result->defenderUnitsStart, $scaleFactor);
+            if ($index === $lastRoundIndex) {
+                $round->attackerShips = clone $totalAttackerResultFromFleets;
+                $round->attackerLosses = clone $totalAttackerLostFromFleets;
+                $round->defenderShips = clone $totalDefenderResultFromFleets;
+                $round->defenderLosses = clone $totalDefenderLostFromFleets;
+            } else {
+                [$round->attackerShips, $round->attackerLosses] = $this->unscaleFleetUnits(
+                    $result->attackerUnitsStart,
+                    $scaledAttackerStart,
+                    $round->attackerShips,
+                    $round->attackerLosses
+                );
+                [$round->defenderShips, $round->defenderLosses] = $this->unscaleFleetUnits(
+                    $result->defenderUnitsStart,
+                    $scaledDefenderStart,
+                    $round->defenderShips,
+                    $round->defenderLosses
+                );
+            }
+
+            $round->attackerLossesInRound = $this->computeRoundLossDelta($round->attackerLosses, $prevAttackerLosses);
+            $round->defenderLossesInRound = $this->computeRoundLossDelta($round->defenderLosses, $prevDefenderLosses);
+            $prevAttackerLosses = clone $round->attackerLosses;
+            $prevDefenderLosses = clone $round->defenderLosses;
         }
 
         return $rounds;
     }
 
     /**
-     * Unscale a UnitCollection based on original amounts and scale factor.
+     * Proportionally scale down a UnitCollection by a scale factor (minimum 1 per unit type).
      */
-    private function unscaleUnitCollection(UnitCollection $scaledCollection, UnitCollection $originalStart, float $scaleFactor): UnitCollection
+    private function scaleUnitCollection(UnitCollection $units, float $scaleFactor): UnitCollection
     {
-        $unscaled = new UnitCollection();
-        foreach ($scaledCollection->units as $entry) {
-            $origStartAmount = $originalStart->getAmountByMachineName($entry->unitObject->machine_name);
-            $scaledAmount = $entry->amount;
-            if ($scaledAmount <= 0) {
-                $unscaled->addUnit($entry->unitObject, 0);
+        $scaled = new UnitCollection();
+        foreach ($units->units as $entry) {
+            $scaledAmount = (int)max(1, round($entry->amount / $scaleFactor));
+            $scaled->addUnit($entry->unitObject, $scaledAmount);
+        }
+
+        return $scaled;
+    }
+
+    /**
+     * Unscale surviving and lost units proportionally against the scaled starting counts.
+     *
+     * @return array{0: UnitCollection, 1: UnitCollection} [remaining, lost]
+     */
+    private function unscaleFleetUnits(
+        UnitCollection $origStart,
+        UnitCollection|null $scaledStart,
+        UnitCollection|null $scaledResult,
+        UnitCollection|null $scaledLost
+    ): array {
+        $unscaledResult = new UnitCollection();
+        $unscaledLost = new UnitCollection();
+
+        foreach ($origStart->units as $origEntry) {
+            $origAmount = $origEntry->amount;
+            $unitObj = $origEntry->unitObject;
+            $scaledStartAmount = $scaledStart ? $scaledStart->getAmountByMachineName($unitObj->machine_name) : 0;
+            $scaledResultAmount = $scaledResult ? $scaledResult->getAmountByMachineName($unitObj->machine_name) : 0;
+            $scaledLostAmount = $scaledLost ? $scaledLost->getAmountByMachineName($unitObj->machine_name) : 0;
+
+            if ($scaledStartAmount <= 0 || $scaledResultAmount <= 0) {
+                $lost = $origAmount;
+                $remaining = 0;
+            } elseif ($scaledLostAmount <= 0) {
+                $lost = 0;
+                $remaining = $origAmount;
             } else {
-                $actual = (int)min($origStartAmount, round($scaledAmount * $scaleFactor));
-                $unscaled->addUnit($entry->unitObject, $actual);
+                $lossRatio = min(1.0, (float)$scaledLostAmount / (float)$scaledStartAmount);
+                $lost = (int)min($origAmount, round($lossRatio * $origAmount));
+                $remaining = $origAmount - $lost;
+            }
+
+            if ($remaining > 0) {
+                $unscaledResult->addUnit($unitObj, $remaining);
+            }
+            if ($lost > 0) {
+                $unscaledLost->addUnit($unitObj, $lost);
             }
         }
-        return $unscaled;
+
+        return [$unscaledResult, $unscaledLost];
+    }
+
+    /**
+     * Compute per-round losses as the non-negative delta between consecutive cumulative loss totals.
+     */
+    private function computeRoundLossDelta(UnitCollection $cumulativeLosses, UnitCollection $previousLosses): UnitCollection
+    {
+        $delta = new UnitCollection();
+        foreach ($cumulativeLosses->units as $entry) {
+            $prevAmount = $previousLosses->getAmountByMachineName($entry->unitObject->machine_name);
+            $diff = $entry->amount - $prevAmount;
+            if ($diff > 0) {
+                $delta->addUnit($entry->unitObject, $diff);
+            }
+        }
+
+        return $delta;
     }
 }
