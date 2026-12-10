@@ -550,22 +550,15 @@
                         <div class="btn_blue" onclick="submitForm();">{{ __('t_ingame.galaxy.go') }}</div>
                     </div>
                     <div class="systembuttons">
-                        <a class="btn_blue tooltip phalanxlink btn_system_action" href="javascript:void(0);" title="{{ __('t_ingame.galaxy.system_phalanx') }}" disabled="disabled">
-                            <img alt="" src="/img/icons/1cae570e41fc188133be9d548d6523.gif" class="icon_allianceBonus" style="filter:grayscale(1);"> {{ app()->getLocale() === 'fr' ? 'Phalange' : __('t_ingame.galaxy.system_phalanx') }}
                         <a class="btn_blue tooltip phalanxlink btn_system_action" href="javascript:void(0);" title="{{ __('t_ingame.galaxy.system_phalanx_prerequisite') }}" disabled="disabled">
                             <img alt="" src="/img/icons/1cae570e41fc188133be9d548d6523.gif" class="icon_allianceBonus" style="filter:grayscale(1);"> {{ __('t_ingame.galaxy.system_phalanx_btn') }}
                         </a>
-                        <a class="btn_blue tooltip spysystemlink btn_system_action" disabled="disabled" title="{{ __('t_ingame.galaxy.system_espionage') }}">
                         <a class="btn_blue tooltip spysystemlink btn_system_action" href="javascript:void(0);" data-target-url="{{ route('galaxy.spy-system') }}" disabled="disabled" title="{{ __('t_ingame.galaxy.system_espionage') }}">
                             <img alt="" src="/img/icons/1cae570e41fc188133be9d548d6523.gif" class="icon_allianceBonus" style="filter:grayscale(1);"> {{ __('t_ingame.galaxy.system_espionage') }}
                         </a>
                         <a id="recycleAllDebrisBtn" class="btn_blue tooltip btn_system_action" href="javascript:void(0);" onclick="recycleAllDebrisInSystem();" title="{{ __('t_ingame.galaxy.recycle_all_debris_tooltip') }}">
-                            <img alt="" src="/img/icons/1cae570e41fc188133be9d548d6523.gif" class="icon_allianceBonus" style="filter: hue-rotate(90deg);"> {{ app()->getLocale() === 'fr' ? 'Recycler CDR' : __('t_ingame.galaxy.recycle_all_debris') }}
                             <img alt="" src="/img/icons/1cae570e41fc188133be9d548d6523.gif" class="icon_allianceBonus" style="filter: hue-rotate(90deg);"> {{ __('t_ingame.galaxy.recycle_all_debris_btn') }}
                         </a>
-
-                        <div id="discoverSystemBtn" class="btn_blue tooltip discoverSystemLink btn_system_action" title="{{ __('t_ingame.galaxy.discoveries_tooltip') }}" disabled="disabled">
-                            <div class="disabled"></div>&nbsp;{{ __('t_ingame.galaxy.discoveries') }}
                         <div id="discoverSystemBtn" class="btn_blue tooltip discoverSystemLink btn_system_action" style="cursor: pointer;" title="{{ __('t_ingame.galaxy.discoveries_tooltip') }}" disabled="disabled">
                             <div class="disabled"></div>&nbsp;{{ __('t_ingame.galaxy.discovery_btn') }}
                         </div>
@@ -648,8 +641,8 @@
                     <div class="expeditionDebrisSlotBoxRow">
                         <div class="expeditionDebrisSlotBoxCell cellPosition">16</div>
                         <div class="expeditionDebrisSlotBox" id="galaxyRow16">
-                            <div>
-                                <h3 class="title float_left">{{ __('t_ingame.fleet.deep_space') }}:</h3>
+                            <div class="expeditionSlotTitleWrap">
+                                <h3 class="title">{{ __('t_ingame.fleet.deep_space') }}:</h3>
                                 @php
                                     $depLevel = $expedition_depletion['level'] ?? 0;
                                     $badgeColors = [
@@ -661,8 +654,8 @@
                                     $badge = $badgeColors[$depLevel] ?? $badgeColors[0];
                                 @endphp
                                 <span id="slot16DepletionBadge"
-                                      class="tooltip float_left"
-                                      style="margin-left: 8px; padding: 1px 6px; border-radius: 3px; font-size: 10px; line-height: 14px; font-weight: bold; color: #fff; background-color: {{ $badge['bg'] }}; border: 1px solid rgba(255,255,255,0.2); cursor: help; white-space: nowrap;"
+                                      class="tooltip"
+                                      style="padding: 1px 6px; border-radius: 3px; font-size: 10px; line-height: 14px; font-weight: bold; color: #fff; background-color: {{ $badge['bg'] }}; border: 1px solid rgba(255,255,255,0.2); cursor: help; white-space: nowrap;"
                                       title="{{ $badge['label'] }}"
                                 >
                                     {{ $badge['label'] }}

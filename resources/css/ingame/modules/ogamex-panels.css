@@ -1428,9 +1428,9 @@ header div.slot.ipiHintable,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 4px 6px;
     width: 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
 }
 
 #galaxyHeader .galaxyNavControls {
@@ -1463,10 +1463,11 @@ header div.slot.ipiHintable,
     align-items: center;
     justify-content: flex-end;
     gap: 3px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    flex: 1 1 auto;
     margin-left: auto;
     min-width: 0;
-    overflow: hidden;
+    overflow: visible;
 }
 
 #galaxyHeader .systembuttons .btn_blue,
@@ -3192,7 +3193,101 @@ select.orion-v13-select-sm {
 }
 
 #galaxyContent .galaxyTable {
+    box-sizing: border-box;
+    max-width: 100%;
     overflow: visible;
+}
+
+#galaxyContent .galaxyRow.ctGalaxyHead:not(.headBold) {
+    height: auto !important;
+    min-height: 24px !important;
+    padding: 2px 4px;
+}
+
+#galaxyContent .galaxyRow.ctGalaxyHead:not(.headBold) .span11 {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 2px 8px;
+    min-width: 0;
+    font-size: 10.5px;
+}
+
+#galaxyContent .galaxyRow.ctGalaxyHead:not(.headBold) .filterCell {
+    flex-shrink: 0;
+    padding-right: 0;
+}
+
+#galaxyContent #galaxyRow16.expeditionDebrisSlotBox {
+    align-items: center;
+    gap: 6px;
+}
+
+#galaxyContent #galaxyRow16 > .expeditionSlotTitleWrap {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+    padding: 0 4px;
+}
+
+#galaxyContent #galaxyRow16 > .expeditionSlotTitleWrap .title {
+    float: none;
+    width: auto;
+    max-width: 100%;
+    padding: 0;
+    margin: 0;
+    line-height: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#galaxyContent #galaxyRow16 #slot16DepletionBadge {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#galaxyContent #galaxyRow16 > #expeditionDebrisSlotDebrisContainer {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 34px;
+}
+
+#galaxyContent #galaxyRow16 > #expeditionDebrisSlotActions {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+    gap: 4px;
+}
+
+#galaxyContent #galaxyRow16 > #expeditionDebrisSlotActions > #galaxyExpeditionFleetTemplateContainer {
+    width: auto;
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+#galaxyContent #galaxyRow16 > #expeditionDebrisSlotActions > #galaxyExpeditionFleetTemplateContainer > #expeditionFleetTemplateBtn {
+    width: auto;
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+#galaxyContent #galaxyRow16 > #expeditionDebrisSlotActions #expeditionFleetTemplateBtn > span.expedtionFleetTemplateBtnTitle {
+    max-width: none;
+    flex-basis: auto;
+    white-space: nowrap;
+    word-break: normal;
+}
+
+#galaxyContent #galaxyRow16 > #expeditionDebrisSlotActions > #expeditionbutton,
+#galaxyContent #galaxyRow16 > #expeditionDebrisSlotActions > #sendExpeditionFleetTemplateFleet {
+    float: none;
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 #galaxyContent #galaxyRow16.expeditionDebrisSlotBoxContainer {
