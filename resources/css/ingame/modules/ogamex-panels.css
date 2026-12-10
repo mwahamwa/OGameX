@@ -1419,8 +1419,10 @@ header div.slot.ipiHintable,
     width: 654px;
     height: auto;
     min-height: 24px;
-    padding: 4px 6px;
+    padding: 4px 5px;
     margin: 0 auto 4px;
+    border-left-width: 1px;
+    border-right-width: 1px;
     box-sizing: border-box;
 }
 
@@ -1428,9 +1430,9 @@ header div.slot.ipiHintable,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 4px 6px;
+    gap: 4px;
     width: 100%;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
 }
 
 #galaxyHeader .galaxyNavControls {
@@ -1444,6 +1446,12 @@ header div.slot.ipiHintable,
 #galaxyHeader .galaxyNavControls #system_input,
 #galaxyHeader .galaxyNavControls .btn_blue {
     float: none;
+}
+
+#galaxyHeader .galaxyNavControls #galaxy_input,
+#galaxyHeader .galaxyNavControls #system_input {
+    width: 24px;
+    margin: 0 1px;
 }
 
 #galaxyHeader .galaxyNavControls .btn_blue {
@@ -1462,9 +1470,9 @@ header div.slot.ipiHintable,
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 3px;
+    gap: 2px;
     flex-wrap: wrap;
-    flex: 1 1 auto;
+    flex: 1 1 0%;
     margin-left: auto;
     min-width: 0;
     overflow: visible;
@@ -1480,8 +1488,8 @@ header div.slot.ipiHintable,
     line-height: 16px;
     min-width: 0;
     margin: 0;
-    padding: 0 4px;
-    font-size: 9.5px;
+    padding: 0 3px;
+    font-size: 9px;
     white-space: nowrap;
 }
 
