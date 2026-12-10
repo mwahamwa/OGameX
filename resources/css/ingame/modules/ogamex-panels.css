@@ -1021,7 +1021,8 @@ header div.slot.ipiHintable,
 }
 
 #resourcesbarcomponent .resourceIcon.lithium {
-    background: transparent url("/img/icons/lithium_icon.png") center center no-repeat !important;
+    background: transparent url("/img/icons/lithium_icon.png?v=2") center center / 48px 32px no-repeat !important;
+    border-radius: 3px;
 }
 
 #resourcesbarcomponent:has(.resource_tile.lithium) .resource_tile {
@@ -2231,7 +2232,7 @@ header div.slot.ipiHintable,
     display: inline-block;
     width: 14px;
     height: 14px;
-    background: url("/img/icons/lithium_icon.png") center center / contain no-repeat;
+    background: url("/img/icons/lithium_icon.png?v=2") center center / contain no-repeat;
     vertical-align: middle;
 }
 
