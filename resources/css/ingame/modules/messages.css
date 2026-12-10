@@ -734,9 +734,9 @@
 #newmessagesindicatorcomponent {
     position: absolute;
     width: 129px;
-    height: 45px;
+    height: 40px;
     left: 182px;
-    top: 107px;
+    top: 98px;
     display: flex;
     justify-content: center;
     gap: 4px;
@@ -755,7 +755,7 @@
 #newmessagesindicatorcomponent .chatIndicator {
     background-image: url(/img/icons/9d2a040a90c8eae17d3cd2ee3b54df.png);
     background-repeat: no-repeat;
-    background-position: 0 -118px;
+    background-position: 0 -119px;
     height: 100%;
     width: 50px;
     cursor: pointer;
@@ -769,7 +769,7 @@
 
 #newmessagesindicatorcomponent .chatIndicator.selected,
 #newmessagesindicatorcomponent .chatIndicator:hover {
-    background-position: 0 -162px !important;
+    background-position: 0 -163px !important;
 }
 
 #newmessagesindicatorcomponent .messagesIndicator.new {
@@ -777,7 +777,7 @@
 }
 
 #newmessagesindicatorcomponent .chatIndicator.new {
-    background-position: 0 -205px;
+    background-position: 0 -206px;
 }
 
 #newmessagesindicatorcomponent .chatIndicator .newCount,
