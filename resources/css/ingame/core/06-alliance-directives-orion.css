@@ -4090,10 +4090,10 @@ li.espionageReport a.shareReport, li.espionageReport a.hideReport {
 #notificationbarcomponent {
     position: absolute;
     width: 510px;
-    height: 45px;
+    height: 40px;
     left: 318px;
     right: 0;
-    top: 107px;
+    top: 98px;
 }
 
 #notificationbarcomponent #message-wrapper {
@@ -4104,13 +4104,17 @@ li.espionageReport a.shareReport, li.espionageReport a.hideReport {
 
 #notificationbarcomponent #messages_collapsed {
     font-size: 11px;
-    height: 38px;
+    height: 40px;
     line-height: 17px;
-    margin: 2px 0 0 0;
+    margin: 0;
     overflow: visible;
     text-align: left;
     width: 430px;
-    padding: 3px 0 0 3px;
+    padding: 0 0 0 3px;
+}
+
+#notificationbarcomponent #messages_collapsed #eventboxFilled {
+    padding-top: 3px;
 }
 
 #notificationbarcomponent #messages_collapsed a:link,

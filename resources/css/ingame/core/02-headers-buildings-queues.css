@@ -3340,6 +3340,11 @@ div#buddyinvite {
     padding: 10px;
 }
 
+#chat #planet.shortHeader {
+    margin: 0 auto 4px;
+}
+
+#chat #planet h2,
 #chatcomponent #planet h2 {
     color: #fff;
     font: bold 18px/22px Verdana,Arial,Helvetica,sans-serif;
