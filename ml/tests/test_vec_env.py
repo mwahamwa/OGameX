@@ -782,6 +782,21 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         late_share = float((env.levels[:, 0] >= 25).float().mean().item())
         self.assertGreater(late_share, 0.08)
 
+        # Identical ONNX compared against itself must share combat rollouts (0 Monte Carlo drift)
+        import subprocess
+        onnx_path = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "..", "Modules", "Bots", "resources", "models", "bot_brain.onnx")
+        )
+        if os.path.isfile(onnx_path):
+            bench_py = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "benchmark_ai.py"))
+            proc = subprocess.run(
+                [sys.executable, bench_py, "--onnx", onnx_path, "--compare", onnx_path, "--episodes", "12", "--combat-samples", "40"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("Gate Verdict: REJECT (composite did not improve", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

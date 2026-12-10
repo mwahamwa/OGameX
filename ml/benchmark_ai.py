@@ -406,6 +406,8 @@ def evaluate_onnx_summary(
     episodes: int = 90,
     combat_samples: int = 600,
     include_profiles: bool = True,
+    precomputed_rollouts: list[tuple[list[float], float]] | None = None,
+    native_ffi_flag: bool | None = None,
 ) -> dict[str, Any]:
     random_metrics = eval_economy_policy(lambda _s, r: r.randint(0, MACRO_ACTION_DIM - 1), episodes=episodes)
 
@@ -433,8 +435,13 @@ def evaluate_onnx_summary(
     after_raw_metrics = eval_economy_policy(onnx_raw_policy, episodes=episodes)
     after_masked_metrics = eval_economy_policy(onnx_masked_policy, episodes=episodes)
 
-    battle_ffi = BattleEngineFfi()
-    rollouts = generate_combat_rollouts(battle_ffi, n_samples=combat_samples, seed=99)
+    if precomputed_rollouts is not None:
+        rollouts = precomputed_rollouts
+        native_ffi = bool(native_ffi_flag)
+    else:
+        battle_ffi = BattleEngineFfi()
+        rollouts = generate_combat_rollouts(battle_ffi, n_samples=combat_samples, seed=99)
+        native_ffi = battle_ffi.native_available
     y_true = np.asarray([t for _, t in rollouts], dtype=np.float32)
     y_before = []
     y_after = []
@@ -479,7 +486,7 @@ def evaluate_onnx_summary(
     return {
         "episodes": episodes,
         "combat_samples": combat_samples,
-        "native_ffi": battle_ffi.native_available,
+        "native_ffi": native_ffi,
         "random": random_metrics,
         "untrained": before_metrics,
         "raw": after_raw_metrics,
@@ -510,39 +517,40 @@ def main() -> int:
         print(f"ONNX not found at {args.onnx}")
         return 1
 
+    shared_rollouts: list[tuple[list[float], float]] | None = None
+    shared_native_ffi: bool | None = None
+    if args.compare or args.compare_json:
+        # Pairwise comparison shares one fixed combat rollout batch so Rust thread_rng never fakes improvements
+        battle_ffi = BattleEngineFfi()
+        shared_rollouts = generate_combat_rollouts(battle_ffi, n_samples=args.combat_samples, seed=99)
+        shared_native_ffi = battle_ffi.native_available
+
     try:
         cand = evaluate_onnx_summary(
             args.onnx,
             episodes=args.episodes,
             combat_samples=args.combat_samples,
-            include_profiles=not args.json and not args.compare,
+            include_profiles=not args.json and not args.compare and not args.compare_json,
+            precomputed_rollouts=shared_rollouts,
+            native_ffi_flag=shared_native_ffi,
         )
     except Exception as exc:
         print(f"Unable to run ONNX in Python ({exc}); inspect PHP bot:benchmark-ai.")
         return 1
 
     if args.compare or args.compare_json:
-        import subprocess
-
         base: dict[str, Any] | None = None
         if args.compare and os.path.isfile(args.compare):
             try:
-                raw_json = subprocess.check_output(
-                    [
-                        sys.executable,
-                        os.path.abspath(__file__),
-                        "--onnx",
-                        args.compare,
-                        "--episodes",
-                        str(args.episodes),
-                        "--combat-samples",
-                        str(args.combat_samples),
-                        "--json",
-                    ],
-                    text=True,
+                base = evaluate_onnx_summary(
+                    args.compare,
+                    episodes=args.episodes,
+                    combat_samples=args.combat_samples,
+                    include_profiles=False,
+                    precomputed_rollouts=shared_rollouts,
+                    native_ffi_flag=shared_native_ffi,
                 )
-                base = json.loads(raw_json)
-            except subprocess.CalledProcessError:
+            except Exception:
                 base = None
 
         if base is None and args.compare_json and os.path.isfile(args.compare_json):
