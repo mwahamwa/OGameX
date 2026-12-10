@@ -733,13 +733,13 @@
 
 #newmessagesindicatorcomponent {
     position: absolute;
-    width: 120px;
+    width: 129px;
     height: 45px;
-    left: 190px;
-    right: 0;
+    left: 182px;
     top: 107px;
     display: flex;
     justify-content: center;
+    gap: 4px;
 }
 
 #newmessagesindicatorcomponent .messagesIndicator {
@@ -747,7 +747,7 @@
     background-repeat: no-repeat;
     background-position: 0 1px;
     height: 100%;
-    width: 55px;
+    width: 50px;
     cursor: pointer;
     position: relative;
 }
@@ -755,9 +755,9 @@
 #newmessagesindicatorcomponent .chatIndicator {
     background-image: url(/img/icons/9d2a040a90c8eae17d3cd2ee3b54df.png);
     background-repeat: no-repeat;
-    background-position: 0 -117px;
+    background-position: 0 -118px;
     height: 100%;
-    width: 55px;
+    width: 50px;
     cursor: pointer;
     position: relative;
 }
@@ -769,7 +769,7 @@
 
 #newmessagesindicatorcomponent .chatIndicator.selected,
 #newmessagesindicatorcomponent .chatIndicator:hover {
-    background-position: 0 -161px !important;
+    background-position: 0 -162px !important;
 }
 
 #newmessagesindicatorcomponent .messagesIndicator.new {
@@ -777,7 +777,7 @@
 }
 
 #newmessagesindicatorcomponent .chatIndicator.new {
-    background-position: 0 -204px;
+    background-position: 0 -205px;
 }
 
 #newmessagesindicatorcomponent .chatIndicator .newCount,
@@ -795,7 +795,7 @@
     display: flex;
     justify-content: center;
     align-items: center;
-    right: 6px;
+    right: 2px;
     top: 4px;
     font-size: 10px;
 }

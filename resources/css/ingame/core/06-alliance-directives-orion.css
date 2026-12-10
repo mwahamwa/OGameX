@@ -1896,8 +1896,8 @@ message-footer-details .msg_action_link {
 
 
 
-#messages {
-    margin: 7px;
+body#messages {
+    margin: 0;
 }
 
 #messages .noEntry {
