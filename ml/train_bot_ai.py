@@ -53,8 +53,22 @@ class ResBlock(nn.Module):
         return F.silu(x + 0.5 * h)
 
 
+class ZeroInitResBlock(nn.Module):
+    """Identity-preserving residual block (alpha=0 at init) for seamless warm-start capacity expansion."""
+
+    def __init__(self, dim: int) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(dim, dim)
+        self.fc2 = nn.Linear(dim, dim)
+        self.alpha = nn.Parameter(torch.zeros(1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.fc2(F.silu(self.fc1(x)))
+        return x + self.alpha * h
+
+
 class BotBrainNetV4(nn.Module):
-    """Deep Residual Multi-Head Empire Brain exporting 4 ONNX outputs."""
+    """Deep Residual Multi-Head Empire Brain (v8: decoupled Critic + 2-block Raid Tower) exporting 4 ONNX outputs."""
 
     def __init__(self, hidden_dim: int = 256, num_blocks: int = 3) -> None:
         super().__init__()
@@ -81,11 +95,14 @@ class BotBrainNetV4(nn.Module):
             nn.Linear(64, STRATEGY_DIM),
             nn.Sigmoid(),
         )
-        # Value critic used only during PPO training
+        # Decoupled Value Critic used only during PPO training (reads raw x directly; zero actor gradient interference)
+        critic_dim = min(256, max(64, hidden_dim))
         self.value_head = nn.Sequential(
-            nn.Linear(hidden_dim, 128),
+            nn.Linear(FEATURE_DIM, critic_dim),
             nn.SiLU(),
-            nn.Linear(128, 1),
+            ResBlock(critic_dim),
+            ResBlock(critic_dim),
+            nn.Linear(critic_dim, 1),
         )
 
         # Tactical raid tower reads 18 pure combat-invariant target + attacker tech/fleet/fuel/distance features:
@@ -98,6 +115,7 @@ class BotBrainNetV4(nn.Module):
             nn.SiLU(),
         )
         self.raid_block = ResBlock(raid_hid)
+        self.raid_block2 = ZeroInitResBlock(raid_hid)
         self.raid_out = nn.Sequential(
             nn.Linear(raid_hid, 64),
             nn.SiLU(),
@@ -115,20 +133,20 @@ class BotBrainNetV4(nn.Module):
         self, x: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         h = self.macro_blocks(self.macro_stem(x))
-        tac = self.raid_block(self.raid_stem(self._slice_tactical(x)))
+        tac = self.raid_block2(self.raid_block(self.raid_stem(self._slice_tactical(x))))
         return (
             self.macro_head(h),
             self.raid_out(tac),
             self.batch_scale_head(h),
             self.strategy_head(h.detach()),
-            self.value_head(h).squeeze(-1),
+            self.value_head(x).squeeze(-1),
         )
 
     def forward(
         self, x: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         h = self.macro_blocks(self.macro_stem(x))
-        tac = self.raid_block(self.raid_stem(self._slice_tactical(x)))
+        tac = self.raid_block2(self.raid_block(self.raid_stem(self._slice_tactical(x))))
         return (
             self.macro_head(h),
             self.raid_out(tac),
@@ -160,7 +178,7 @@ def _resolve_bot_ai_version() -> str:
                     return match.group(1)
         except OSError:
             pass
-    return "v7"
+    return "v8"
 
 
 BOT_AI_VERSION = _resolve_bot_ai_version()
@@ -517,6 +535,66 @@ def _eval_ema_macro_score(
     return score, tech_pct
 
 
+def _load_compatible_state_dict(
+    model: BotBrainNetV4,
+    loaded_sd: dict[str, torch.Tensor],
+) -> tuple[int, int]:
+    """Load all shape-compatible weights (enables seamless v7 -> v8 warm-start with zero-init extensions)."""
+    cur_sd = model.state_dict()
+    matched: dict[str, torch.Tensor] = {}
+    for k, v in loaded_sd.items():
+        if k in cur_sd and cur_sd[k].shape == v.shape:
+            matched[k] = v
+    model.load_state_dict(matched, strict=False)
+    return len(matched), len(cur_sd)
+
+
+def _compute_raid_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Sync-free MSE + Pairwise Margin Ranking loss to sharpen Frigo > Neutral > Bunker ordering."""
+    mse = F.mse_loss(pred, target)
+    n = pred.shape[0]
+    if n < 4:
+        return mse
+    perm = torch.randperm(n, device=pred.device)
+    dy = target - target[perm]
+    dp = pred - pred[perm]
+    sig = (dy.abs() > 0.15).float()
+    rank_loss = (F.relu(0.08 - torch.sign(dy) * dp) * sig).sum() / sig.sum().clamp(min=1.0)
+    return 0.92 * mse + 0.08 * rank_loss
+
+
+@torch.no_grad()
+def _eval_gate_vec_score(
+    model: BotBrainNetV4,
+    candidate_state: dict[str, torch.Tensor],
+    raid_prefixes: tuple[str, ...],
+    val_states: list[SimPlanetState],
+    device: torch.device,
+    horizon: int = 24,
+    seed: int = 777,
+) -> float:
+    """Ultra-fast GPU-vectorized 4-tier holdout Gate evaluation (~20ms for 360 worlds, disjoint from final Gate)."""
+    live_backup = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
+    was_training = model.training
+    model.load_state_dict(candidate_state, strict=False)
+    model.eval()
+    gen = torch.Generator(device=device)
+    gen.manual_seed(seed)
+    env = TorchOGameVecEnv.from_sim_states(val_states, device=device)
+    total_rew = torch.zeros(env.batch_size, dtype=torch.float32, device=device)
+    use_bf16 = _supports_bf16_autocast(device)
+    for _ in range(horizon):
+        feats, masks, _, _, step_ctx = env.observe_step(include_strategy_targets=False)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            logits_raw, _, _, pred_st_raw = model(feats)
+        acts = torch.argmax(logits_raw.float().masked_fill(~masks, -1e9), dim=1)
+        total_rew += env.step(acts, strategy_actions=pred_st_raw.float(), generator=gen, precomputed=step_ctx)
+    model.load_state_dict(live_backup, strict=False)
+    if was_training:
+        model.train()
+    return float(total_rew.mean().item())
+
+
 def _eval_gate_slice_score(
     model: BotBrainNetV4,
     candidate_state: dict[str, torch.Tensor],
@@ -560,16 +638,16 @@ def warmup_critic(
     model: BotBrainNetV4,
     device: torch.device,
     seed: int,
-    batch_envs: int = 4096,
-    horizon: int = 24,
-    epochs: int = 5,
-    lr: float = 2e-3,
+    batch_envs: int = 8192,
+    horizon: int = 32,
+    epochs: int = 12,
+    lr: float = 3e-3,
     gamma: float = 0.97,
 ) -> None:
-    """Warm up value_head only under frozen policy before PPO updates."""
+    """Warm up decoupled value_head only under frozen policy before PPO updates."""
     gen = torch.Generator(device=device)
     gen.manual_seed(seed)
-    vec_env = TorchOGameVecEnv.random_curriculum(min(4096, batch_envs), device=device, generator=gen)
+    vec_env = TorchOGameVecEnv.random_curriculum(min(8192, batch_envs), device=device, generator=gen)
     obs_buf: list[torch.Tensor] = []
     rew_buf: list[torch.Tensor] = []
     model.eval()
@@ -582,7 +660,7 @@ def warmup_critic(
             ).sample()
             obs_buf.append(feats_t)
             rew_buf.append(vec_env.step(acts, generator=gen, precomputed=step_ctx))
-        _, _, _, _, next_v = model.forward_with_value(vec_env.to_features())
+        next_v = model.value_head(vec_env.to_features()).squeeze(-1)
 
     returns = []
     running_v = next_v
@@ -595,13 +673,13 @@ def warmup_critic(
     w_ret = torch.cat(returns, dim=0)
     critic_opt = torch.optim.AdamW(list(model.value_head.parameters()), lr=lr, weight_decay=1e-4)
     n_w = w_obs.size(0)
-    mb = min(8192, n_w)
+    mb = min(16384, n_w)
     model.train()
     for _ in range(max(1, epochs)):
         perm = torch.randperm(n_w, device=device)
         for start in range(0, n_w, mb):
             idx = perm[start : start + mb]
-            _, _, _, _, vals = model.forward_with_value(w_obs[idx])
+            vals = model.value_head(w_obs[idx]).squeeze(-1)
             v_loss = F.smooth_l1_loss(vals, w_ret[idx], beta=2.5)
             critic_opt.zero_grad(set_to_none=True)
             v_loss.backward()
@@ -767,11 +845,9 @@ def collect_expert_iteration_data(
 
     em, ec, ed = b_env.hourly_prod()
     end_prod = em + 1.5 * ec + 2.5 * ed
-    end_tech = b_env.techs.float().sum(dim=1)
     scores = (
         total_rew
-        + 0.15 * torch.log1p((end_prod - start_prod).clamp(min=0.0) / 1000.0)
-        + 0.14 * (end_tech - start_tech).clamp(min=0.0)
+        + 0.05 * torch.log1p((end_prod - start_prod).clamp(min=0.0) / 1000.0)
     ).view(n_worlds, k)
 
     greedy_scores = scores[:, 0]
@@ -803,11 +879,13 @@ def collect_expert_iteration_data(
         top_idx = torch.topk(adv_vals[world_ids], 1024).indices
         world_ids = world_ids[top_idx]
     win_flat = world_ids * k + best_branch[world_ids]
+    win_weights = (1.0 + 0.8 * adv_vals[world_ids]).clamp(0.5, 3.0)
 
     t_feats = torch.cat([f[win_flat] for f in feats_steps], dim=0)
     t_acts = torch.cat([a[win_flat] for a in acts_steps], dim=0)
     t_bs = torch.cat([b[win_flat] for b in bs_steps], dim=0)
     t_st = torch.cat([s[win_flat] for s in st_steps], dim=0)
+    t_w = win_weights.repeat(len(feats_steps))
     if was_training:
         model.train()
 
@@ -819,7 +897,7 @@ def collect_expert_iteration_data(
             t_bs,
             t_st,
             torch.ones((n_ex, 1), dtype=torch.float32, device=device),
-            torch.ones((n_ex,), dtype=torch.float32, device=device),
+            t_w,
         )
         return tensors, win_worlds, mean_adv
 
@@ -932,11 +1010,24 @@ def train_and_export(args: argparse.Namespace) -> None:
     if init_ckpt and os.path.isfile(init_ckpt):
         try:
             loaded_sd = torch.load(init_ckpt, map_location=device, weights_only=True)
-            model.load_state_dict(loaded_sd, strict=True)
-            warm_started = True
-            print(f"[BotAI {ver}] Warm-started model weights from checkpoint: {init_ckpt}")
+            matched_n, total_n = _load_compatible_state_dict(model, loaded_sd)
+            if matched_n >= 16:
+                warm_started = True
+                print(
+                    f"[BotAI {ver}] Warm-started model weights from checkpoint: {init_ckpt} "
+                    f"({matched_n}/{total_n} tensors matched)"
+                )
+            else:
+                print(f"[BotAI {ver}] Warm-start skipped (too few compatible tensors: {matched_n}/{total_n}).")
         except Exception as exc:
             print(f"[BotAI {ver}] Warm-start skipped ({exc}); using fresh random initialization.")
+    ref_model: BotBrainNetV4 | None = None
+    if warm_started:
+        ref_model = BotBrainNetV4(hidden_dim=args.hidden_dim, num_blocks=args.num_blocks).to(device)
+        ref_model.load_state_dict(model.state_dict(), strict=True)
+        ref_model.eval()
+        for p in ref_model.parameters():
+            p.requires_grad_(False)
     ppo_forward_with_value = _try_compile_forward_with_value(model, device)
     total_params = sum(p.numel() for p in model.parameters())
     print(f"[BotAI {ver}] Model params: {total_params:,} (hidden={args.hidden_dim}, blocks={args.num_blocks}, warm_start={warm_started})")
@@ -946,13 +1037,14 @@ def train_and_export(args: argparse.Namespace) -> None:
         + list(model.macro_blocks.parameters())
         + list(model.macro_head.parameters())
         + list(model.batch_scale_head.parameters())
-        + list(model.value_head.parameters())
     )
+    critic_params = list(model.value_head.parameters())
     strat_params = list(model.strategy_head.parameters())
     macro_params = macro_core_params + strat_params
     raid_params = (
         list(model.raid_stem.parameters())
         + list(model.raid_block.parameters())
+        + list(model.raid_block2.parameters())
         + list(model.raid_out.parameters())
     )
 
@@ -968,15 +1060,20 @@ def train_and_export(args: argparse.Namespace) -> None:
     print(f"[BotAI {ver}] BattleEngineFfi native={battle_ffi.native_available}, pass-1 combat rollouts={args.sim_battles}...")
     base_sim_rollouts = generate_combat_rollouts(battle_ffi, n_samples=args.sim_battles, seed=args.seed)
 
-    raid_prefixes = ("raid_stem.", "raid_block.", "raid_out.")
+    raid_prefixes = ("raid_stem.", "raid_block", "raid_out.")
     raid_val_real = [r for i, r in enumerate(raid_data) if i % 10 == 0][:200]
     raid_train_real = [r for i, r in enumerate(raid_data) if not (i % 10 == 0 and i // 10 < 200)]
     raid_val_sim = generate_combat_rollouts(battle_ffi, n_samples=1000, seed=args.seed + 77777)
     raid_val = raid_val_sim + raid_val_real
     print(f"[BotAI {ver}] Raid split: train_real={len(raid_train_real)} | val_holdout={len(raid_val)}")
 
+    from benchmark_ai import build_gate_states
+
+    val_gate_states = build_gate_states(episodes=360 if rl_episodes_pass >= 10 else 72, seed=777)
     best_score = -1e9
+    best_val_gate_score = -1e9
     best_gate_score = -1e9
+    best_val_gate_state: dict[str, torch.Tensor] | None = None
     best_gate_macro_state: dict[str, torch.Tensor] | None = None
     best_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=True)
     ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
@@ -989,17 +1086,23 @@ def train_and_export(args: argparse.Namespace) -> None:
     gate_eps = 108 if rl_episodes_pass >= 10 else 36
     if warm_started:
         init_val_r, init_tech = evaluate_vec_rollout_score(model, device)
+        init_val_gate_r = _eval_gate_vec_score(
+            model, best_macro_state, raid_prefixes, val_gate_states, device
+        )
         init_gate_r = _eval_gate_slice_score(
             model, best_macro_state, raid_prefixes, device, episodes=gate_eps
         )
         init_raid_mse = eval_raid_mse(model, raid_val, device)
         best_score = init_val_r
+        best_val_gate_score = init_val_gate_r
+        best_val_gate_state = {k: v.detach().cpu().clone() for k, v in best_macro_state.items()}
         best_gate_score = init_gate_r
         best_gate_macro_state = {k: v.detach().cpu().clone() for k, v in best_macro_state.items()}
         best_raid_mse = init_raid_mse
         print(
             f"[BotAI {ver}] Warm-start baseline floor: 24-step_reward={init_val_r:.4f} "
-            f"(tech={init_tech:.1f}%) | gate_slice={init_gate_r:.4f} | raid_val_mse={init_raid_mse:.4f}"
+            f"(tech={init_tech:.1f}%) | val_gate={init_val_gate_r:.4f} | gate_slice={init_gate_r:.4f} "
+            f"| raid_val_mse={init_raid_mse:.4f}"
         )
     cumulative_ppo_steps = 0
     total_t0 = time.monotonic()
@@ -1054,7 +1157,7 @@ def train_and_export(args: argparse.Namespace) -> None:
             print(f"  [Pass 1 BC Baseline Eval] 24-step_reward={bc_val_r:.4f} | tech_share={bc_tech:.1f}%")
             best_score = bc_val_r
             best_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=True)
-            warmup_critic(model, device, seed=args.seed + 1049, batch_envs=rl_batch_envs, horizon=24, epochs=5, lr=2e-3)
+            warmup_critic(model, device, seed=args.seed + 1049, batch_envs=rl_batch_envs, horizon=32, epochs=12, lr=3e-3)
 
             replay_tensors = real_replay_tensors
             replay_coef = 0.01
@@ -1119,7 +1222,7 @@ def train_and_export(args: argparse.Namespace) -> None:
                     f"| expert_rows={n_exp_rows:,} | dagger_anchor={n_dag_rows:,} (dis={dis:,}) "
                     f"| inline_replay={int(replay_tensors[0].shape[0]):,} (coef={replay_coef:.3f})"
                 )
-            warmup_critic(model, device, seed=args.seed + pass_idx * 4049, batch_envs=rl_batch_envs, horizon=24, epochs=5, lr=2e-3)
+            warmup_critic(model, device, seed=args.seed + pass_idx * 4049, batch_envs=rl_batch_envs, horizon=32, epochs=12, lr=3e-3)
 
         rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w = replay_tensors
         n_rep = rep_x.shape[0]
@@ -1146,7 +1249,7 @@ def train_and_export(args: argparse.Namespace) -> None:
         ry = torch.tensor([r[1] for r in pass_raid_data], dtype=torch.float32, device=device).unsqueeze(-1)
         n_raid = rx.shape[0]
         raid_steps = max(1, (n_raid + raid_batch - 1) // raid_batch)
-        raid_lr = pass_lr * (1.5 if raid_batch >= 2048 else 1.0)
+        raid_lr = pass_lr * (0.45 if warm_started else (1.5 if raid_batch >= 2048 else 1.0))
         raid_opt = torch.optim.AdamW(raid_params, lr=raid_lr, weight_decay=1e-4)
         raid_sched = torch.optim.lr_scheduler.CosineAnnealingLR(raid_opt, T_max=max(1, raid_epochs_pass), eta_min=raid_lr * 0.1)
 
@@ -1161,9 +1264,10 @@ def train_and_export(args: argparse.Namespace) -> None:
                 idx = perm_r[start : start + raid_batch]
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                     _, r_pred_raw, _, _ = model(rx[idx])
-                loss = F.mse_loss(r_pred_raw.float(), ry[idx])
+                loss = _compute_raid_loss(r_pred_raw.float(), ry[idx])
                 raid_opt.zero_grad(set_to_none=True)
                 loss.backward()
+                torch.nn.utils.clip_grad_norm_(raid_params, 2.0)
                 raid_opt.step()
                 total_loss += float(loss.item())
             raid_sched.step()
@@ -1181,7 +1285,7 @@ def train_and_export(args: argparse.Namespace) -> None:
             }
         print(f"  [Pass {pass_idx} Raid Holdout] val_mse={raid_val_mse:.4f} | best_val_mse={best_raid_mse:.4f}")
 
-        # Stage B: GPU-Vectorized Masked PPO-clip + GAE optimization
+        # Stage B: GPU-Vectorized Masked PPO-clip + GAE optimization (decoupled Actor & Critic optimizers)
         ppo_batch_scale = min(1.8 if warm_started else 2.8, math.sqrt(max(1.0, rl_mb_size / 8192.0)))
         ppo_lr = args.lr * (0.18 if pass_idx == 1 else (0.11 if pass_idx == 2 else (0.06 if pass_idx == 3 else 0.035))) * ppo_batch_scale
         ppo_opt = torch.optim.AdamW(macro_core_params, lr=ppo_lr, weight_decay=1e-4)
@@ -1189,6 +1293,12 @@ def train_and_export(args: argparse.Namespace) -> None:
             ppo_opt,
             T_max=max(1, rl_episodes_pass),
             eta_min=ppo_lr * 0.15,
+        )
+        critic_opt = torch.optim.AdamW(critic_params, lr=ppo_lr * 3.0, weight_decay=1e-4)
+        critic_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            critic_opt,
+            T_max=max(1, rl_episodes_pass),
+            eta_min=ppo_lr * 0.45,
         )
         strat_opt = torch.optim.AdamW(strat_params, lr=ppo_lr, weight_decay=1e-4)
         strat_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -1208,6 +1318,8 @@ def train_and_export(args: argparse.Namespace) -> None:
             else ((0.014, 0.004) if pass_idx == 2 else ((0.006, 0.0015) if pass_idx == 3 else (0.004, 0.001)))
         )
         ent_start, ent_end = ent_base_start * ent_scale, ent_base_end * ent_scale
+        kl_coef = (0.025 if pass_idx == 1 else (0.015 if pass_idx == 2 else (0.008 if pass_idx == 3 else 0.004))) if ref_model is not None else 0.0
+        hinge_coef = 0.04 if warm_started else 0.08
 
         if device.type == "cuda":
             torch.cuda.synchronize()
@@ -1303,7 +1415,7 @@ def train_and_export(args: argparse.Namespace) -> None:
             b_ret = returns.reshape(-1)
 
             entropy_coef = ent_start - (ent_start - ent_end) * (rl_ep / max(1, rl_episodes_pass - 1))
-            st_sup_coef = 0.06 if pass_idx == 1 else 0.02
+            st_sup_coef = 0.14 if pass_idx == 1 else 0.08
             model.train()
             n_total = b_obs.size(0)
             pass_ppo_steps += n_total
@@ -1349,13 +1461,22 @@ def train_and_export(args: argparse.Namespace) -> None:
                     inv_count = inv_mask.float().sum().clamp(min=1.0)
                     invalid_hinge = (F.relu(logits - (valid_max - 2.8)) * inv_mask.float()).sum() / inv_count
                     logit_reg = 4e-4 * (F.relu(logits - 7.5).pow(2) + F.relu(-7.5 - logits).pow(2)).mean()
+                    kl_loss = torch.zeros((), dtype=torch.float32, device=device)
+                    if ref_model is not None and kl_coef > 0.0:
+                        with torch.no_grad():
+                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                ref_logits_mb, _, _, _ = ref_model(b_obs[idx])
+                            ref_lp = F.log_softmax(ref_logits_mb.float().masked_fill(inv_mask, -1e9), dim=-1)
+                            ref_p = ref_lp.exp()
+                        kl_loss = (ref_p * torch.where(ref_p > 0.0, ref_lp - log_probs, 0.0)).sum(dim=-1).mean()
                     loss = (
                         policy_loss
                         + 0.35 * st_policy_loss
                         + 0.5 * value_loss
                         + aux_loss
                         - entropy_coef * entropy
-                        + 0.18 * invalid_hinge
+                        + hinge_coef * invalid_hinge
+                        + kl_coef * kl_loss
                         + logit_reg
                     )
 
@@ -1373,14 +1494,18 @@ def train_and_export(args: argparse.Namespace) -> None:
                         )
 
                     ppo_opt.zero_grad(set_to_none=True)
+                    critic_opt.zero_grad(set_to_none=True)
                     strat_opt.zero_grad(set_to_none=True)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(macro_core_params, 1.0)
+                    torch.nn.utils.clip_grad_norm_(critic_params, 1.0)
                     torch.nn.utils.clip_grad_norm_(strat_params, 1.0)
                     ppo_opt.step()
+                    critic_opt.step()
                     strat_opt.step()
 
             ppo_sched.step()
+            critic_sched.step()
             strat_sched.step()
             _update_ema_state(ema_macro_state, model, decay=0.88)
 
@@ -1388,14 +1513,19 @@ def train_and_export(args: argparse.Namespace) -> None:
             if evaluated_last:
                 mean_r = torch.stack(rew_buf).mean().item()
                 ema_r, ema_tech = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=7777)
+                val_gate_r = _eval_gate_vec_score(model, ema_macro_state, raid_prefixes, val_gate_states, device)
                 tag = ""
                 if ema_r >= best_score:
                     best_score = ema_r
                     best_macro_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
                     tag = " [NEW BEST]"
+                if val_gate_r >= best_val_gate_score:
+                    best_val_gate_score = val_gate_r
+                    best_val_gate_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
+                    tag += " [PEAK VAL-GATE]"
                 print(
                     f"  [Pass {pass_idx} PPO {rl_ep + 1}/{rl_episodes_pass}] step_r={mean_r:.4f} "
-                    f"| ema_24r={ema_r:.4f} tech={ema_tech:.1f}%{tag} cum={cumulative_ppo_steps:,}"
+                    f"| ema_24r={ema_r:.4f} val_gate={val_gate_r:.4f} tech={ema_tech:.1f}%{tag} cum={cumulative_ppo_steps:,}"
                 )
 
         if device.type == "cuda":
@@ -1407,22 +1537,37 @@ def train_and_export(args: argparse.Namespace) -> None:
         if pass_ppo_steps > 0:
             if not evaluated_last:
                 val_reward, val_tech_pct = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=7777)
-                print(f"[Pass {pass_idx} Eval] ema_24-step_reward={val_reward:.4f} | tech_share={val_tech_pct:.1f}%")
+                val_gate_r = _eval_gate_vec_score(model, ema_macro_state, raid_prefixes, val_gate_states, device)
+                print(
+                    f"[Pass {pass_idx} Eval] ema_24-step_reward={val_reward:.4f} "
+                    f"| val_gate={val_gate_r:.4f} | tech_share={val_tech_pct:.1f}%"
+                )
                 if val_reward >= best_score:
                     best_score = val_reward
                     best_macro_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
-            pass_gate_r = _eval_gate_slice_score(model, best_macro_state, raid_prefixes, device, episodes=gate_eps)
-            ema_gate_r = _eval_gate_slice_score(model, ema_macro_state, raid_prefixes, device, episodes=gate_eps)
-            pick_state = ema_macro_state if ema_gate_r > pass_gate_r else best_macro_state
-            pick_gate_r = max(pass_gate_r, ema_gate_r)
+                if val_gate_r >= best_val_gate_score:
+                    best_val_gate_score = val_gate_r
+                    best_val_gate_state = {k: v.detach().cpu().clone() for k, v in ema_macro_state.items()}
+            candidates: list[tuple[str, dict[str, torch.Tensor]]] = [
+                ("best_ema", best_macro_state),
+                ("end_ema", ema_macro_state),
+            ]
+            if best_val_gate_state is not None:
+                candidates.append(("peak_val", best_val_gate_state))
+            scored = [
+                (name, st, _eval_gate_slice_score(model, st, raid_prefixes, device, episodes=gate_eps))
+                for name, st in candidates
+            ]
+            pick_name, pick_state, pick_gate_r = max(scored, key=lambda item: item[2])
             gate_tag = ""
             if pick_gate_r >= best_gate_score:
                 best_gate_score = pick_gate_r
                 best_gate_macro_state = {k: v.detach().cpu().clone() for k, v in pick_state.items()}
-                gate_tag = " [BEST GATE]"
-            print(
-                f"[Pass {pass_idx} Gate-{gate_eps}] best_ema={pass_gate_r:.4f} | end_ema={ema_gate_r:.4f}{gate_tag}"
-            )
+                if ref_model is not None:
+                    ref_model.load_state_dict(best_gate_macro_state, strict=False)
+                gate_tag = f" [BEST GATE: {pick_name}]"
+            scores_str = " | ".join(f"{n}={sc:.4f}" for n, _, sc in scored)
+            print(f"[Pass {pass_idx} Gate-{gate_eps}] {scores_str}{gate_tag}")
         del rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w
 
     final_macro_state = best_gate_macro_state if best_gate_macro_state is not None else best_macro_state

@@ -260,60 +260,89 @@ class TorchOGameVecEnv:
         r0 = torch.rand(b, **kw)
         r1 = torch.rand(b, **kw)
         r2 = torch.rand(b, **kw)
-        # Scale mines smoothly inside each tier's floor..cap range
-        tier_floor = torch.where(tier == 0, 0, torch.where(tier == 1, 6, torch.where(tier == 2, 16, 25)))
-        tier_cap = torch.where(tier == 0, 8, torch.where(tier == 1, 18, torch.where(tier == 2, 28, 35)))
+        # Scale mines smoothly inside each tier's floor..cap range (matching live & Gate progression)
+        tier_floor = torch.where(tier == 0, 0, torch.where(tier == 1, 8, torch.where(tier == 2, 20, 28)))
+        tier_cap = torch.where(tier == 0, 9, torch.where(tier == 1, 21, torch.where(tier == 2, 32, 36)))
         span = (tier_cap - tier_floor).clamp(min=1).float()
         levels[:, 0] = (tier_floor + (r0 * span).long()).clamp(min=0)
         levels[:, 1] = ((tier_floor.float() * 0.85).long() + (r1 * span * 0.9).long()).clamp(min=0)
         levels[:, 2] = ((tier_floor.float() * 0.70).long() + (r2 * span * 0.8).long()).clamp(min=0)
-        levels[:, 3] = (torch.rand(b, **kw) * (tier_cap.float() + 2.0)).long().clamp(min=1)
-        # Introduce occasional 0-solar planets in fresh tier for energy safety learning
-        zero_solar = (tier == 0) & (torch.rand(b, **kw) < 0.25)
+
+        # Correlate solar & fusion power with mines so ~80% start energy-healthy and ~20% test recovery
+        sol_offset = torch.randint(-1, 5, (b,), **kw)
+        sol_correlated = (levels[:, 0] + sol_offset).clamp(min=1, max=35)
+        # On tier 3, half the planets test the mid-solar + high-fusion transition strategy
+        fusion_transition = (tier == 3) & (torch.rand(b, **kw) < 0.50)
+        sol_fusion_mode = torch.randint(18, 26, (b,), **kw)
+        levels[:, 3] = torch.where(fusion_transition, sol_fusion_mode, sol_correlated)
+        # Inject controlled ~15% energy deficit across all tiers + occasional 0-solar starters for safety learning
+        energy_stress = torch.rand(b, **kw) < 0.14
+        levels[:, 3] = torch.where(energy_stress, (levels[:, 3] - torch.randint(3, 7, (b,), **kw)).clamp(min=1), levels[:, 3])
+        zero_solar = (tier == 0) & (torch.rand(b, **kw) < 0.15)
         levels[:, 3] = torch.where(zero_solar, 0, levels[:, 3])
-        levels[:, 4] = torch.where(tier >= 2, torch.randint(0, 14, (b,), **kw), 0)
+        levels[:, 4] = torch.where(
+            tier == 3,
+            torch.randint(12, 19, (b,), **kw),
+            torch.where(
+                tier == 2,
+                torch.randint(7, 16, (b,), **kw),
+                torch.where(tier == 1, torch.randint(0, 7, (b,), **kw), 0),
+            ),
+        )
         for st_col in (5, 6, 7):
             levels[:, st_col] = torch.where(
                 tier == 3,
-                torch.randint(6, 13, (b,), **kw),
-                torch.where(tier >= 1, torch.randint(0, 8, (b,), **kw), torch.randint(0, 2, (b,), **kw)),
+                torch.randint(8, 15, (b,), **kw),
+                torch.where(
+                    tier == 2,
+                    torch.randint(6, 13, (b,), **kw),
+                    torch.where(tier == 1, torch.randint(2, 7, (b,), **kw), torch.randint(0, 3, (b,), **kw)),
+                ),
             )
+        fac_floor = torch.where(tier == 0, 0, torch.where(tier == 1, 4, torch.where(tier == 2, 8, 10)))
+        fac_cap = torch.where(tier == 0, 5, torch.where(tier == 1, 11, torch.where(tier == 2, 14, 16)))
+        fac_span = (fac_cap - fac_floor).clamp(min=1).float()
         for fac_col in (8, 9, 10):
-            levels[:, fac_col] = (torch.rand(b, **kw) * (tier_cap.float() * 0.55 + 1.0)).long()
-        levels[:, 8] = torch.where(tier == 3, levels[:, 8].clamp(min=10), levels[:, 8])
-        levels[:, 11] = torch.where(tier == 3, torch.randint(1, 6, (b,), **kw), torch.where(tier == 2, torch.randint(0, 3, (b,), **kw), 0))
-        levels[:, 12] = torch.where((tier == 3) & (~is_moon), torch.randint(0, 5, (b,), **kw), 0)
+            levels[:, fac_col] = fac_floor + (torch.rand(b, **kw) * fac_span).long()
+        levels[:, 8] = torch.where(tier >= 2, levels[:, 8].clamp(min=10), levels[:, 8])
+        levels[:, 11] = torch.where(tier == 3, torch.randint(3, 7, (b,), **kw), torch.where(tier == 2, torch.randint(1, 5, (b,), **kw), torch.where(tier == 1, torch.randint(0, 3, (b,), **kw), 0)))
+        levels[:, 12] = torch.where((tier == 3) & (~is_moon), torch.randint(1, 5, (b,), **kw), torch.where((tier == 2) & (~is_moon), torch.randint(0, 4, (b,), **kw), 0))
 
         techs = torch.zeros((b, len(TECH_NAMES)), dtype=torch.long, device=device)
-        tech_cap = torch.where(tier == 0, 4, torch.where(tier == 1, 9, torch.where(tier == 2, 14, 22)))
+        tech_floor = torch.where(tier == 0, 0, torch.where(tier == 1, 2, torch.where(tier == 2, 7, 11)))
+        tech_cap = torch.where(tier == 0, 5, torch.where(tier == 1, 10, torch.where(tier == 2, 16, 21)))
+        tech_span = (tech_cap - tech_floor).clamp(min=1).float()
         for t_idx in range(len(TECH_NAMES)):
-            techs[:, t_idx] = (torch.rand(b, **kw) * tech_cap.float()).long()
+            techs[:, t_idx] = tech_floor + (torch.rand(b, **kw) * tech_span).long()
         # Ensure late-game tight planets commonly meet terraformer & nano tech prerequisites (energy>=12, comp>=10)
-        techs[:, 1] = torch.where(tier == 3, techs[:, 1].clamp(min=12), techs[:, 1])
-        techs[:, 3] = torch.where(tier == 3, techs[:, 3].clamp(min=10), techs[:, 3])
-        techs[:, 14] = torch.where(tier >= 2, torch.randint(0, 5, (b,), **kw), 0)
+        techs[:, 1] = torch.where(tier == 3, techs[:, 1].clamp(min=13), techs[:, 1])
+        techs[:, 3] = torch.where(tier == 3, techs[:, 3].clamp(min=12), techs[:, 3])
+        techs[:, 14] = torch.where(tier == 3, torch.randint(3, 8, (b,), **kw), torch.where(tier == 2, torch.randint(1, 5, (b,), **kw), 0))
 
-        bqueue_fill = torch.randint(0, 2, (b,), **kw)
+        bqueue_fill = torch.where(torch.rand(b, **kw) < 0.70, 0, torch.randint(1, 3, (b,), **kw))
         used_base = levels[:, :12].sum(dim=1) + bqueue_fill
-        tight_late = (tier == 3) & (~is_moon) & (torch.rand(b, **kw) < 0.50)
-        tight_fields = used_base + torch.randint(1, 7, (b,), **kw)
+        tight_late = (~is_moon) & (
+            ((tier == 3) & (torch.rand(b, **kw) < 0.80))
+            | ((tier == 2) & (torch.rand(b, **kw) < 0.45))
+        )
+        tight_fields = used_base + torch.randint(1, 6, (b,), **kw)
         normal_fields = torch.maximum(max_fields, used_base + torch.randint(10, 45, (b,), **kw))
         max_fields = torch.where(tight_late, tight_fields, normal_fields)
 
         # Resource distributions proportional to tier (mix saving states + high-fill late states matching Gate)
         res_scale = torch.where(
             tier == 0,
-            8000.0,
+            18000.0,
             torch.where(
                 tier == 1,
-                80000.0,
-                torch.where(tier == 2, 600000.0, 8000000.0),
+                160000.0,
+                torch.where(tier == 2, 800000.0, 8000000.0),
             ),
         )
         m_cap_cur = (5000.0 * torch.floor(2.5 * torch.exp(20.0 * levels[:, 5].float() / 33.0))).clamp(min=10000.0)
         c_cap_cur = (5000.0 * torch.floor(2.5 * torch.exp(20.0 * levels[:, 6].float() / 33.0))).clamp(min=10000.0)
         d_cap_cur = (5000.0 * torch.floor(2.5 * torch.exp(20.0 * levels[:, 7].float() / 33.0))).clamp(min=10000.0)
-        rich_late = (tier >= 2) & (torch.rand(b, **kw) < 0.50)
+        rich_late = (tier >= 2) & (torch.rand(b, **kw) < 0.75)
         fill_r = 0.45 + torch.rand(b, **kw) * 0.50
         metal = torch.where(rich_late, m_cap_cur * fill_r, (0.1 + torch.rand(b, **kw) * 1.4) * res_scale)
         crystal = torch.where(rich_late, c_cap_cur * fill_r * 0.85, (0.1 + torch.rand(b, **kw) * 1.1) * (res_scale * 0.55))
@@ -336,7 +365,7 @@ class TorchOGameVecEnv:
             fleet_slots_used=torch.randint(0, 5, (b,), **kw).float(),
             exp_slots_used=torch.randint(0, 3, (b,), **kw).float(),
             building_queue_fill=bqueue_fill,
-            unit_queue_fill=torch.randint(0, 2, (b,), **kw),
+            unit_queue_fill=torch.where(torch.rand(b, **kw) < 0.70, 0, torch.randint(1, 3, (b,), **kw)),
             research_busy=torch.rand(b, **kw) < 0.20,
             incoming_threat=torch.rand(b, **kw) < 0.08,
             metal=metal,
@@ -344,7 +373,7 @@ class TorchOGameVecEnv:
             deut=deut,
             levels=levels,
             techs=techs,
-            solar_satellites=torch.where(tier == 3, torch.randint(60, 350, (b,), **kw), torch.where(tier >= 1, torch.randint(0, 80, (b,), **kw), 0)),
+            solar_satellites=torch.where(tier == 3, torch.randint(150, 450, (b,), **kw), torch.where(tier == 2, torch.randint(80, 300, (b,), **kw), torch.where(tier == 1, torch.randint(0, 45, (b,), **kw), 0))),
             crawlers=torch.where(tier >= 2, torch.randint(0, 120, (b,), **kw), 0),
             cargos=torch.where(tier == 3, torch.randint(50, 15000, (b,), **kw), torch.where(tier >= 1, torch.randint(0, 250, (b,), **kw), torch.randint(0, 5, (b,), **kw))),
             combat_ships=torch.where(tier == 3, torch.randint(40, 6000, (b,), **kw), torch.where(tier >= 1, torch.randint(0, 220, (b,), **kw), torch.randint(0, 6, (b,), **kw))),

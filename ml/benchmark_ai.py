@@ -30,6 +30,148 @@ from ogame_sim import (  # noqa: E402
 from train_bot_ai import BotBrainNetV4  # noqa: E402
 
 
+def _sample_gate_episode_state(
+    ep: int,
+    rng: random.Random,
+    profile_filter: int | None = None,
+) -> SimPlanetState:
+    prof = profile_filter if profile_filter is not None else (ep % 3)
+    sub = (ep // 3) % 3
+    tier = (ep // 9) % 4  # 0=early, 1=mid, 2=late, 3=ultra-late tight-fields
+    if tier == 0:
+        m_lv, c_lv, d_lv = rng.randint(1, 8), rng.randint(0, 7), rng.randint(0, 5)
+        sol_lv, fus_lv = rng.randint(2, 10), 0
+        st_lvs = [rng.randint(0, 2), rng.randint(0, 2), rng.randint(0, 2)]
+        rob_lv, sy_lv, lab_lv, nan_lv, tf_lv = rng.randint(0, 4), rng.randint(0, 4), rng.randint(1, 4), 0, 0
+        max_fields = 163
+        techs = {
+            "astrophysics": rng.randint(0, 2),
+            "energy_technology": rng.randint(0, 4),
+            "plasma_technology": 0,
+            "computer_technology": rng.randint(0, 4),
+            "espionage_technology": rng.randint(0, 2),
+            "armor_technology": rng.randint(0, 2),
+            "combustion_drive": rng.randint(0, 4),
+            "laser_technology": rng.randint(0, 3),
+        }
+        metal_amt = rng.uniform(2000, 40000)
+        crystal_amt = rng.uniform(1000, 20000)
+        deut_amt = rng.uniform(200, 8000)
+    elif tier == 1:
+        m_lv, c_lv, d_lv = rng.randint(10, 20), rng.randint(8, 18), rng.randint(6, 15)
+        sol_lv, fus_lv = rng.randint(12, 22), rng.randint(0, 6)
+        st_lvs = [rng.randint(2, 6), rng.randint(2, 6), rng.randint(1, 5)]
+        rob_lv, sy_lv, lab_lv = rng.randint(4, 10), rng.randint(4, 10), rng.randint(4, 10)
+        nan_lv, tf_lv = rng.randint(0, 2), 0
+        max_fields = 195
+        techs = {
+            "astrophysics": rng.randint(2, 7),
+            "energy_technology": rng.randint(3, 9),
+            "plasma_technology": rng.randint(0, 4),
+            "computer_technology": rng.randint(3, 9),
+            "espionage_technology": rng.randint(3, 8),
+            "weapon_technology": rng.randint(3, 8),
+            "shielding_technology": rng.randint(3, 8),
+            "armor_technology": rng.randint(3, 8),
+            "combustion_drive": rng.randint(3, 9),
+            "impulse_drive": rng.randint(2, 6),
+            "hyperspace_drive": rng.randint(0, 3),
+            "laser_technology": rng.randint(3, 8),
+            "ion_technology": rng.randint(0, 4),
+            "hyperspace_technology": rng.randint(0, 4),
+        }
+        metal_amt = rng.uniform(20000, 300000)
+        crystal_amt = rng.uniform(10000, 150000)
+        deut_amt = rng.uniform(3000, 60000)
+    elif tier == 2:
+        m_lv, c_lv, d_lv = rng.randint(22, 31), rng.randint(19, 28), rng.randint(16, 25)
+        sol_lv = rng.randint(max(24, m_lv - 1), min(33, m_lv + 3))
+        fus_lv = rng.randint(8, 15)
+        st_lvs = [rng.randint(7, 12), rng.randint(6, 11), rng.randint(5, 10)]
+        rob_lv, sy_lv, lab_lv = rng.randint(10, 13), rng.randint(8, 13), rng.randint(8, 13)
+        nan_lv, tf_lv = rng.randint(1, 5), rng.randint(0, 3)
+        used_base = m_lv + c_lv + d_lv + sol_lv + fus_lv + sum(st_lvs) + rob_lv + sy_lv + lab_lv + nan_lv + tf_lv
+        max_fields = used_base + rng.choice([1, 2, 4, 12, 24])
+        techs = {
+            "astrophysics": rng.randint(9, 15),
+            "energy_technology": rng.randint(10, 14),
+            "plasma_technology": rng.randint(7, 12),
+            "computer_technology": rng.randint(10, 13),
+            "espionage_technology": rng.randint(8, 13),
+            "weapon_technology": rng.randint(9, 14),
+            "shielding_technology": rng.randint(9, 14),
+            "armor_technology": rng.randint(9, 14),
+            "combustion_drive": rng.randint(8, 13),
+            "impulse_drive": rng.randint(7, 12),
+            "hyperspace_drive": rng.randint(6, 10),
+            "laser_technology": rng.randint(10, 13),
+            "ion_technology": rng.randint(5, 9),
+            "hyperspace_technology": rng.randint(6, 10),
+            "intergalactic_research_network": rng.randint(1, 4),
+        }
+        fill_r = rng.uniform(0.55, 0.96)
+        metal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
+        crystal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
+        deut_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
+    else:
+        m_lv, c_lv, d_lv = rng.randint(29, 35), rng.randint(26, 32), rng.randint(23, 29)
+        sol_lv = rng.randint(18, 25) if (ep % 2 == 0) else rng.randint(30, 35)
+        fus_lv = rng.randint(12, 18)
+        st_lvs = [rng.randint(9, 14), rng.randint(8, 13), rng.randint(7, 12)]
+        rob_lv, sy_lv, lab_lv = rng.randint(11, 14), rng.randint(11, 14), rng.randint(10, 15)
+        nan_lv, tf_lv = rng.randint(3, 6), rng.randint(1, 4)
+        used_base = m_lv + c_lv + d_lv + sol_lv + fus_lv + sum(st_lvs) + rob_lv + sy_lv + lab_lv + nan_lv + tf_lv
+        max_fields = used_base + rng.choice([1, 2, 3, 5])
+        techs = {
+            "astrophysics": rng.randint(13, 21),
+            "energy_technology": rng.randint(13, 19),
+            "plasma_technology": rng.randint(11, 18),
+            "computer_technology": rng.randint(12, 18),
+            "espionage_technology": rng.randint(12, 17),
+            "weapon_technology": rng.randint(13, 19),
+            "shielding_technology": rng.randint(13, 19),
+            "armor_technology": rng.randint(13, 19),
+            "combustion_drive": rng.randint(11, 17),
+            "impulse_drive": rng.randint(10, 15),
+            "hyperspace_drive": rng.randint(9, 14),
+            "laser_technology": rng.randint(12, 16),
+            "ion_technology": rng.randint(8, 12),
+            "hyperspace_technology": rng.randint(8, 13),
+            "intergalactic_research_network": rng.randint(3, 7),
+        }
+        fill_r = rng.uniform(0.50, 0.95)
+        metal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
+        crystal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
+        deut_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
+
+    return SimPlanetState(
+        profile=prof,
+        sub_type=sub,
+        metal=metal_amt,
+        crystal=crystal_amt,
+        deut=deut_amt,
+        levels=[m_lv, c_lv, d_lv, sol_lv, fus_lv, st_lvs[0], st_lvs[1], st_lvs[2], rob_lv, sy_lv, lab_lv, nan_lv, tf_lv],
+        techs=techs,
+        character_class=(ep // 9 + ep) % 4,
+        solar_satellites=(
+            rng.randint(150, 450)
+            if tier == 3
+            else (rng.randint(80, 300) if tier == 2 else (rng.randint(0, 40) if tier == 1 else 0))
+        ),
+        max_fields=max_fields,
+    )
+
+
+def build_gate_states(
+    episodes: int = 360,
+    seed: int = 777,
+    profile_filter: int | None = None,
+) -> list[SimPlanetState]:
+    """Generate deterministic 4-tier validation planet states for fast GPU-vectorized evaluation."""
+    rng = random.Random(seed)
+    return [_sample_gate_episode_state(ep, rng, profile_filter) for ep in range(episodes)]
+
+
 def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: int = 123, profile_filter: int | None = None) -> dict[str, float]:
     rng = random.Random(seed)
     rewards: list[float] = []
@@ -42,131 +184,7 @@ def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: 
     total_steps = 0
 
     for ep in range(episodes):
-        prof = profile_filter if profile_filter is not None else (ep % 3)
-        sub = (ep // 3) % 3
-        tier = (ep // 9) % 4  # 0=early, 1=mid, 2=late, 3=ultra-late tight-fields
-        if tier == 0:
-            m_lv, c_lv, d_lv = rng.randint(1, 8), rng.randint(0, 7), rng.randint(0, 5)
-            sol_lv, fus_lv = rng.randint(2, 10), 0
-            st_lvs = [rng.randint(0, 2), rng.randint(0, 2), rng.randint(0, 2)]
-            rob_lv, sy_lv, lab_lv, nan_lv, tf_lv = rng.randint(0, 4), rng.randint(0, 4), rng.randint(1, 4), 0, 0
-            max_fields = 163
-            techs = {
-                "astrophysics": rng.randint(0, 2),
-                "energy_technology": rng.randint(0, 4),
-                "plasma_technology": 0,
-                "computer_technology": rng.randint(0, 4),
-                "espionage_technology": rng.randint(0, 2),
-                "armor_technology": rng.randint(0, 2),
-                "combustion_drive": rng.randint(0, 4),
-                "laser_technology": rng.randint(0, 3),
-            }
-            metal_amt = rng.uniform(2000, 40000)
-            crystal_amt = rng.uniform(1000, 20000)
-            deut_amt = rng.uniform(200, 8000)
-        elif tier == 1:
-            m_lv, c_lv, d_lv = rng.randint(10, 20), rng.randint(8, 18), rng.randint(6, 15)
-            sol_lv, fus_lv = rng.randint(12, 22), rng.randint(0, 6)
-            st_lvs = [rng.randint(2, 6), rng.randint(2, 6), rng.randint(1, 5)]
-            rob_lv, sy_lv, lab_lv = rng.randint(4, 10), rng.randint(4, 10), rng.randint(4, 10)
-            nan_lv, tf_lv = rng.randint(0, 2), 0
-            max_fields = 195
-            techs = {
-                "astrophysics": rng.randint(2, 7),
-                "energy_technology": rng.randint(3, 9),
-                "plasma_technology": rng.randint(0, 4),
-                "computer_technology": rng.randint(3, 9),
-                "espionage_technology": rng.randint(3, 8),
-                "weapon_technology": rng.randint(3, 8),
-                "shielding_technology": rng.randint(3, 8),
-                "armor_technology": rng.randint(3, 8),
-                "combustion_drive": rng.randint(3, 9),
-                "impulse_drive": rng.randint(2, 6),
-                "hyperspace_drive": rng.randint(0, 3),
-                "laser_technology": rng.randint(3, 8),
-                "ion_technology": rng.randint(0, 4),
-                "hyperspace_technology": rng.randint(0, 4),
-            }
-            metal_amt = rng.uniform(20000, 300000)
-            crystal_amt = rng.uniform(10000, 150000)
-            deut_amt = rng.uniform(3000, 60000)
-        elif tier == 2:
-            m_lv, c_lv, d_lv = rng.randint(22, 31), rng.randint(19, 28), rng.randint(16, 25)
-            sol_lv = rng.randint(max(24, m_lv - 1), min(33, m_lv + 3))
-            fus_lv = rng.randint(8, 15)
-            st_lvs = [rng.randint(7, 12), rng.randint(6, 11), rng.randint(5, 10)]
-            rob_lv, sy_lv, lab_lv = rng.randint(10, 13), rng.randint(8, 13), rng.randint(8, 13)
-            nan_lv, tf_lv = rng.randint(1, 5), rng.randint(0, 3)
-            used_base = m_lv + c_lv + d_lv + sol_lv + fus_lv + sum(st_lvs) + rob_lv + sy_lv + lab_lv + nan_lv + tf_lv
-            max_fields = used_base + rng.choice([1, 2, 4, 12, 24])
-            techs = {
-                "astrophysics": rng.randint(9, 15),
-                "energy_technology": rng.randint(10, 14),
-                "plasma_technology": rng.randint(7, 12),
-                "computer_technology": rng.randint(10, 13),
-                "espionage_technology": rng.randint(8, 13),
-                "weapon_technology": rng.randint(9, 14),
-                "shielding_technology": rng.randint(9, 14),
-                "armor_technology": rng.randint(9, 14),
-                "combustion_drive": rng.randint(8, 13),
-                "impulse_drive": rng.randint(7, 12),
-                "hyperspace_drive": rng.randint(6, 10),
-                "laser_technology": rng.randint(10, 13),
-                "ion_technology": rng.randint(5, 9),
-                "hyperspace_technology": rng.randint(6, 10),
-                "intergalactic_research_network": rng.randint(1, 4),
-            }
-            fill_r = rng.uniform(0.55, 0.96)
-            metal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
-            crystal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
-            deut_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
-        else:
-            m_lv, c_lv, d_lv = rng.randint(29, 35), rng.randint(26, 32), rng.randint(23, 29)
-            sol_lv = rng.randint(18, 25) if (ep % 2 == 0) else rng.randint(30, 35)
-            fus_lv = rng.randint(12, 18)
-            st_lvs = [rng.randint(9, 14), rng.randint(8, 13), rng.randint(7, 12)]
-            rob_lv, sy_lv, lab_lv = rng.randint(11, 14), rng.randint(11, 14), rng.randint(10, 15)
-            nan_lv, tf_lv = rng.randint(3, 6), rng.randint(1, 4)
-            used_base = m_lv + c_lv + d_lv + sol_lv + fus_lv + sum(st_lvs) + rob_lv + sy_lv + lab_lv + nan_lv + tf_lv
-            max_fields = used_base + rng.choice([1, 2, 3, 5])
-            techs = {
-                "astrophysics": rng.randint(13, 21),
-                "energy_technology": rng.randint(13, 19),
-                "plasma_technology": rng.randint(11, 18),
-                "computer_technology": rng.randint(12, 18),
-                "espionage_technology": rng.randint(12, 17),
-                "weapon_technology": rng.randint(13, 19),
-                "shielding_technology": rng.randint(13, 19),
-                "armor_technology": rng.randint(13, 19),
-                "combustion_drive": rng.randint(11, 17),
-                "impulse_drive": rng.randint(10, 15),
-                "hyperspace_drive": rng.randint(9, 14),
-                "laser_technology": rng.randint(12, 16),
-                "ion_technology": rng.randint(8, 12),
-                "hyperspace_technology": rng.randint(8, 13),
-                "intergalactic_research_network": rng.randint(3, 7),
-            }
-            fill_r = rng.uniform(0.50, 0.95)
-            metal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
-            crystal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
-            deut_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
-
-        state = SimPlanetState(
-            profile=prof,
-            sub_type=sub,
-            metal=metal_amt,
-            crystal=crystal_amt,
-            deut=deut_amt,
-            levels=[m_lv, c_lv, d_lv, sol_lv, fus_lv, st_lvs[0], st_lvs[1], st_lvs[2], rob_lv, sy_lv, lab_lv, nan_lv, tf_lv],
-            techs=techs,
-            character_class=(ep // 9 + ep) % 4,
-            solar_satellites=(
-                rng.randint(150, 450)
-                if tier == 3
-                else (rng.randint(80, 300) if tier == 2 else (rng.randint(0, 40) if tier == 1 else 0))
-            ),
-            max_fields=max_fields,
-        )
+        state = _sample_gate_episode_state(ep, rng, profile_filter)
         start_prod = sum(state.hourly_prod())
         ep_reward = 0.0
         for _ in range(horizon):

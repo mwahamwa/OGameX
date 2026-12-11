@@ -797,6 +797,52 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 2)
             self.assertIn("Gate Verdict: REJECT (composite did not improve", proc.stdout)
 
+    def test_v8_decoupled_critic_zero_init_transfer_and_gpu_gate(self) -> None:
+        from benchmark_ai import build_gate_states
+        from ogame_sim import FEATURE_DIM
+        from train_bot_ai import (
+            BotBrainNetV4,
+            _compute_raid_loss,
+            _eval_gate_vec_score,
+            _load_compatible_state_dict,
+            _snapshot_macro_state,
+        )
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        torch.manual_seed(21)
+        m = BotBrainNetV4(hidden_dim=64, num_blocks=1).to(device)
+
+        # 1. Decoupled critic loss must produce ZERO gradient on macro actor blocks
+        x = torch.randn((16, FEATURE_DIM), device=device)
+        _, _, _, _, vals = m.forward_with_value(x)
+        vals.pow(2).mean().backward()
+        for p in m.macro_blocks.parameters():
+            self.assertIsNone(p.grad)
+        self.assertTrue(any(p.grad is not None and p.grad.abs().sum().item() > 0 for p in m.value_head.parameters()))
+
+        # 2. v7 -> v8 compatible warm-start preserves exact raid output (alpha=0 identity)
+        sd_v7 = {k: v.clone() for k, v in m.state_dict().items() if not k.startswith(("value_head.", "raid_block2."))}
+        m2 = BotBrainNetV4(hidden_dim=64, num_blocks=1).to(device)
+        matched, _ = _load_compatible_state_dict(m2, sd_v7)
+        self.assertEqual(matched, len(sd_v7))
+        m.eval()
+        m2.eval()
+        with torch.no_grad():
+            o1 = m(x)
+            o2 = m2(x)
+        self.assertTrue(torch.allclose(o1[0], o2[0], atol=1e-6))
+        self.assertTrue(torch.allclose(o1[1], o2[1], atol=1e-6))
+
+        # 3. Pairwise raid ranking loss + GPU-vectorized Gate holdout score
+        r_pred = torch.linspace(-0.8, 0.8, 16, device=device).unsqueeze(-1)
+        r_tgt = torch.linspace(-0.9, 0.9, 16, device=device).unsqueeze(-1)
+        self.assertTrue(torch.isfinite(_compute_raid_loss(r_pred, r_tgt)))
+        val_states = build_gate_states(episodes=36, seed=777)
+        raid_prefixes = ("raid_stem.", "raid_block", "raid_out.")
+        snap = _snapshot_macro_state(m, raid_prefixes, to_cpu=True)
+        vg = _eval_gate_vec_score(m, snap, raid_prefixes, val_states, device)
+        self.assertTrue(torch.isfinite(torch.tensor(vg)))
+
 
 if __name__ == "__main__":
     unittest.main()
