@@ -1,9 +1,9 @@
 //! # Bot AI FFI (`tract-onnx`)
 //!
-//! Pure-Rust ONNX inference engine for OGameX Bot AI v6.
-//! Loads `bot_brain.onnx` once per worker process via `OnceLock` and runs
-//! zero-allocation-return C ABI predictions:
-//! `float[72] -> macro_probs[48] + raid_score + batch_scale + strategy[4]`.
+//! Pure-Rust ONNX inference engine for OGameX Bot AI (v6..v8 72D & v9 168D action-aware).
+//! Loads `bot_brain.onnx` once per worker process via `OnceLock`, detects the model's
+//! input feature dimension (72 or 168), and runs zero-allocation-return C ABI predictions:
+//! `float[72|168] -> macro_logits[48] + raid_score + batch_scale + strategy[4]`.
 
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -12,8 +12,11 @@ use std::path::Path;
 use std::slice;
 use std::sync::{Arc, Mutex, OnceLock};
 use tract_onnx::prelude::*;
+use tract_onnx::tract_hir::infer::Factoid;
+use tract_onnx::tract_hir::internal::DimLike;
 
-pub const FEATURE_DIM: usize = 72;
+pub const LEGACY_FEATURE_DIM: usize = 72;
+pub const FEATURE_DIM: usize = 168;
 pub const MACRO_ACTION_DIM: usize = 48;
 pub const STRATEGY_DIM: usize = 4;
 pub const ABI_VERSION: u32 = 2;
@@ -22,6 +25,7 @@ type BrainPlan = Arc<TypedRunnableModel>;
 
 struct LoadedBrain {
     model_path: String,
+    input_dim: usize,
     plan: BrainPlan,
 }
 
@@ -31,13 +35,32 @@ fn state_mutex() -> &'static Mutex<Option<LoadedBrain>> {
     BRAIN_STATE.get_or_init(|| Mutex::new(None))
 }
 
-fn load_model_plan(path: &Path) -> TractResult<BrainPlan> {
-    let model = tract_onnx::onnx()
-        .model_for_path(path)?
-        .with_input_fact(0, InferenceFact::dt_shape(f32::datum_type(), tvec!(1, FEATURE_DIM)))?
+fn is_supported_feature_dim(dim: usize) -> bool {
+    dim == LEGACY_FEATURE_DIM || dim == FEATURE_DIM
+}
+
+fn load_model_plan(path: &Path) -> TractResult<(BrainPlan, usize)> {
+    let raw = tract_onnx::onnx().model_for_path(path)?;
+    let detected_dim = raw
+        .input_fact(0)
+        .ok()
+        .and_then(|f| {
+            f.shape
+                .dims()
+                .nth(1)
+                .and_then(|d| d.concretize().and_then(|v| v.to_usize().ok()))
+        })
+        .unwrap_or(FEATURE_DIM);
+    let input_dim = if is_supported_feature_dim(detected_dim) {
+        detected_dim
+    } else {
+        FEATURE_DIM
+    };
+    let model = raw
+        .with_input_fact(0, InferenceFact::dt_shape(f32::datum_type(), tvec!(1, input_dim)))?
         .into_optimized()?
         .into_runnable()?;
-    Ok(model)
+    Ok((model, input_dim))
 }
 
 fn softmax_into(logits: &[f32], out: &mut [f32]) {
@@ -98,7 +121,16 @@ fn run_inference_raw(
         return Err(-2);
     };
 
-    let input_tensor = match Tensor::from_shape(&[1, FEATURE_DIM], input_slice) {
+    let effective_slice = if input_slice.len() == brain.input_dim {
+        input_slice
+    } else if input_slice.len() == FEATURE_DIM && brain.input_dim == LEGACY_FEATURE_DIM {
+        // Safe backward compatibility: 168D caller invoking a legacy 72D ONNX model uses base 72D features.
+        &input_slice[..LEGACY_FEATURE_DIM]
+    } else {
+        return Err(-1);
+    };
+
+    let input_tensor = match Tensor::from_shape(&[1, brain.input_dim], effective_slice) {
         Ok(t) => t,
         Err(_) => return Err(-3),
     };
@@ -165,6 +197,15 @@ pub extern "C" fn bot_ai_is_loaded() -> i32 {
     }
 }
 
+/// Returns the loaded model's expected input feature dimension (`72` or `168`), or `0` if none loaded.
+#[no_mangle]
+pub extern "C" fn bot_ai_input_dim() -> usize {
+    match state_mutex().lock() {
+        Ok(guard) => guard.as_ref().map(|b| b.input_dim).unwrap_or(0),
+        Err(_) => 0,
+    }
+}
+
 /// Initializes (or reloads if path changed) the cached ONNX model in worker memory.
 ///
 /// Returns `0` on success, `-1` for invalid arguments, `-2` if model file is missing,
@@ -197,9 +238,10 @@ pub extern "C" fn bot_ai_init(model_path: *const c_char) -> i32 {
         }
 
         match load_model_plan(path) {
-            Ok(plan) => {
+            Ok((plan, input_dim)) => {
                 *guard = Some(LoadedBrain {
                     model_path: path_str.to_string(),
+                    input_dim,
                     plan,
                 });
                 0
@@ -237,7 +279,7 @@ pub extern "C" fn bot_ai_predict_v4(
             || out_raid_score.is_null()
             || out_batch_scale.is_null()
             || out_strategy.is_null()
-            || features_len != FEATURE_DIM
+            || !is_supported_feature_dim(features_len)
             || macro_len != MACRO_ACTION_DIM
             || strategy_len != STRATEGY_DIM
         {
@@ -282,7 +324,7 @@ pub extern "C" fn bot_ai_predict_v5(
             || out_raid_score.is_null()
             || out_batch_scale.is_null()
             || out_strategy.is_null()
-            || features_len != FEATURE_DIM
+            || !is_supported_feature_dim(features_len)
             || macro_len != MACRO_ACTION_DIM
             || strategy_len != STRATEGY_DIM
         {
@@ -322,7 +364,7 @@ pub extern "C" fn bot_ai_predict(
         if features.is_null()
             || out_macro.is_null()
             || out_raid_score.is_null()
-            || features_len != FEATURE_DIM
+            || !is_supported_feature_dim(features_len)
             || macro_len != MACRO_ACTION_DIM
         {
             return -1;
