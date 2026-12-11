@@ -15,7 +15,6 @@ use Modules\ProjectOrion\Services\LithiumService;
 use Modules\ProjectOrion\Services\OrionAnomalyService;
 use Modules\ProjectOrion\Services\OrionGroupService;
 use OGame\Enums\CharacterClass;
-use OGame\Enums\LifeformType;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\GameObjects\Models\Units\UnitCollection;
@@ -647,6 +646,8 @@ class BotTurnService
 
     private BotFleetDispatchGuard $fleetDispatchGuard;
 
+    private BotLifeformService $botLifeformService;
+
     public function __construct(
         private ObjectService $objectService,
         private BuildingQueueService $buildingQueueService,
@@ -666,11 +667,13 @@ class BotTurnService
         DynamicDecisionEngine|null $decisionEngine = null,
         BotAiFfiService|null $botAiFfiService = null,
         BotAiTrajectoryLogger|null $trajectoryLogger = null,
-        BotFleetDispatchGuard|null $fleetDispatchGuard = null
+        BotFleetDispatchGuard|null $fleetDispatchGuard = null,
+        BotLifeformService|null $botLifeformService = null
     ) {
         $this->botAiFfiService = $botAiFfiService ?? resolve(BotAiFfiService::class);
         $this->trajectoryLogger = $trajectoryLogger ?? resolve(BotAiTrajectoryLogger::class);
         $this->fleetDispatchGuard = $fleetDispatchGuard ?? resolve(BotFleetDispatchGuard::class);
+        $this->botLifeformService = $botLifeformService ?? resolve(BotLifeformService::class);
         $this->decisionEngine = $decisionEngine ?? new DynamicDecisionEngine(
             $this->botTechTreePlanner,
             $this->botThreatAdaptationService,
@@ -1024,7 +1027,16 @@ class BotTurnService
                 }
 
                 try {
-                    $this->processBotLifeforms($playerService, $planetService, $profile, $logger, $turnActions, $maxActionsPerTurn, $turnDeadline);
+                    $this->botLifeformService->processPlanetLifeforms(
+                        $playerService,
+                        $planetService,
+                        $profile,
+                        $shouldSaveResources,
+                        $logger,
+                        $turnActions,
+                        $maxActionsPerTurn,
+                        $turnDeadline
+                    );
                 } catch (Throwable $e) {
                     $this->logJson('LIFEFORM_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
                 }
@@ -2534,225 +2546,6 @@ class BotTurnService
             return (int) resolve(SettingsService::class)->economySpeed();
         } catch (Throwable) {
             return 1;
-        }
-    }
-
-    /**
-     * Manages lifeform progression on a bot planet.
-     * Rule: default to Humans until other species are discovered via exploration/expeditions.
-     */
-    private function processBotLifeforms(
-        PlayerService $playerService,
-        PlanetService $planetService,
-        string $profile,
-        callable|null $logger = null,
-        int &$turnActions = 0,
-        int $maxActionsPerTurn = 15,
-        float|null $turnDeadline = null
-    ): void {
-        /** @var LifeformService $lifeformService */
-        $lifeformService = app(LifeformService::class);
-        $planet = $planetService->getPlanet();
-        $user = $playerService->getUser();
-
-        $lifeform = $lifeformService->getLifeform($planet);
-        $discovered = $lifeformService->getDiscoveredSpecies($user);
-
-        $preferredType = match ($profile) {
-            self::PROFILE_MINER => LifeformType::ROCKTAL,
-            self::PROFILE_RAIDER => LifeformType::MECHAS,
-            self::PROFILE_SCIENTIST => LifeformType::KAELESH,
-            default => LifeformType::HUMANS,
-        };
-
-        // 1. Species selection / transition
-        // AGENTS.md rule: default to Humans before discovery; switch once preferred species is discovered.
-        if ($lifeform->lifeform_type === LifeformType::NONE) {
-            $chosenType = in_array($preferredType->value, $discovered, true) ? $preferredType : LifeformType::HUMANS;
-            $lifeformService->chooseSpecies($planet, $chosenType);
-            if ($logger) {
-                $logger("   🧬 [Forme de vie] Adoption initiale de l'espèce {$chosenType->getName()} sur {$planetService->getPlanetName()}");
-            }
-            $lifeform = $lifeformService->getLifeform($planet);
-        } elseif ($lifeform->lifeform_type === LifeformType::HUMANS && in_array($preferredType->value, $discovered, true)) {
-            // Bot discovered its specialty species (Rock'tal / Mechas / Kaelesh) -> transition planet
-            $lifeformService->chooseSpecies($planet, $preferredType);
-            if ($logger) {
-                $logger("   🧬 [Forme de vie] Transition vers l'espèce spécialisée {$preferredType->getName()} sur {$planetService->getPlanetName()}");
-            }
-            $lifeform = $lifeformService->getLifeform($planet);
-        }
-
-        // 2. Develop essential and advanced lifeform buildings
-        $maxLfUpgrades = max(1, (int) config('bots.max_lifeform_upgrades_per_planet', 1));
-        $buildingObjects = ObjectService::getLifeformBuildingObjectsByType($lifeform->lifeform_type);
-        if (!empty($buildingObjects)) {
-            usort($buildingObjects, fn ($a, $b) => $a->slot_index <=> $b->slot_index);
-
-            $lfBuildingUpgrades = 0;
-            for ($lfPass = 0; $lfPass < $maxLfUpgrades && $turnActions < $maxActionsPerTurn; $lfPass++) {
-                if ($turnDeadline !== null && microtime(true) >= $turnDeadline) {
-                    break;
-                }
-                $upgradedOne = false;
-                foreach ($buildingObjects as $candidate) {
-                    // Check building prerequisites
-                    $reqsMet = true;
-                    if (!empty($candidate->requirements)) {
-                        foreach ($candidate->requirements as $req) {
-                            $reqObj = ObjectService::getObjectByMachineName($req->object_machine_name);
-                            $curLvl = $lifeformService->getBuildingLevel($planet, $reqObj->id);
-                            if ($curLvl < $req->level) {
-                                $reqsMet = false;
-                                break;
-                            }
-                        }
-                    }
-                    if (!$reqsMet) {
-                        continue;
-                    }
-
-                    $cost = $lifeformService->getBuildingPrice($planet, $candidate->id);
-                    $hasResources = $planetService->metal()->get() >= $cost->metal->get()
-                        && $planetService->crystal()->get() >= $cost->crystal->get()
-                        && $planetService->deuterium()->get() >= $cost->deuterium->get();
-
-                    // Moderate budget: max 50% of current reserves
-                    $isAffordable = ($cost->metal->get() <= $planetService->metal()->get() * 0.5)
-                        && ($cost->crystal->get() <= $planetService->crystal()->get() * 0.5);
-
-                    if ($hasResources && $isAffordable) {
-                        $planetService->deductResources($cost);
-                        $lifeformService->upgradeBuilding($planet, $candidate->id);
-                        $turnActions++;
-                        $lfBuildingUpgrades++;
-                        $upgradedOne = true;
-
-                        // XP gain (1% of resources spent)
-                        $xpGained = max(1, (int) floor($cost->sum() / 100));
-                        $lifeformService->addRaceXp($user, $lifeform->lifeform_type, $xpGained);
-
-                        $newLevel = $lifeformService->getBuildingLevel($planet, $candidate->id);
-                        if ($logger) {
-                            $logger("   🧬 [Forme de vie] Construction {$candidate->title} (Slot {$candidate->slot_index}) -> Niv. {$newLevel} (+{$xpGained} XP)");
-                        }
-                        break;
-                    }
-                }
-                if (!$upgradedOne || $lfBuildingUpgrades >= $maxLfUpgrades) {
-                    break;
-                }
-            }
-        }
-
-        // 3. Research unlocked lifeform technologies
-        $slotsToEvaluate = range(1, 18);
-        $lfTechUpgrades = 0;
-        foreach ($slotsToEvaluate as $slotIndex) {
-            if ($lfTechUpgrades >= $maxLfUpgrades || $turnActions >= $maxActionsPerTurn) {
-                break;
-            }
-            if ($turnDeadline !== null && microtime(true) >= $turnDeadline) {
-                break;
-            }
-            if (!$lifeformService->isSlotUnlocked($planet, $slotIndex)) {
-                continue;
-            }
-
-            $info = $lifeformService->getTechSlotInfo($planet, $slotIndex);
-            if ($info['tech_id'] === null) {
-                $nativeTech = ObjectService::getLifeformTechObjectBySlot($lifeform->lifeform_type, $slotIndex);
-                if ($nativeTech !== null) {
-                    $lifeformService->selectTechForSlot($planet, $slotIndex, $nativeTech->id);
-                    $info = $lifeformService->getTechSlotInfo($planet, $slotIndex);
-                }
-            }
-
-            if ($info['tech_id'] === null) {
-                continue;
-            }
-
-            $techPrice = $lifeformService->getTechPrice($planet, $slotIndex);
-            $hasResources = $planetService->hasResources($techPrice);
-
-            // Slot 1: top priority at level 0 (very low cost, unlocks ambassador)
-            $isPrioritarySlot1 = ($slotIndex === 1 && $info['level'] === 0);
-            $isAffordable = $isPrioritarySlot1
-                || ($techPrice->metal->get() <= $planetService->metal()->get() * 0.4
-                    && $techPrice->crystal->get() <= $planetService->crystal()->get() * 0.4
-                    && $techPrice->deuterium->get() <= $planetService->deuterium()->get() * 0.4);
-
-            if ($hasResources && $isAffordable) {
-                try {
-                    $planetService->deductResources($techPrice);
-                    $lifeformService->upgradeTech($planet, $slotIndex);
-                    $turnActions++;
-                    $lfTechUpgrades++;
-
-                    $xpGain = max(1, (int) floor($techPrice->sum() / 100));
-                    $lifeformService->addRaceXp($user, $lifeform->lifeform_type, $xpGain);
-
-                    $updatedInfo = $lifeformService->getTechSlotInfo($planet, $slotIndex);
-                    $techObj = ObjectService::getObjectById($info['tech_id']);
-                    $techTitle = $techObj->title;
-
-                    if ($logger) {
-                        $logger("   🔬 [Technologie FV] Recherche {$techTitle} (Slot {$slotIndex}) -> Niv. {$updatedInfo['level']}");
-                    }
-                    $this->logJson('BOT_ACTION_LIFEFORM_TECH', [
-                        'bot' => $playerService->getUsername(),
-                        'planet' => $planetService->getPlanetName(),
-                        'slot' => $slotIndex,
-                        'tech' => $techTitle,
-                        'level' => $updatedInfo['level'],
-                    ]);
-                } catch (Throwable $e) {
-                    // Ignored error
-                }
-            }
-        }
-
-        // 4. Discover new lifeforms in the galaxy
-        if ($planetService->deuterium()->get() >= 5000
-            && $lifeformService->getDiscoveryCountToday($user) < 50
-            && $lifeformService->hasAmbassadorTech($user)
-        ) {
-            $discoveryCost = new Resources(5000, 1000, 500, 0);
-            for ($attempt = 0; $attempt < 2; $attempt++) {
-                if (!$planetService->hasResources($discoveryCost) || $lifeformService->getDiscoveryCountToday($user) >= 50) {
-                    break;
-                }
-
-                $target = null;
-                for ($t = 0; $t < 5; $t++) {
-                    $candidateTarget = new Coordinate(rand(1, 9), rand(1, 499), rand(1, 15));
-                    $check = $lifeformService->canDiscover($user, $candidateTarget);
-                    if ($check['can']) {
-                        $target = $candidateTarget;
-                        break;
-                    }
-                }
-
-                if ($target !== null) {
-                    try {
-                        $result = $lifeformService->executeDiscovery($planet, $target);
-                        $planetService->reloadPlanet();
-
-                        if ($logger) {
-                            $logger("   🛰️ [Exploration LF] Cible {$target->asString()} : {$result['message']}");
-                        }
-                        $this->logJson('BOT_ACTION_LIFEFORM_DISCOVERY', [
-                            'bot' => $playerService->getUsername(),
-                            'planet' => $planetService->getPlanetName(),
-                            'target' => $target->asString(),
-                            'result' => $result['result_type'],
-                            'message' => $result['message'],
-                        ]);
-                    } catch (Throwable $e) {
-                        break;
-                    }
-                }
-            }
         }
     }
 

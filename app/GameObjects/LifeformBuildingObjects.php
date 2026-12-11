@@ -78,7 +78,7 @@ class LifeformBuildingObjects
             12108 => ['monumental_citadel', 'Monument rocheux', 50000, 35000, 15000, 80, 1.50, 40000, 1.40, 'storage_capacity', 8, ['magma_forge' => 5]],
             12109 => ['crystal_refinery', 'Raffinerie de cristaux', 85000, 44000, 25000, 90, 1.40, 40000, 1.20, 'crystal_production', 9, ['meditation_enclave' => 21]],
             12110 => ['deuterium_synthesizer_booster', 'Syntoniseur de deutérium', 120000, 50000, 20000, 90, 1.40, 52000, 1.20, 'deuterium_production', 10, ['crystal_farm' => 25]],
-            12111 => ['mineral_research_centre', 'Centre de recherche sur les minéraux', 250000, 150000, 100000, 120, 1.80, 90000, 1.30, 'mine_production', 11, ['rune_forge' => 15]],
+            12111 => ['mineral_research_centre', 'Centre de recherche sur les minéraux', 250000, 150000, 100000, 120, 1.80, 90000, 1.30, 'all_mine_production', 11, ['rune_forge' => 15]],
             12112 => ['advanced_megalith', 'Usine de traitement à haut rendement', 250000, 125000, 125000, 100, 1.50, 95000, 1.30, 'all_production', 12, ['rune_technologium' => 20]],
         ];
 

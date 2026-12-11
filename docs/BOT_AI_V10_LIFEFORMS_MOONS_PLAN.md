@@ -32,15 +32,15 @@
    - Engine bug in [`LifeformBuildingObjects.php#L81`](file:///home/toor/ogamex_preprod/app/GameObjects/LifeformBuildingObjects.php#L81): Rock'tal Slot 11 (`mineral_research_centre`) declares `'mine_production'`, whereas [`LifeformService.php#L1520-L1558`](file:///home/toor/ogamex_preprod/app/Services/LifeformService.php#L1520-L1558) and [`GameObjectProduction.php#L617-L619`](file:///home/toor/ogamex_preprod/app/GameObjects/Models/Fields/GameObjectProduction.php#L617-L619) only apply `'all_mine_production'` (bonus silently `0%`).
 
 ### Tasks
-- [ ] **Create `Modules/Bots/app/Services/BotLifeformService.php`**:
+- [x] **Create `Modules/Bots/app/Services/BotLifeformService.php`**:
   - `selectOptimalSpecies()` with **anti-wipe guard** (only convert Humans -> specialty species when invested Lifeform building/tech level sum `< 8`; new colonies adopt the specialty species immediately).
   - `computePopulationUnlockTarget()` enforcing strict tier caps against `LifeformService::TECH_SLOT_THRESHOLDS` (`T1/T2/T3` + `20%` buffer), targeting only the actual bottleneck (`S1/S9/S11` housing, `S2` food, `S4/S10` schools, `S12` modulator).
   - `rankBuildingCandidatesByRoi()` & `rankTechCandidatesByRoi()` sorted by real ROI (`+prod/h` or profile combat/expedition weight per cost), requiring `getBuildingEnergyCost() <=` net energy margin and `$shouldSaveResources === false`.
   - `selectBestCrossSpeciesTech()` + `swapTechWithArtifacts()` using discovered species & artifacts (`200/400/600`) for profile-optimal slots (`MINER`: Rock'tal mines + Human S8 `plasma_igniters` + S18 `class_bonus`; `RAIDER`: Mechas combat/ship boosts; `SCIENTIST`: Kaelesh expeditions/research).
   - Expose `evaluateLifeformState()` and `executeMacroAction()` cleanly for Phase 2 (`0` extra SQL via `LifeformService::preloadForPlanets()`).
-- [ ] **Update [`BotTurnService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotTurnService.php)**: delegate `processBotLifeforms()` to `BotLifeformService`, passing `$shouldSaveResources`.
-- [ ] **Fix [`LifeformBuildingObjects.php#L81`](file:///home/toor/ogamex_preprod/app/GameObjects/LifeformBuildingObjects.php#L81)**: change `'mine_production'` -> `'all_mine_production'` (or alias in `LifeformService::getPlanetBonuses()`).
-- [ ] **Create `tests/Feature/BotLifeformServiceTest.php`**: verify pop cap stops S1/S2 spam, energy check, `$shouldSaveResources` compliance, anti-wipe guard, cross-species + artifact swaps, and `mineral_research_centre` bonus activation.
+- [x] **Update [`BotTurnService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotTurnService.php)**: delegate `processBotLifeforms()` to `BotLifeformService`, passing `$shouldSaveResources`.
+- [x] **Fix [`LifeformBuildingObjects.php#L81`](file:///home/toor/ogamex_preprod/app/GameObjects/LifeformBuildingObjects.php#L81)**: change `'mine_production'` -> `'all_mine_production'` (or alias in `LifeformService::getPlanetBonuses()`).
+- [x] **Create `tests/Feature/BotLifeformServiceTest.php`**: verify pop cap stops S1/S2 spam, energy check, `$shouldSaveResources` compliance, anti-wipe guard, cross-species + artifact swaps, and `mineral_research_centre` bonus activation.
 
 ### Validation
 ```bash
