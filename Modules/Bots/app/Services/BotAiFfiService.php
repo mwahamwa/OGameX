@@ -23,7 +23,7 @@ use Throwable;
  */
 class BotAiFfiService
 {
-    public const string MODEL_VERSION = 'v7';
+    public const string MODEL_VERSION = 'v8';
 
     public const string DECISION_SOURCE_PREFIX = 'onnx_autonomous_';
 

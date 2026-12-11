@@ -2058,7 +2058,7 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         // Both stale report AND cooldown must block repeat raid
         $blockedPlans = $combatService->evaluateTopRaidPlans($playerService, $planet, BotTurnService::PROFILE_RAIDER, BotTurnService::SUBTYPE_OFFENSIVE, 3);
         $this->assertCount(0, $blockedPlans);
-        $this->assertStringStartsWith('v7+', BotAiFfiService::getModelBuildVersion());
+        $this->assertStringStartsWith(BotAiFfiService::MODEL_VERSION . '+', BotAiFfiService::getModelBuildVersion());
     }
 
     public function test_autonomous_caps_respect_in_flight_fleets_and_proactive_downgrade(): void
