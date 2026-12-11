@@ -470,18 +470,28 @@ def evaluate_onnx_summary(
     include_profiles: bool = True,
     precomputed_rollouts: list[tuple[list[float], float]] | None = None,
     native_ffi_flag: bool | None = None,
+    include_untrained: bool = True,
+    precomputed_roi: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    roi_metrics = eval_economy_policy(lambda s, _r: roi_reference_action(s)[0], episodes=episodes, horizon=horizon)
+    roi_metrics = (
+        precomputed_roi
+        if precomputed_roi is not None
+        else eval_economy_policy(lambda s, _r: roi_reference_action(s)[0], episodes=episodes, horizon=horizon)
+    )
 
-    torch.manual_seed(7)
-    untrained = BotBrainNetV4().eval()
+    untrained: BotBrainNetV4 | None = None
+    before_metrics: dict[str, float] = {}
+    if include_untrained:
+        torch.manual_seed(7)
+        untrained = BotBrainNetV4().eval()
 
-    def untrained_policy(s: SimPlanetState, _r: random.Random) -> int:
-        with torch.no_grad():
-            logits, _, _, _ = untrained(torch.tensor([s.to_features()], dtype=torch.float32))
-            return int(torch.argmax(logits[0]).item())
+        def untrained_policy(s: SimPlanetState, _r: random.Random) -> int:
+            assert untrained is not None
+            with torch.no_grad():
+                logits, _, _, _ = untrained(torch.tensor([s.to_features()], dtype=torch.float32))
+                return int(torch.argmax(logits[0]).item())
 
-    before_metrics = eval_economy_policy(untrained_policy, episodes=episodes, horizon=horizon)
+        before_metrics = eval_economy_policy(untrained_policy, episodes=episodes, horizon=horizon)
     onnx_predict = load_onnx_predictor(onnx_path)
 
     def onnx_raw_policy(s: SimPlanetState, _r: random.Random) -> int:
@@ -505,18 +515,19 @@ def evaluate_onnx_summary(
         rollouts = generate_combat_rollouts(battle_ffi, n_samples=combat_samples, seed=99)
         native_ffi = battle_ffi.native_available
     y_true = np.asarray([t for _, t in rollouts], dtype=np.float32)
-    y_before = []
-    y_after = []
+    y_before: list[float] = []
+    y_after: list[float] = []
     with torch.no_grad():
         for feats, _ in rollouts:
-            _, r_b, _, _ = untrained(torch.tensor([feats], dtype=torch.float32))
-            y_before.append(float(r_b[0, 0]))
+            if untrained is not None:
+                _, r_b, _, _ = untrained(torch.tensor([feats], dtype=torch.float32))
+                y_before.append(float(r_b[0, 0]))
             _, r_a, _, _ = onnx_predict(feats)
             y_after.append(r_a)
 
-    corr_before = float(np.corrcoef(y_true, y_before)[0, 1])
+    corr_before = float(np.corrcoef(y_true, y_before)[0, 1]) if y_before else 0.0
     corr_after = float(np.corrcoef(y_true, y_after)[0, 1])
-    mse_before = float(np.mean((y_true - np.asarray(y_before)) ** 2))
+    mse_before = float(np.mean((y_true - np.asarray(y_before)) ** 2)) if y_before else 0.0
     mse_after = float(np.mean((y_true - np.asarray(y_after)) ** 2))
 
     rng = random.Random(321)
@@ -599,21 +610,23 @@ def main() -> int:
         shared_rollouts = generate_combat_rollouts(battle_ffi, n_samples=args.combat_samples, seed=99)
         shared_native_ffi = battle_ffi.native_available
 
+    is_compare = bool(args.compare or args.compare_json)
     try:
         cand = evaluate_onnx_summary(
             args.onnx,
             episodes=args.episodes,
             horizon=args.horizon,
             combat_samples=args.combat_samples,
-            include_profiles=not args.json and not args.compare and not args.compare_json,
+            include_profiles=not args.json and not is_compare,
             precomputed_rollouts=shared_rollouts,
             native_ffi_flag=shared_native_ffi,
+            include_untrained=not is_compare,
         )
     except Exception as exc:
         print(f"Unable to run ONNX in Python ({exc}); inspect PHP bot:benchmark-ai.")
         return 1
 
-    if args.compare or args.compare_json:
+    if is_compare:
         base: dict[str, Any] | None = None
         if args.compare and os.path.isfile(args.compare):
             try:
@@ -625,6 +638,8 @@ def main() -> int:
                     include_profiles=False,
                     precomputed_rollouts=shared_rollouts,
                     native_ffi_flag=shared_native_ffi,
+                    include_untrained=False,
+                    precomputed_roi=cand["roi_reference"],
                 )
             except Exception:
                 base = None

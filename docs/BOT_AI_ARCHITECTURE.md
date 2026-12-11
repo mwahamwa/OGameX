@@ -1,6 +1,6 @@
-# Architecture de l'IA OGameX (`BotBrainNetV4` / v7)
+# Architecture de l'IA OGameX (`BotBrainNetV5` / `v9`)
 
-> **Référence technique complète** : fonctionnement de l'IA autonome des bots OGameX, architecture neuronale, moteur de décision PHP + Rust (`tract-onnx`), boucle d'apprentissage Google Colab GPU et points d'amélioration identifiés.
+> **Référence technique à jour (`v9`)** : fonctionnement de l'IA autonome des bots OGameX (`168` entrées avec conscience des actions légales et de l'épargne), moteur d'inférence Rust (`tract-onnx`), simulateur physique multi-jours, Tournoi OGame 7 jours et boucle d'apprentissage Google Colab GPU.
 
 ---
 
@@ -9,115 +9,104 @@
 ```mermaid
 flowchart TD
     DB["MariaDB (Planètes, Files, Flottes, Techs)"] --> CTX["BotContext + BotAiFfiService::extractFeatures()"]
-    CTX --> FEAT["Vecteur 72 floats normalisés (Empire + Planète + Tactique)"]
-    FEAT --> FFI["Rust FFI libbot_ai_ffi.so (tract-onnx, CPU ~0.5-1.9 ms)"]
-    FFI --> HEADS["4 Sorties ONNX: macro_logits[48], raid_score[1], batch_scale[1], strategy[4]"]
-    HEADS --> MASK["Masquage Légal PHP (Ressources, Prérequis, Files, Caps, Énergie)"]
-    MASK --> SOFTMAX["Masked Softmax + Top Action exécutée par BotTurnService"]
+    CTX --> FEAT["Vecteur 168 floats (72 état + 48 légalité + 48 avancement épargne)"]
+    FEAT --> FFI["Rust FFI libbot_ai_ffi.so (tract-onnx, auto-détection 72/168D)"]
+    FFI --> HEADS["4 Sorties ONNX: macro_logits[48] pré-masqués, raid_score[1], batch_scale[1], strategy[4]"]
+    HEADS --> EXEC["BotAiFfiService::buildAutonomousActions() -> BotTurnService (97-100% choix #1 directs)"]
     HEADS --> COMBAT["BotCombatService (Veto raid_score + fleet_aggression + Escorte)"]
-    TOP["Actions exécutées + Résultats combats"] --> LOG["BotAiTrajectoryLogger (bot_ai_trajectories.jsonl)"]
-    LOG --> EXPORT["bot:export-ai-dataset (Streaming paginé 1000/bloc)"]
+    EXEC --> LOG["BotAiTrajectoryLogger (trajectories.jsonl)"]
+    LOG --> EXPORT["bot:export-ai-dataset (Streaming paginé)"]
     DB --> EXPORT
     EXPORT --> RB["ReplayBuffer Préprod + Prod (.196)"]
-    RB --> COLAB["Entraînement GPU Google Colab (G4 / A100 / L4 / T4)"]
-    COLAB --> ONNX["Nouveau modèle candidat bot_brain.onnx (opset 14)"]
-    ONNX --> GATE["Auto-Gate (benchmark_ai.py vs champion actuel)"]
-    GATE -->|PROMOTE| DEPLOY["MEP Auto Préprod + Prod .196"]
+    RB --> COLAB["Entraînement GPU (Colab L4/T4 ou RTX 5060 Ti local)"]
+    COLAB --> ONNX["Candidat bot_brain.onnx (opset 14, sans LayerNorm)"]
+    ONNX --> GATE["Auto-Gate: Tournoi OGame 7 jours (168h) + 600 combats FFI"]
+    GATE -->|PROMOTE| DEPLOY["Promotion bot_brain.onnx + bot_brain.champion.pt -> Prod .196"]
     GATE -->|REJECT| ROLLBACK["Rollback champion + snapshot last_candidate.onnx"]
 ```
 
 ---
 
-## 2. Schéma neuronal détaillé (`BotBrainNetV4`, ~1,82 M paramètres)
+## 2. Schéma neuronal détaillé (`BotBrainNetV5`, `2,44 M` paramètres)
 
-Le modèle ONNX exporté ([`train_bot_ai.py`](file:///home/toor/ogamex_preprod/ml/train_bot_ai.py)) est volontairement sans `LayerNorm` pour garantir une compatibilité 100 % native avec le moteur d'inférence Rust `tract-onnx` (`opset_version=14`). Il possède **deux tours spécialisées** : une **Tour Macro Résiduelle** (`384 × 5`) et une **Tour Tactique Raid Isolée** (`18 → 192 → 1`).
+Le modèle ONNX exporté ([`ml/train_bot_ai.py`](file:///home/toor/ogamex_preprod/ml/train_bot_ai.py)) est volontairement sans `LayerNorm`, `Where` ni `If` pour garantir une compatibilité 100 % native avec le moteur Rust `tract-onnx` (`opset_version=14`, `dynamo=False`).
 
 ```mermaid
 flowchart LR
-    IN["Entrée features[72]"] --> STEM["Macro Stem: Linear(72 -> 384) + SiLU"]
-    IN --> SLICE["Slice Tactique 18D: armes, menaces, butin, débris, défenses, flotte, classe, distance, fuel"]
+    IN["Entrée features[168]"] --> STEM["Macro Stem: Linear(168 -> 384) + SiLU"]
+    IN --> LEG["legal_mask[48] (72..119)"]
+    IN --> RDY["action_readiness[48] (120..167)"]
+    IN --> SLICE["Slice Tactique 18D (extrait de 0..71)"]
+    IN -.->|"Critique PPO découplé (exclu ONNX)"| CRIT["value_head: 168 -> 256 -> 2x ResBlock -> V(s)"]
 
-    subgraph MACRO["Tour Macro Résiduelle (~1.7M params)"]
-        STEM --> RB1["ResBlock 1 (384 -> 384 -> 384, x + 0.5*h)"]
-        RB1 --> RB2["ResBlock 2"]
-        RB2 --> RB3["ResBlock 3"]
-        RB3 --> RB4["ResBlock 4"]
-        RB4 --> RB5["ResBlock 5 -> Représentation h[384]"]
+    subgraph MACRO["Tour Macro Action-Aware"]
+        STEM --> RB["5x ResBlock(384) -> h[384]"]
+        RB --> H_BASE["macro_head(h) [48]"]
+        RB --> H_RDY["readiness_gate_head(h) * readiness"]
+        RB --> H_LEG["legal_gate_head(h) * legal_mask"]
+        H_BASE --> SUM["raw_logits[48]"]
+        H_RDY --> SUM
+        H_LEG --> SUM
+        SUM --> GMASK["Masque intégré: raw - (1 - legal) * has_mask * 1000"]
+        RB --> H_BS["batch_scale_head -> Sigmoid [0..1]"]
+        RB --> DET["h.detach()"] --> H_ST["strategy_head -> Sigmoid [4]"]
     end
 
-    RB5 --> H_ACT["macro_head: 384 -> 288 -> SiLU -> 48 (Logits bruts 0..47)"]
-    RB5 --> H_BS["batch_scale_head: 384 -> 64 -> SiLU -> 1 -> Sigmoid [0..1]"]
-    RB5 --> DET["h.detach() (stop-gradient)"]
-    DET --> H_ST["strategy_head: 384 -> 64 -> SiLU -> 4 -> Sigmoid [0..1]"]
-    RB5 -.->|"Critique PPO (retiré à l'export ONNX)"| H_VAL["value_head: 384 -> 128 -> SiLU -> 1 (V(s))"]
-
-    subgraph RAID["Tour Tactique Raid Isolée (~110k params)"]
-        SLICE --> R_STEM["raid_stem: Linear(18 -> 192) + SiLU"]
-        R_STEM --> R_BLK["raid_block: ResBlock(192)"]
-        R_BLK --> R_OUT["raid_out: 192 -> 64 -> SiLU -> 1 -> Tanh [-1..1]"]
+    subgraph RAID["Tour Tactique Raid Isolée (18D)"]
+        SLICE --> R_STEM["raid_stem: 18 -> 192 + SiLU"]
+        R_STEM --> R_BLK1["raid_block: ResBlock(192)"]
+        R_BLK1 --> R_BLK2["raid_block2: ZeroInitResBlock(192)"]
+        R_BLK2 --> R_OUT["raid_out: 192 -> 64 -> 1 + Tanh [-1..1]"]
     end
 
-    H_ACT --> OUT1["Sortie 1: macro_logits[48]"]
+    GMASK --> OUT1["Sortie 1: macro_logits[48]"]
     R_OUT --> OUT2["Sortie 2: raid_score[1]"]
     H_BS --> OUT3["Sortie 3: batch_scale[1]"]
     H_ST --> OUT4["Sortie 4: strategy[4]"]
 ```
 
-### Pourquoi cette architecture double tour ?
-1. **Isolation tactique (`raid_score` sur `18D` uniquement) :** un bot `MINEUR` ou `RAIDEUR` voit le combat uniquement selon les forces militaires, technologies de combat, défense cible, fuel et rentabilité — **jamais biaisé par l'économie ou son humeur**.
-2. **`h.detach()` sur `strategy[4]` :** empêche les 4 curseurs stratégiques continus (`expedition_appetite`, `merchant_urgency`, `colonize_priority`, `fleet_aggression`) d'injecter du bruit de gradient dans les représentations de construction (`macro_logits`).
-3. **Logits bruts en sortie (`bot_ai_predict_v5`) :** l'IA ne renvoie pas des probabilités déjà normalisées, mais des scores bruts. C'est PHP qui met à `-inf` toutes les actions illégales avant le `Softmax` — garantissant **0 % d'actions impossibles** en jeu.
+### Pourquoi cette refonte `v9` change tout par rapport à `v7/v8`
+1. **Conscience directe de la légalité et de l'avancement d'épargne (`168D`) :** en `v7/v8`, le réseau choisissait à l'aveugle parmi 48 boutons (`95,4%` de ses choix #1 étaient rejetés en Prod !). En `v9`, il voit exactement quelles actions sont faisables/payables maintenant (`legal_mask[48]`) et à quel pourcentage il approche de chaque mine/tech/bâtiment (`action_readiness[48]`).
+2. **Masquage légal intégré dans le graphe ONNX :** toutes les actions illégales ou impayables reçoivent `-1000` dans le modèle lui-même → **`97,6%` à `100%` des choix #1 directement acceptés** en jeu réel.
+3. **Critic PPO totalement découplé (`value_head(x)`) :** optimisé séparément (`3x` LR, retiré à l'export ONNX), donc les gradients de valeur ne polluent jamais les décisions de l'Actor.
+4. **Isolation tactique Raid (`18D` + `Pairwise Margin Ranking`) :** la tour Raid ne lit que les 18 signaux de combat de `0..71` (insensible au profil Mineur/Raideur) et reconnaît un frigo rentable (`+0,997`) face à un bunker (`-1,000`) avec `100%` de séparation.
 
 ---
 
-## 3. Ce que voit l'IA : les 72 dimensions en entrée (`features[72]`)
+## 3. Ce que voit l'IA : les 168 entrées (`features[168]`)
 
 | Indices | Bloc | Contenu exact |
-|---|---|---|
-| `0 .. 5` | Ressources & Stockage | `log1p(M, C, D) / 20`, taux de remplissage des dépôts `(0 .. 2.0)` |
-| `6 .. 7` | Énergie & Place | Solde énergétique `/ 5000` (`-1 .. 1`), ratio cases occupées / max |
-| `8 .. 15` | Infrastructures | Mines M/C/D, Centrale solaire, Usine robots, Chantier, Labo, Nanites |
-| `16 .. 20` | Techs & États | Astrophysique, Plasma, Armes, a-des-cargos, recherche en cours |
-| `21 .. 27` | Profil & Menace | One-hot Profil (`Mineur/Raideur/Scientifique`), Sous-type (`Def/Éq/Off`), alerte menace |
+| --- | --- | --- |
+| `0 .. 5` | Ressources & Hangars | `log1p(M, C, D) / 20`, taux de remplissage des dépôts `(0 .. 2.0)` |
+| `6 .. 7` | Énergie & Cases | Solde énergétique `/ 5000` (`-1 .. 1`), ratio cases occupées / max |
+| `8 .. 15` | Bâtiments clés | Mines M/C/D, Centrale solaire, Robots, Chantier, Labo, Nanites |
+| `16 .. 20` | Techs & États | Astrophysique, Plasma, Armes, cargos présents, recherche en cours |
+| `21 .. 27` | Profil & Menace | One-hot Profil (`Mineur/Raideur/Scientifique`), Sous-type (`Def/Éq/Off`), menace entrante |
 | `28 .. 31` | Contexte Raid | Butin potentiel, débris attendus, défenses cibles, priorité cible (`0` hors raid) |
-| `32 .. 44` | Avancé & Empire | Fusion, dépôts, temp., nb planètes, slots flottes/expé, énergie/ordi/propulseurs/combat |
-| `45 .. 57` | Flotte & Prod | Logs quantités (combat, def, cargos, prod horaire M/C/D, sats, foreuses, recycleurs, sondes), files, lune |
-| `58 .. 63` | Classe & Ratios | Collecteur/Général/Explorateur, ratio énergie `max/used`, déséquilibre `M vs 1.5C`, ratio deut |
-| `64 .. 71` | Empire & Escorte `v6+` | Ratio éco planète/empire, RRI+Labo, marge colonisation, ratio vaisseaux lourds, défenses lourdes cible, capa, fuel, distance |
+| `32 .. 63` | Empire, Flotte, Classe | Fusion, dépôts, temp., nb planètes, slots, techs, flotte/défenses, prod/h, files, lune, classe |
+| `64 .. 71` | Empire & Escorte | Ratio éco planète/empire, RRI+Labo, marge colos, ratio lourds, défenses lourdes, fuel, distance |
+| `72 .. 119` | **`legal_mask[48]`** | `1.0` si l'action est légale, prérequis/plafonds/file OK et payable maintenant, sinon `0.0` (`0` en mode raid) |
+| `120 .. 167` | **`action_readiness[48]`** | Avancement d'épargne `[0..1]` (`min(m/cm, c/cc, d/cd)`, `0.05` si dépasse le hangar) ; index `167` = meilleure cible d'épargne mine/tech/fusion/nanite |
 
 ---
 
 ## 4. Les 48 actions Macro (`macro_logits[48]`)
 
-- **`0 .. 12` (13 Bâtiments) :** Mines (`M=0, C=1, D=2`), Centrale solaire (`3`), Fusion (`4`), Hangars M/C/D (`5, 6, 7`), Robots (`8`), Chantier (`9`), Labo (`10`), Nanite (`11`), Terraformer (`12`).
+- **`0 .. 12` (13 Bâtiments) :** Mines (`M=0, C=1, D=2`), Solaire (`3`), Fusion (`4`), Hangars M/C/D (`5, 6, 7`), Robots (`8`), Chantier (`9`), Labo (`10`), Nanite (`11`), Terraformeur (`12`).
 - **`13 .. 27` (15 Recherches) :** Astrophysique (`13`), Énergie (`14`), Plasma (`15`), Ordinateur (`16`), Espionnage (`17`), Armes (`18`), Bouclier (`19`), Protection (`20`), Combustion (`21`), Impulsion (`22`), Hyperespace prop. (`23`), Laser (`24`), Ions (`25`), Hyperespace tech (`26`), RRI (`27`).
-- **`28 .. 46` (19 Unités & Défenses) :** PT (`28`), GT (`29`), Ch.léger (`30`), Ch.lourd (`31`), Croiseur (`32`), VB (`33`), Traqueur (`34`), Bombardier (`35`), Destructeur (`36`), Recycleur (`37`), Sonde (`38`), Sat.solaire (`39`), Éclaireur (`40`), LM (`41`), LL (`42`), AL (`43`), Gauss (`44`), Plasma (`45`), Colo (`46`).
-- **`47` (Stratégique) :** `save_resources` — économiser explicitement sans vider les ressources dans des vaisseaux.
+- **`28 .. 46` (19 Unités & Défenses) :** PT (`28`), GT (`29`), Ch.léger (`30`), Ch.lourd (`31`), Croiseur (`32`), VB (`33`), Traqueur (`34`), Bombardier (`35`), Destructeur (`36`), Recycleur (`37`), Sonde (`38`), Sat.solaire (`39`), Éclaireur (`40`), LM (`41`), LL (`42`), AL (`43`), Gauss (`44`), Plasma (`45`), Vaisseau de colo (`46`).
+- **`47` (Stratégique) :** `save_resources` — épargner délibérément pour une grosse mine, tech ou centrale plutôt que gaspiller en petites unités.
 
 ---
 
-## 5. Pipeline d'entraînement Multi-Passes (Google Colab GPU)
+## 5. Simulateur multi-jours, Entraînement & Tournoi OGame 7 jours
 
-```mermaid
-flowchart LR
-    D["ReplayBuffer (Snapshots + Exemples RL 5-step AWR + Vrais Combats)"] --> P1_BC
-    subgraph PASS1["Passe 1: Fondation"]
-        P1_BC["Stage A1: Masked-Logit BC (60 epochs)"] --> P1_CR["Critic Warmup (5 epochs)"]
-        P1_CR --> P1_R["Stage A2: Tour Raid FFI + DB (50 epochs)"]
-        P1_R --> P1_PPO["Stage B: PPO Vectorisé 32k mondes + EMA 0.88"]
-    end
-    PASS1 --> CHECK["Meilleur checkpoint EMA"]
-    subgraph PASSN["Passes 2 à 4: Auto-Amélioration Sans Oubli"]
-        CHECK --> EXIT["ExIt: Lookahead 4096 mondes x 8 branches"]
-        CHECK --> DAG["DAgger: États d'erreur vs Teacher"]
-        EXIT --> MIX["Inline Replay GPU (ExIt + DAgger + Top-AWR)"]
-        DAG --> MIX
-        MIX --> PN_PPO["Stage B: PPO + Gaussian Strategy RL + Raid Holdout"]
-    end
-    PN_PPO --> EXPORT["Export ONNX CPU -> Auto-Gate -> BotAiFfiTest -> MEP Prod"]
-```
-
-### Mécanismes clés anti-oubli (`v5 → v7`)
-- **Pas de réinitialisation BC en Passe 2+ :** les passes 2 à 4 repartent du meilleur modèle EMA et injectent un replay GPU (`ExIt` + `DAgger` plafonné + meilleures transitions réelles pondérées par `return_5step` AWR).
-- **Avantage PPO dual découplé :** `macro_logits` apprend uniquement sur la récompense OGame pure (`b_adv`), tandis que `strategy[4]` apprend sur sa propre récompense contextuelle (`b_st_adv` pour expéditions/marchand/colos/agression).
-- **Simulateur 1:1 synchronisé (`ogame_vec_env.py`) :** tourne à **`148 500+` pas complets/sec sur L4** (~1M+ en rollout pur sur RTX 5060 Ti) grâce à `F.one_hot`, TF32, `observe_step()` et `torch.compile(forward_with_value)`.
+- **Simulateur physique 1:1 PHP ↔ Python ↔ GPU ([`ml/ogame_sim.py`](file:///home/toor/ogamex_preprod/ml/ogame_sim.py) & [`ml/ogame_vec_env.py`](file:///home/toor/ogamex_preprod/ml/ogame_vec_env.py)) :**
+  - Pas réel d'`1 heure` virtuelle (`SIM_SPEED = 20`, rollouts PPO de `48h` avec `gamma = 0.985`, Tournoi d'évaluation sur **`168h` = 7 jours complets**).
+  - Règles exactes Gameforge & PHP : consommation de deutérium de la Centrale à Fusion, temps de construction (Robots + Nanite) et de recherche (Labo + RRI), pertes réelles par débordement de hangars, menaces de raids ennemis sur stocks non défendus, vrais points OGame (`1 pt = 1 000 ressources`) — **zéro bonus artificiel par bâtiment**.
+  - Débit GPU mesuré : `~135 000–160 000` heures simulées/sec sur RTX 5060 Ti (`BF16` + `torch.compile`).
+- **Résultats de référence (`v9+29177842` vs `v8+e05b6ccb` vs Bot Math ROI sur Tournoi 7 jours, 72 empires) :**
+  - **Bot Math ROI :** `+222 077 pts` | `+3 089 040 prod/h`
+  - **Ancienne IA `v8` :** `+252 033 pts` | `+3 286 480 prod/h` | `30,5%` choix #1 valides (`4,6%` en Prod)
+  - **Nouvelle IA `v9` :** **`+296 840 pts` (`+17,8%` vs `v8`, `+33,7%` vs ROI)** | **`+3 680 276 prod/h` (`+12,0%`)** | **`100%` choix #1 valides (`97,6%` en Prod live)** | **Raid `100%` Frigo/Bunker**.
+- **Hors périmètre neuronal (gérés par services PHP dédiés) :** lunes (`BotMoonService`), Formes de vie (`LifeformService`), coordonnées de colonisation (`BotColonizationService`) et fleetsave (`BotFleetsaveService`).

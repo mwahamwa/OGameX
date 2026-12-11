@@ -415,11 +415,13 @@ def run_pipeline(args: argparse.Namespace) -> int:
         proxy_token = conn["token"]
         print(f"[Colab API] Runtime provisioned: {runtime_name}")
 
-        # Upload dataset and ML training files
+        # Upload dataset and ML training files (v9 168D action-aware pipeline)
         uploads = [
             ("dataset.jsonl.gz", args.dataset),
             ("battle_ffi.py", os.path.join(args.ml_dir, "battle_ffi.py")),
             ("ogame_sim.py", os.path.join(args.ml_dir, "ogame_sim.py")),
+            ("ogame_vec_env.py", os.path.join(args.ml_dir, "ogame_vec_env.py")),
+            ("benchmark_ai.py", os.path.join(args.ml_dir, "benchmark_ai.py")),
             ("train_bot_ai.py", os.path.join(args.ml_dir, "train_bot_ai.py")),
         ]
         if args.battle_lib and os.path.isfile(args.battle_lib):
@@ -437,9 +439,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
             "from train_bot_ai import train_and_export\n"
             f"args = argparse.Namespace(dataset='dataset.jsonl.gz', "
             f"battle_lib={'\"libbattle_engine_ffi.so\"' if (args.battle_lib and os.path.isfile(args.battle_lib)) else 'None'}, "
-            f"output='bot_brain.onnx', synth_macro=10000, bc_epochs=45, raid_epochs=30, rl_episodes=150, "
-            f"rl_batch_envs=128, rl_horizon=24, sim_battles=3000, lr=1e-3, "
-            f"max_minutes={float(args.max_minutes)}, seed=42, cpu=False)\n"
+            f"output='bot_brain.onnx', export_test_fixture=None, hidden_dim=384, num_blocks=5, passes=2, "
+            f"synth_macro=120000, bc_epochs=45, raid_epochs=35, rl_episodes=140, "
+            f"rl_batch_envs=0, rl_horizon=48, sim_battles=60000, lr=1e-3, "
+            f"max_minutes={float(args.max_minutes)}, seed=42, init_checkpoint=None, save_checkpoint=None, cpu=False)\n"
             "train_and_export(args)\n"
         )
         print(f"[Colab API] Executing training on kernel {kernel_id} (cap {args.max_minutes} min)...")
@@ -461,7 +464,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Run OGameX Phase 19 Bot AI v3 training via Google Colab API")
+    p = argparse.ArgumentParser(description="Run OGameX Bot AI v9 training via Google Colab API")
     p.add_argument("--token", type=str, default=None, help="Colab OAuth2 bearer token (or set COLAB_OAUTH_TOKEN)")
     p.add_argument("--check", action="store_true", help="Inspect subscription & T4 spec only (0 CU)")
     p.add_argument("--cleanup", action="store_true", help="Delete any active Colab runtimes immediately")
