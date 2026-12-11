@@ -15,7 +15,7 @@ use OGame\Services\UnitQueueService;
 use Throwable;
 
 /**
- * Pure-Rust tract-onnx FFI inference service for Bot AI v6 (72 features -> 48 actions + multi-head strategy).
+ * Pure-Rust tract-onnx FFI inference service for Bot AI v9 (168 action-aware features -> 48 actions + multi-head strategy).
  *
  * Uses process-wide OnceLock model caching inside libbot_ai_ffi.so and
  * gracefully degrades to deterministic PHP heuristics when the shared library
@@ -23,7 +23,7 @@ use Throwable;
  */
 class BotAiFfiService
 {
-    public const string MODEL_VERSION = 'v8';
+    public const string MODEL_VERSION = 'v9';
 
     public const string DECISION_SOURCE_PREFIX = 'onnx_autonomous_';
 
@@ -53,11 +53,16 @@ class BotAiFfiService
         return self::$modelBuildVersionCache[$cacheKey] = self::MODEL_VERSION;
     }
 
-    public const int FEATURE_DIM = 72;
+    public const int BASE_FEATURE_DIM = 72;
+
+    public const int FEATURE_DIM = 168;
 
     public const int MACRO_ACTION_DIM = 48;
 
     public const int STRATEGY_DIM = 4;
+
+    /** @var array<int, int> */
+    private const array SAVE_TARGET_BUCKETS = [0, 1, 2, 4, 11, 13, 14, 15];
 
     /**
      * Canonical 48 action buckets matching BotBrainNetV4 ONNX macro_logits output head.
@@ -188,6 +193,8 @@ class BotAiFfiService
 
     private static string|null $initializedModelPath = null;
 
+    private static int $loadedInputDim = 0;
+
     private static bool $unavailableLogged = false;
 
     private static int $turnInferenceCount = 0;
@@ -243,6 +250,7 @@ class BotAiFfiService
     {
         self::$sharedFfi = null;
         self::$initializedModelPath = null;
+        self::$loadedInputDim = 0;
         self::$unavailableLogged = false;
         self::clearCache();
     }
@@ -408,7 +416,7 @@ class BotAiFfiService
      * } $raidContext
      * @return array<int, float>
      */
-    public function extractFeatures(BotContext $context, array $raidContext = []): array
+    private function extractBaseFeatures(BotContext $context, array $raidContext = []): array
     {
         $planet = $context->planetService;
         $player = $context->playerService;
@@ -591,6 +599,352 @@ class BotAiFfiService
     }
 
     /**
+     * Extract full 168-float v9 feature vector: [0..71] base telemetry + [72..119] legal_mask + [120..167] action_readiness.
+     *
+     * @param array<string, mixed> $raidContext
+     * @return array<int, float>
+     */
+    public function extractFeatures(BotContext $context, array $raidContext = []): array
+    {
+        $base = $this->extractBaseFeatures($context, $raidContext);
+        if ($raidContext !== []) {
+            for ($i = 0; $i < self::MACRO_ACTION_DIM * 2; $i++) {
+                $base[] = 0.0;
+            }
+
+            return $base;
+        }
+
+        $signals = $this->computeActionSignals($context);
+        foreach ($signals['legal'] as $v) {
+            $base[] = $v;
+        }
+        foreach ($signals['readiness'] as $v) {
+            $base[] = $v;
+        }
+
+        return $base;
+    }
+
+    /**
+     * Compute exact 48D live legality mask and 48D affordability readiness matching buildAutonomousActions() 1:1.
+     *
+     * @return array{legal: array<int, float>, readiness: array<int, float>}
+     */
+    public function computeActionSignals(BotContext $context): array
+    {
+        $planet = $context->planetService;
+        $player = $context->playerService;
+        $isMoon = $planet->isMoon();
+        $energy = $context->getEnergy();
+        $solarLevel = $context->getBuildingLevel('solar_plant');
+        $fusionLevel = $context->getBuildingLevel('fusion_plant');
+        $metalLevel = $context->getBuildingLevel('metal_mine');
+        $crystalLevel = $context->getBuildingLevel('crystal_mine');
+        $deutLevel = $context->getBuildingLevel('deuterium_synthesizer');
+        $shipyardLevel = $context->getBuildingLevel('shipyard');
+        $labLevel = $context->getBuildingLevel('research_lab');
+
+        $hasEnergyEmergency = !$isMoon && ($energy < 0 || (($metalLevel + $crystalLevel + $deutLevel) >= 1 && $solarLevel === 0 && $fusionLevel === 0));
+        $metalCap = max(10000.0, $context->getMetalStorage());
+        $crystalCap = max(10000.0, $context->getCrystalStorage());
+        $deutCap = max(10000.0, $context->getDeuteriumStorage());
+        $metalAmt = max(0.0, $context->getMetal());
+        $crystalAmt = max(0.0, $context->getCrystal());
+        $deutAmt = max(0.0, $context->getDeuterium());
+        $metalRatio = $metalAmt / $metalCap;
+        $crystalRatio = $crystalAmt / $crystalCap;
+        $deutRatio = $deutAmt / $deutCap;
+        $freeFields = $context->getMaxFields() - $context->getUsedFields();
+
+        $buildingQueueService = resolve(BuildingQueueService::class);
+        $buildQueue = $buildingQueueService->retrieveQueue($planet);
+        $maxQueueFill = max(1, min(5, (int) config('bots.max_build_queue_fill', 2)));
+        $queuedCount = $buildQueue->count();
+        $buildingQueueFull = $buildQueue->isQueueFull() || $queuedCount >= $maxQueueFill;
+        /** @var array<int, bool> $queuedBuildingObjectIds */
+        $queuedBuildingObjectIds = [];
+        foreach ($buildQueue->queue as $qBuildingItem) {
+            $queuedBuildingObjectIds[$qBuildingItem->object->id] = true;
+        }
+        $remainingFields = $planet->getPlanetFieldMax() - ($planet->getBuildingCount() + $queuedCount);
+
+        $unitQueueFull = false;
+        /** @var array<int, int> $queuedByObjectId */
+        $queuedByObjectId = [];
+        if ($shipyardLevel >= 1) {
+            $unitQueueService = resolve(UnitQueueService::class);
+            $unitQueueItems = $unitQueueService->retrieveQueueItems($planet);
+            $lastQueueTimeEnd = $unitQueueService->retrieveQueueTimeEnd($planet);
+            $unitQueueFull = $unitQueueItems->count() >= 3
+                || ($lastQueueTimeEnd && ($lastQueueTimeEnd - time()) > 7200);
+            foreach ($unitQueueItems as $qItem) {
+                $objId = (int) $qItem->object_id;
+                $queuedByObjectId[$objId] = ($queuedByObjectId[$objId] ?? 0) + (int) $qItem->object_amount;
+            }
+        }
+
+        $econLvl = ($metalLevel + $crystalLevel + $deutLevel) / 3.0;
+        $totalCombatShips = $planet->getObjectAmount('light_fighter')
+            + $planet->getObjectAmount('heavy_fighter')
+            + $planet->getObjectAmount('cruiser')
+            + $planet->getObjectAmount('battle_ship')
+            + $planet->getObjectAmount('battlecruiser')
+            + $planet->getObjectAmount('destroyer')
+            + $planet->getObjectAmount('bomber')
+            + $planet->getObjectAmount('reaper')
+            + ($queuedByObjectId[204] ?? 0)
+            + ($queuedByObjectId[205] ?? 0)
+            + ($queuedByObjectId[206] ?? 0)
+            + ($queuedByObjectId[207] ?? 0)
+            + ($queuedByObjectId[211] ?? 0)
+            + ($queuedByObjectId[213] ?? 0)
+            + ($queuedByObjectId[215] ?? 0)
+            + ($queuedByObjectId[218] ?? 0);
+
+        $fleetAggression = (float) (self::$lastStrategy['fleet_aggression'] ?? 0.5);
+        if ($econLvl < 8.0) {
+            $combatFleetCap = ($context->profile === BotTurnService::PROFILE_RAIDER || $context->subType === BotTurnService::SUBTYPE_OFFENSIVE) ? 15 : 0;
+        } else {
+            $baseFleetCap = 16.0 * pow(1.22, min(28.0, $econLvl - 8.0));
+            $profMult = match ($context->profile) {
+                BotTurnService::PROFILE_RAIDER => 1.8,
+                BotTurnService::PROFILE_MINER => 0.7,
+                default => 1.0,
+            };
+            $subMult = match ($context->subType) {
+                BotTurnService::SUBTYPE_OFFENSIVE => 1.4,
+                BotTurnService::SUBTYPE_DEFENSIVE => 0.55,
+                default => 1.0,
+            };
+            $combatFleetCap = max(15, (int) round($baseFleetCap * $profMult * $subMult * (0.7 + (0.6 * $fleetAggression))));
+        }
+
+        $profileCargoCap = match ($context->profile) {
+            BotTurnService::PROFILE_MINER => 4000,
+            BotTurnService::PROFILE_RAIDER => 8000,
+            default => 5000,
+        };
+        $cargoCap = min($profileCargoCap, max(120, (int) round(30.0 * pow(1.18, min(28.0, $econLvl)))));
+        $currentCargos = $planet->getObjectAmount('small_cargo')
+            + $planet->getObjectAmount('large_cargo')
+            + ($queuedByObjectId[202] ?? 0)
+            + ($queuedByObjectId[203] ?? 0);
+        $probeCap = $context->profile === BotTurnService::PROFILE_RAIDER ? 120 : 75;
+        $recyclerCap = max(30, min(2500, (int) ceil($totalCombatShips * 0.25) + 40));
+        $pathfinderCap = min(300, max(20, $player->getExpeditionSlotsMax() * 30));
+
+        $defenseCaps = match ($context->subType) {
+            BotTurnService::SUBTYPE_DEFENSIVE => [
+                'rocket_launcher' => 15000,
+                'light_laser' => 8000,
+                'heavy_laser' => 2000,
+                'gauss_cannon' => 600,
+                'plasma_turret' => 200,
+            ],
+            BotTurnService::SUBTYPE_OFFENSIVE => [
+                'rocket_launcher' => 2500,
+                'light_laser' => 1500,
+                'heavy_laser' => 300,
+                'gauss_cannon' => 100,
+                'plasma_turret' => 40,
+            ],
+            default => [
+                'rocket_launcher' => 6000,
+                'light_laser' => 3500,
+                'heavy_laser' => 800,
+                'gauss_cannon' => 250,
+                'plasma_turret' => 100,
+            ],
+        };
+
+        $planetCount = max(1, $player->planets->planetCount());
+        $maxPlanets = $player->getMaxPlanetAmount();
+        $empireUnits = $this->getEmpireUnitTotals($player);
+        $empireProbes = $empireUnits['espionage_probe'] ?? 0;
+        $empireProbeCap = max(180, $probeCap * min(5, max(2, $planetCount)));
+        $empireCargos = ($empireUnits['small_cargo'] ?? 0) + ($empireUnits['large_cargo'] ?? 0);
+        $empireCargoCap = $cargoCap * max(2, $planetCount);
+        $empireRecyclers = $empireUnits['recycler'] ?? 0;
+        $empireRecyclerCap = $recyclerCap * min(4, max(2, $planetCount));
+        $empirePathfinders = $empireUnits['pathfinder'] ?? 0;
+        $empirePathfinderCap = $pathfinderCap * min(3, max(1, $planetCount));
+        $empireCombatShips = ($empireUnits['light_fighter'] ?? 0)
+            + ($empireUnits['heavy_fighter'] ?? 0)
+            + ($empireUnits['cruiser'] ?? 0)
+            + ($empireUnits['battle_ship'] ?? 0)
+            + ($empireUnits['battlecruiser'] ?? 0)
+            + ($empireUnits['destroyer'] ?? 0)
+            + ($empireUnits['bomber'] ?? 0)
+            + ($empireUnits['reaper'] ?? 0);
+        $empireCombatCap = max(30, $combatFleetCap * min(5, max(2, $planetCount)));
+
+        $legal = array_fill(0, self::MACRO_ACTION_DIM, 0.0);
+        $readiness = array_fill(0, self::MACRO_ACTION_DIM, 0.0);
+        $anyLegal = false;
+
+        $computeReadiness = function (float $cm, float $cc, float $cd) use ($metalAmt, $crystalAmt, $deutAmt, $metalCap, $crystalCap, $deutCap): float {
+            if ($cm > $metalCap || $cc > $crystalCap || $cd > $deutCap) {
+                return 0.05;
+            }
+            $rm = $cm > 0.0 ? ($metalAmt / $cm) : 1.0;
+            $rc = $cc > 0.0 ? ($crystalAmt / $cc) : 1.0;
+            $rd = $cd > 0.0 ? ($deutAmt / $cd) : 1.0;
+
+            return $this->clamp(min($rm, $rc, $rd), 0.0, 1.0);
+        };
+
+        // 0..12 Buildings
+        if (!$buildingQueueFull) {
+            foreach (self::BUILDING_BUCKETS as $bIdx => $machineName) {
+                if (!$this->isBuildingCandidateAllowed(
+                    $machineName,
+                    $context,
+                    $planet,
+                    $freeFields,
+                    $remainingFields,
+                    $queuedCount,
+                    $queuedBuildingObjectIds,
+                    $hasEnergyEmergency,
+                    $econLvl
+                )) {
+                    continue;
+                }
+                $isEnergyRescue = $hasEnergyEmergency && ($machineName === 'solar_plant' || $machineName === 'fusion_plant');
+                $isStorageOverflow = ($machineName === 'metal_store' && $metalRatio >= 0.92)
+                    || ($machineName === 'crystal_store' && $crystalRatio >= 0.92)
+                    || ($machineName === 'deuterium_store' && $deutRatio >= 0.92);
+                $isEmergency = $isEnergyRescue || $isStorageOverflow;
+
+                $price = ObjectService::getObjectPrice($machineName, $planet);
+                if ($isEmergency || $planet->hasResources($price)) {
+                    $legal[$bIdx] = 1.0;
+                    $readiness[$bIdx] = 1.0;
+                    $anyLegal = true;
+                } else {
+                    $readiness[$bIdx] = $computeReadiness(
+                        (float) $price->metal->get(),
+                        (float) $price->crystal->get(),
+                        (float) $price->deuterium->get()
+                    );
+                }
+            }
+        }
+
+        // 13..27 Researches
+        if (!$isMoon && $labLevel >= 1 && !$context->isResearchInProgress()) {
+            foreach (self::RESEARCH_BUCKETS as $rIdx => $techName) {
+                if ($techName === 'astrophysics' && $labLevel < 3) {
+                    continue;
+                }
+                if (!ObjectService::objectRequirementsMet($techName, $planet)) {
+                    continue;
+                }
+                $price = ObjectService::getObjectPrice($techName, $planet);
+                if ($planet->hasResources($price)) {
+                    $legal[$rIdx] = 1.0;
+                    $readiness[$rIdx] = 1.0;
+                    $anyLegal = true;
+                } else {
+                    $readiness[$rIdx] = $computeReadiness(
+                        (float) $price->metal->get(),
+                        (float) $price->crystal->get(),
+                        (float) $price->deuterium->get()
+                    );
+                }
+            }
+        }
+
+        // 28..46 Units & Defenses
+        if ($shipyardLevel >= 1 && !$unitQueueFull) {
+            foreach (self::UNIT_BUCKETS as $uIdx => $unitName) {
+                if ($isMoon && $unitName === 'solar_satellite') {
+                    continue;
+                }
+                if ($hasEnergyEmergency && $unitName !== 'solar_satellite') {
+                    continue;
+                }
+                if ($unitName === 'solar_satellite' && !$hasEnergyEmergency && $energy >= 50) {
+                    continue;
+                }
+
+                $unitObj = ObjectService::getUnitObjectByMachineName($unitName);
+                $unitTotal = $planet->getObjectAmount($unitName) + ($queuedByObjectId[$unitObj->id] ?? 0);
+
+                if ($unitName === 'colony_ship' && ($planetCount >= $maxPlanets || $unitTotal >= 1)) {
+                    continue;
+                }
+                if ($unitName === 'espionage_probe' && ($unitTotal >= $probeCap || $empireProbes >= $empireProbeCap)) {
+                    continue;
+                }
+                if ($unitName === 'recycler' && ($unitTotal >= $recyclerCap || $empireRecyclers >= $empireRecyclerCap)) {
+                    continue;
+                }
+                if ($unitName === 'pathfinder' && ($unitTotal >= $pathfinderCap || $empirePathfinders >= $empirePathfinderCap)) {
+                    continue;
+                }
+                if ($unitName === 'small_cargo' && $econLvl >= 12.0 && $unitTotal >= min(600, (int) ceil($cargoCap / 4))) {
+                    continue;
+                }
+                if (in_array($unitName, ['small_cargo', 'large_cargo'], true) && ($currentCargos >= $cargoCap || $empireCargos >= $empireCargoCap)) {
+                    continue;
+                }
+                if (isset($defenseCaps[$unitName]) && $unitTotal >= $defenseCaps[$unitName]) {
+                    continue;
+                }
+                if (
+                    in_array($unitName, ['light_fighter', 'heavy_fighter', 'cruiser', 'battle_ship', 'battlecruiser', 'destroyer', 'bomber'], true)
+                    && ($totalCombatShips >= $combatFleetCap || $empireCombatShips >= $empireCombatCap)
+                ) {
+                    continue;
+                }
+                if (!ObjectService::objectRequirementsMet($unitName, $planet) || !ObjectService::objectCharacterClassMet($unitName, $planet)) {
+                    continue;
+                }
+
+                $maxBuild = ObjectService::getObjectMaxBuildAmount($unitName, $planet, true);
+                if ($maxBuild > 0) {
+                    $legal[$uIdx] = 1.0;
+                    $readiness[$uIdx] = 1.0;
+                    $anyLegal = true;
+                } else {
+                    $price = ObjectService::getObjectPrice($unitName, $planet);
+                    $readiness[$uIdx] = $computeReadiness(
+                        (float) $price->metal->get(),
+                        (float) $price->crystal->get(),
+                        (float) $price->deuterium->get()
+                    );
+                }
+            }
+        }
+
+        // 47: save_resources
+        $metalStoreId = ObjectService::getObjectByMachineName('metal_store')->id;
+        $crystalStoreId = ObjectService::getObjectByMachineName('crystal_store')->id;
+        $deutStoreId = ObjectService::getObjectByMachineName('deuterium_store')->id;
+        $overflowWithoutQueuedStore = ($metalRatio >= 0.88 && !isset($queuedBuildingObjectIds[$metalStoreId]))
+            || ($crystalRatio >= 0.88 && !isset($queuedBuildingObjectIds[$crystalStoreId]))
+            || ($deutRatio >= 0.88 && !isset($queuedBuildingObjectIds[$deutStoreId]));
+        if ((!$hasEnergyEmergency && !$overflowWithoutQueuedStore) || !$anyLegal) {
+            $legal[47] = 1.0;
+        }
+
+        $bestSaveProg = 0.0;
+        foreach (self::SAVE_TARGET_BUCKETS as $targetIdx) {
+            $rk = $readiness[$targetIdx] ?? 0.0;
+            if ($rk >= 0.25 && $rk < 1.0 && $rk > $bestSaveProg) {
+                $bestSaveProg = $rk;
+            }
+        }
+        $readiness[47] = $bestSaveProg;
+
+        return [
+            'legal' => $legal,
+            'readiness' => $readiness,
+        ];
+    }
+
+    /**
      * Run ONNX v5/v4 inference via Rust FFI and return raw macro logits + softmax probs + raid_score + batch_scale + strategy heads.
      *
      * @param array<string, mixed> $raidContext
@@ -622,20 +976,23 @@ class BotAiFfiService
         try {
             $startNs = hrtime(true);
 
-            $inBuf = $ffi->new('float[' . self::FEATURE_DIM . ']');
+            $effectiveDim = self::$loadedInputDim === self::BASE_FEATURE_DIM
+                ? self::BASE_FEATURE_DIM
+                : self::FEATURE_DIM;
+            $inBuf = $ffi->new('float[' . $effectiveDim . ']');
             $outMacroBuf = $ffi->new('float[' . self::MACRO_ACTION_DIM . ']');
             $outRaidBuf = $ffi->new('float[1]');
             $outBatchBuf = $ffi->new('float[1]');
             $outStratBuf = $ffi->new('float[' . self::STRATEGY_DIM . ']');
 
-            for ($i = 0; $i < self::FEATURE_DIM; $i++) {
-                $inBuf[$i] = $features[$i];
+            for ($i = 0; $i < $effectiveDim; $i++) {
+                $inBuf[$i] = $features[$i] ?? 0.0;
             }
 
             // @phpstan-ignore-next-line
             $rc = (int) $ffi->bot_ai_predict_v5(
                 $inBuf,
-                self::FEATURE_DIM,
+                $effectiveDim,
                 $outMacroBuf,
                 self::MACRO_ACTION_DIM,
                 $outRaidBuf,
@@ -944,16 +1301,19 @@ class BotAiFfiService
             + ($empireUnits['reaper'] ?? 0);
         $empireCombatCap = max(30, $combatFleetCap * min(5, max(2, $planetCount)));
         $remainingFields = $planet->getPlanetFieldMax() - ($planet->getBuildingCount() + $queuedCount);
-        $savingForTopTarget = !$hasEnergyEmergency && $this->shouldSaveForTopTarget(
-            $orderedBuckets,
-            $probs,
-            $planet,
-            $context,
-            $buildingQueueFull,
-            $remainingFields,
-            $queuedCount,
-            $queuedBuildingObjectIds
-        );
+        // Naturally returns false on v9 (168D) since unaffordable logits are masked to -1000 in-graph;
+        // still guards legacy 72D blind models and unit tests against cheap filler unit drain.
+        $savingForTopTarget = !$hasEnergyEmergency
+            && $this->shouldSaveForTopTarget(
+                $orderedBuckets,
+                $probs,
+                $planet,
+                $context,
+                $buildingQueueFull,
+                $remainingFields,
+                $queuedCount,
+                $queuedBuildingObjectIds
+            );
 
         $actions = [];
         foreach ($orderedBuckets as $bucketIdx) {
@@ -1278,6 +1638,7 @@ class BotAiFfiService
                 self::$sharedFfi = FFI::cdef(
                     'uint32_t bot_ai_abi_version(void);
                     int32_t bot_ai_is_loaded(void);
+                    size_t bot_ai_input_dim(void);
                     int32_t bot_ai_init(const char* model_path);
                     int32_t bot_ai_predict(const float* features, size_t features_len, float* out_macro, size_t macro_len, float* out_raid_score);
                     int32_t bot_ai_predict_v4(const float* features, size_t features_len, float* out_macro, size_t macro_len, float* out_raid_score, float* out_batch_scale, float* out_strategy, size_t strategy_len);
@@ -1293,6 +1654,11 @@ class BotAiFfiService
                     return false;
                 }
                 self::$initializedModelPath = $modelPath;
+                // @phpstan-ignore-next-line
+                $detectedDim = (int) self::$sharedFfi->bot_ai_input_dim();
+                self::$loadedInputDim = in_array($detectedDim, [self::BASE_FEATURE_DIM, self::FEATURE_DIM], true)
+                    ? $detectedDim
+                    : self::FEATURE_DIM;
             }
 
             return true;

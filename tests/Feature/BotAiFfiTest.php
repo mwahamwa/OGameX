@@ -1668,7 +1668,14 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         ]);
 
         $this->assertCount(BotAiFfiService::FEATURE_DIM, $feats);
-        $this->assertSame(72, BotAiFfiService::FEATURE_DIM);
+        $this->assertSame(72, BotAiFfiService::BASE_FEATURE_DIM);
+        $this->assertSame(168, BotAiFfiService::FEATURE_DIM);
+        // Raid-only queries zero-pad [72..167] fast path; macro queries populate 48D legal_mask + 48D readiness.
+        $this->assertSame(0.0, $feats[72]);
+        $macroFeats = $ffiService->extractFeatures($context);
+        $this->assertCount(168, $macroFeats);
+        $legalSlice = array_slice($macroFeats, 72, 48);
+        $this->assertGreaterThanOrEqual(1.0, array_sum($legalSlice), 'Macro 168D feature vector must expose at least 1 legal action.');
         $this->assertGreaterThanOrEqual(0.45, $feats[64]);
         $this->assertLessThanOrEqual(1.0, $feats[64]);
         $this->assertGreaterThan(0.25, $feats[65]);
@@ -1741,8 +1748,8 @@ class BotAiFfiTest extends IsolatedAccountTestCase
                 }
             }
             $this->assertIsArray($transitionRow);
-            $this->assertCount(72, $transitionRow['features']);
-            $this->assertCount(72, $transitionRow['next_features']);
+            $this->assertCount(BotAiFfiService::FEATURE_DIM, $transitionRow['features']);
+            $this->assertCount(BotAiFfiService::FEATURE_DIM, $transitionRow['next_features']);
         } finally {
             @unlink($tmpTraj);
             @unlink($tmpOut);

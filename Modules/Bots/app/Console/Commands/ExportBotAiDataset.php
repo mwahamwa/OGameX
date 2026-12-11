@@ -244,8 +244,8 @@ class ExportBotAiDataset extends Command
                         $featCount = count($rawFeats);
                         $nextCount = count($rawNext);
                         if (
-                            !in_array($featCount, [64, BotAiFfiService::FEATURE_DIM], true)
-                            || !in_array($nextCount, [64, BotAiFfiService::FEATURE_DIM], true)
+                            !in_array($featCount, [64, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::FEATURE_DIM], true)
+                            || !in_array($nextCount, [64, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::FEATURE_DIM], true)
                             || $bucket < 0
                             || $bucket >= BotAiFfiService::MACRO_ACTION_DIM
                         ) {
@@ -310,7 +310,7 @@ class ExportBotAiDataset extends Command
                     } elseif ($kind === 'raid_dispatch' && !empty($decoded['bot_id']) && !empty($decoded['target']) && is_array($decoded['features'] ?? null)) {
                         $key = ((int) $decoded['bot_id']) . ':' . ((string) $decoded['target']);
                         $rfCount = count($decoded['features']);
-                        if (in_array($rfCount, [64, BotAiFfiService::FEATURE_DIM], true)) {
+                        if (in_array($rfCount, [64, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::FEATURE_DIM], true)) {
                             $raidDispatchIndex[$key][] = [
                                 'ts' => (int) ($decoded['ts'] ?? 0),
                                 'features' => array_pad(
