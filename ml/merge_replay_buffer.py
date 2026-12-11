@@ -53,11 +53,13 @@ def merge_replay_sources(
                     row["seen_at"] = seen_at
                     kind = row.get("kind")
                     feats = row.get("features", [])
-                    if not isinstance(feats, list) or len(feats) not in (64, 72):
+                    if not isinstance(feats, list) or len(feats) not in (64, 72, 168):
                         continue
                     if len(feats) == 64:
                         feats = list(feats) + [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-                        row["features"] = feats
+                    if len(feats) == 72 and kind == "raid":
+                        feats = list(feats) + [0.0] * 96
+                    row["features"] = feats
 
                     if kind == "macro":
                         bucket = int(row.get("action_bucket", -1))

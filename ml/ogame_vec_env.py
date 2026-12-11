@@ -1,7 +1,7 @@
-"""GPU-vectorized 64-feature / 48-action OGame RL environment (`TorchOGameVecEnv`).
+"""GPU-vectorized 168-feature / 48-action OGame v9 action-aware RL environment (`TorchOGameVecEnv`).
 
 Exact batched tensor equivalent of `ml/ogame_sim.py` designed to execute tens of
-millions of OGame simulation turns entirely in PyTorch GPU/CPU tensors without
+millions of OGame simulation hours entirely in PyTorch GPU/CPU tensors without
 Python per-planet loops.
 """
 
@@ -13,9 +13,13 @@ import torch
 import torch.nn.functional as F
 
 from ogame_sim import (
+    BASE_FEATURE_DIM,
     BUILDING_PRICES,
     FEATURE_DIM,
     MACRO_ACTION_DIM,
+    SAVE_TARGET_BUCKETS,
+    SIM_DT_H,
+    SIM_SPEED,
     STRATEGY_DIM,
     TECH_NAMES,
     TECH_PRICES,
@@ -81,6 +85,12 @@ class TorchOGameVecEnv:
         empire_avg_econ: torch.Tensor | None = None,
         heavy_combat_ratio: torch.Tensor | None = None,
         colony_warmup: torch.Tensor | None = None,
+        build_busy_h: torch.Tensor | None = None,
+        research_busy_h: torch.Tensor | None = None,
+        account_points: torch.Tensor | None = None,
+        overflow_waste_eq: torch.Tensor | None = None,
+        raid_loot_eq: torch.Tensor | None = None,
+        raid_loss_eq: torch.Tensor | None = None,
     ) -> None:
         self.batch_size = batch_size
         self.device = device
@@ -124,6 +134,36 @@ class TorchOGameVecEnv:
             if colony_warmup is not None
             else torch.zeros(batch_size, dtype=torch.float32, device=device)
         )
+        self.build_busy_h = (
+            build_busy_h
+            if build_busy_h is not None
+            else (building_queue_fill.float() * 2.0)
+        )
+        self.research_busy_h = (
+            research_busy_h
+            if research_busy_h is not None
+            else torch.where(research_busy, 2.0, 0.0)
+        )
+        self.account_points = (
+            account_points
+            if account_points is not None
+            else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.overflow_waste_eq = (
+            overflow_waste_eq
+            if overflow_waste_eq is not None
+            else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.raid_loot_eq = (
+            raid_loot_eq
+            if raid_loot_eq is not None
+            else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.raid_loss_eq = (
+            raid_loss_eq
+            if raid_loss_eq is not None
+            else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
 
         self.bm, self.bc, self.bd, self.bfac = _build_price_tables(device)
         self._mine_indices = torch.tensor([0, 1, 2], dtype=torch.long, device=device)
@@ -131,11 +171,9 @@ class TorchOGameVecEnv:
         self._power_mask[3] = True
         self._power_mask[4] = True
         self._power_mask[39] = True
-        self._econ_tech_indices = torch.tensor([0, 1, 2, 13, 14, 15, 16, 18, 21, 22], dtype=torch.long, device=device)
-        self._core_tech_indices = torch.tensor([13, 14, 15, 16, 18, 19, 20, 21, 22, 23], dtype=torch.long, device=device)
-        self._save_block_indices = torch.tensor([0, 1, 2, 3, 13, 14, 15], dtype=torch.long, device=device)
+        self._high_roi_indices = torch.tensor([0, 1, 2, 13, 15], dtype=torch.long, device=device)
+        self._save_target_indices = torch.tensor(list(SAVE_TARGET_BUCKETS), dtype=torch.long, device=device)
         self._tech_soft_caps = torch.tensor([TECH_SOFT_CAPS[t] for t in TECH_NAMES], dtype=torch.long, device=device)
-        self._save_bridge_indices = torch.tensor([0, 1, 2, 11, 13, 14, 15, 16], dtype=torch.long, device=device)
 
         # Lookup unit categories
         self._unit_cargo = self._unit_mask(["small_cargo", "large_cargo"])
@@ -193,6 +231,12 @@ class TorchOGameVecEnv:
             empire_avg_econ=torch.tensor([s.empire_avg_econ for s in states], dtype=torch.float32, device=device),
             heavy_combat_ratio=torch.tensor([s.heavy_combat_ratio for s in states], dtype=torch.float32, device=device),
             colony_warmup=torch.tensor([s.colony_warmup for s in states], dtype=torch.float32, device=device),
+            build_busy_h=torch.tensor([s.build_busy_h for s in states], dtype=torch.float32, device=device),
+            research_busy_h=torch.tensor([s.research_busy_h for s in states], dtype=torch.float32, device=device),
+            account_points=torch.tensor([s.account_points for s in states], dtype=torch.float32, device=device),
+            overflow_waste_eq=torch.tensor([s.overflow_waste_eq for s in states], dtype=torch.float32, device=device),
+            raid_loot_eq=torch.tensor([s.raid_loot_eq for s in states], dtype=torch.float32, device=device),
+            raid_loss_eq=torch.tensor([s.raid_loss_eq for s in states], dtype=torch.float32, device=device),
         )
 
     def repeat_interleave(self, k: int) -> TorchOGameVecEnv:
@@ -230,6 +274,12 @@ class TorchOGameVecEnv:
             empire_avg_econ=self.empire_avg_econ.repeat_interleave(k, dim=0),
             heavy_combat_ratio=self.heavy_combat_ratio.repeat_interleave(k, dim=0),
             colony_warmup=self.colony_warmup.repeat_interleave(k, dim=0),
+            build_busy_h=self.build_busy_h.repeat_interleave(k, dim=0),
+            research_busy_h=self.research_busy_h.repeat_interleave(k, dim=0),
+            account_points=self.account_points.repeat_interleave(k, dim=0),
+            overflow_waste_eq=self.overflow_waste_eq.repeat_interleave(k, dim=0),
+            raid_loot_eq=self.raid_loot_eq.repeat_interleave(k, dim=0),
+            raid_loss_eq=self.raid_loss_eq.repeat_interleave(k, dim=0),
         )
 
     @classmethod
@@ -450,21 +500,24 @@ class TorchOGameVecEnv:
         m_pow: torch.Tensor,
         c_pow: torch.Tensor,
         d_pow: torch.Tensor,
-        speed: float = 100.0,
+        speed: float = SIM_SPEED,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         factor = torch.where(eb >= 0.0, 1.0, (e_max / e_used.clamp(min=1.0)).clamp(min=0.1))
         plasma = self.techs[:, 2].float()
         collector_mult = torch.where(self.character_class == 1, 1.25, 1.0)
-        eff_colonies = ((self.planet_count - 1).clamp(min=0).float() - self.colony_warmup.clamp(min=0.0)).clamp(min=0.0, max=10.0)
-        colony_mult = 1.0 + 0.18 * eff_colonies
+        eff_colonies = ((self.planet_count - 1).clamp(min=0).float() - self.colony_warmup.clamp(min=0.0)).clamp(min=0.0, max=12.0)
+        colony_mult = 1.0 + 0.55 * eff_colonies
         deut_temp = (1.36 - 0.004 * (self.max_temp - 20.0)).clamp(0.2, 1.5)
+        f = self.levels[:, 4].float()
+        fusion_deut = torch.where(f > 0.0, 10.0 * f * (1.1 ** f) * speed, 0.0)
         pm = (30.0 * m_pow * factor * (1.0 + 0.01 * plasma) * collector_mult + 30.0) * speed * colony_mult
         pc = (20.0 * c_pow * factor * (1.0 + 0.0066 * plasma) * collector_mult + 15.0) * speed * colony_mult
-        pd = (10.0 * d_pow * factor * (1.0 + 0.0033 * plasma) * collector_mult * deut_temp) * speed * colony_mult
+        pd_gross = (10.0 * d_pow * factor * (1.0 + 0.0033 * plasma) * collector_mult * deut_temp) * speed
+        pd = (pd_gross - fusion_deut).clamp(min=0.0) * colony_mult
         non_moon = (~self.is_moon).float()
         return pm * non_moon, pc * non_moon, pd * non_moon
 
-    def hourly_prod(self, speed: float = 100.0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def hourly_prod(self, speed: float = SIM_SPEED) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         e_max, e_used, eb, m_pow, c_pow, d_pow, _, _, _ = self._energy_and_mine_pows()
         return self._hourly_prod_from_energy(e_max, e_used, eb, m_pow, c_pow, d_pow, speed=speed)
 
@@ -500,10 +553,12 @@ class TorchOGameVecEnv:
         if used is None:
             used = self.used_fields()
         used_with_q = used + self.building_queue_fill
+        free_fields = self.max_fields - used
+        remaining_fields = self.max_fields - used_with_q
         # Reserve 1 planet field on non-moons so terraformer remains buildable before saturation
         fields_ok = used_with_q < (self.max_fields - (~self.is_moon).long())
         tf_fields_ok = used_with_q < self.max_fields
-        bqueue_ok = self.building_queue_fill < 5
+        bqueue_ok = self.building_queue_fill < 2
 
         if m_cap is None or c_cap is None or d_cap is None:
             caps = self.storage_cap(self.levels[:, 5:8]).clamp(min=10000.0)
@@ -519,6 +574,7 @@ class TorchOGameVecEnv:
         sy = self.levels[:, 9]
         lab = self.levels[:, 10]
         nan = self.levels[:, 11]
+        econ_lvl = (self.levels[:, 0] + self.levels[:, 1] + self.levels[:, 2]).float() / 3.0
 
         astro = self.techs[:, 0]
         e_tech = self.techs[:, 1]
@@ -537,14 +593,29 @@ class TorchOGameVecEnv:
 
         non_moon = ~self.is_moon
 
-        # 0..12 Buildings
-        for bi in (0, 1, 2, 3, 5, 6, 7, 10):
+        # 0..12 Buildings (1:1 PHP parity caps & fusion/terraformer/storage guards)
+        for bi in (0, 1, 2, 10):
             req[:, bi] = non_moon & fields_ok & bqueue_ok
+        # Solar plant blocked when energy>=0, fusion>=8, and (energy>=100 or remaining_fields<=5)
+        solar_blocked = (eb >= 0.0) & (fus >= 8) & ((eb >= 100.0) | (remaining_fields <= 5))
+        req[:, 3] = non_moon & fields_ok & bqueue_ok & (~solar_blocked)
         req[:, 4] = non_moon & fields_ok & bqueue_ok & (d_mine >= 5) & (e_tech >= 3)
+
+        storage_cap_lvl = torch.where(econ_lvl >= 26.0, 15, torch.where(econ_lvl >= 18.0, 13, 11))
+        for st_idx, res_vec, cap_vec in ((5, self.metal, m_cap), (6, self.crystal, c_cap), (7, self.deut, d_cap)):
+            st_lvl = self.levels[:, st_idx]
+            st_ratio = res_vec / cap_vec
+            st_ok = (
+                (st_lvl < storage_cap_lvl)
+                & (~((st_lvl >= 1) & (st_ratio < 0.72)))
+                & (~(non_moon & (remaining_fields <= 3) & (st_lvl >= 10) & (st_ratio < 0.92)))
+            )
+            req[:, st_idx] = non_moon & fields_ok & bqueue_ok & st_ok
+
         req[:, 8] = fields_ok & bqueue_ok
         req[:, 9] = fields_ok & bqueue_ok
         req[:, 11] = non_moon & fields_ok & bqueue_ok & (rob >= 10) & (comp >= 10)
-        req[:, 12] = non_moon & tf_fields_ok & bqueue_ok & (nan >= 1) & (e_tech >= 12) & (eb >= 0.0)
+        req[:, 12] = non_moon & tf_fields_ok & bqueue_ok & (free_fields <= 10) & (nan >= 1) & (e_tech >= 12) & (eb >= 0.0)
 
         # Mine positive-energy + incremental-delta-energy guard
         has_power = (sol > 0) | (fus > 0)
@@ -576,27 +647,42 @@ class TorchOGameVecEnv:
         req[:, 26] = res_ok & (lab >= 7) & (e_tech >= 5) & (shld >= 5)
         req[:, 27] = res_ok & (lab >= 10) & (comp >= 8) & (hyp_t >= 8)
 
-        # 28..46 Units & Defenses
+        # 28..46 Units & Defenses (1:1 PHP parity energy & cap guards)
+        target_combat, target_def = self.target_military_caps(econ_lvl=econ_lvl)
         u_ok = (sy >= 1) & (self.unit_queue_fill < 3)
-        req[:, 28] = u_ok & (sy >= 2) & (comb >= 2)
-        req[:, 29] = u_ok & (sy >= 4) & (comb >= 6)
-        req[:, 30] = u_ok & (comb >= 1)
-        req[:, 31] = u_ok & (sy >= 3) & (arm >= 2) & (imp >= 2)
-        req[:, 32] = u_ok & (sy >= 5) & (imp >= 4) & (ion >= 2)
-        req[:, 33] = u_ok & (sy >= 7) & (hyp_d >= 4)
-        req[:, 34] = u_ok & (sy >= 8) & (hyp_t >= 5) & (hyp_d >= 5) & (laser >= 12)
-        req[:, 35] = u_ok & (sy >= 9) & (hyp_d >= 6) & (hyp_t >= 5)
-        req[:, 36] = u_ok & (sy >= 8) & (imp >= 6) & (plasma >= 5)
-        req[:, 37] = u_ok & (sy >= 4) & (comb >= 6) & (shld >= 2)
-        req[:, 38] = u_ok & (sy >= 3) & (comb >= 3) & (esp >= 2)
-        req[:, 39] = u_ok & non_moon
-        req[:, 40] = u_ok & (sy >= 5) & (hyp_d >= 2) & (self.character_class == 3)
-        req[:, 41] = u_ok
-        req[:, 42] = u_ok & (sy >= 2) & (e_tech >= 1) & (laser >= 3)
-        req[:, 43] = u_ok & (sy >= 4) & (e_tech >= 3) & (laser >= 6)
-        req[:, 44] = u_ok & (sy >= 6) & (e_tech >= 6) & (weap >= 3) & (shld >= 1)
-        req[:, 45] = u_ok & (sy >= 8) & (plasma >= 7)
-        req[:, 46] = u_ok & (sy >= 4) & (imp >= 3) & (self.planet_count < max_pl)
+        u_non_sat_ok = u_ok & (eb >= 0.0)
+        prof_cargo_cap = torch.where(self.profile == 0, 4000, torch.where(self.profile == 1, 8000, 5000))
+        cargo_cap = torch.minimum(
+            prof_cargo_cap,
+            torch.round(30.0 * (1.18 ** econ_lvl.clamp(max=28.0))).long().clamp(min=120),
+        )
+        sc_cap = torch.minimum(torch.full_like(cargo_cap, 600), torch.ceil(cargo_cap.float() / 4.0).long())
+        sc_ok = (self.cargos < cargo_cap) & (~((econ_lvl >= 12.0) & (self.cargos >= sc_cap)))
+        lc_ok = self.cargos < cargo_cap
+        probe_cap = torch.where(self.profile == 1, 120, 75)
+        rec_cap = (torch.ceil(self.combat_ships.float() * 0.25).long() + 40).clamp(min=30, max=2500)
+        comb_cap_ok = self.combat_ships < target_combat
+        def_cap_ok = self.defenses < target_def
+
+        req[:, 28] = u_non_sat_ok & (sy >= 2) & (comb >= 2) & sc_ok
+        req[:, 29] = u_non_sat_ok & (sy >= 4) & (comb >= 6) & lc_ok
+        req[:, 30] = u_non_sat_ok & (comb >= 1) & comb_cap_ok
+        req[:, 31] = u_non_sat_ok & (sy >= 3) & (arm >= 2) & (imp >= 2) & comb_cap_ok
+        req[:, 32] = u_non_sat_ok & (sy >= 5) & (imp >= 4) & (ion >= 2) & comb_cap_ok
+        req[:, 33] = u_non_sat_ok & (sy >= 7) & (hyp_d >= 4) & comb_cap_ok
+        req[:, 34] = u_non_sat_ok & (sy >= 8) & (hyp_t >= 5) & (hyp_d >= 5) & (laser >= 12) & comb_cap_ok
+        req[:, 35] = u_non_sat_ok & (sy >= 9) & (hyp_d >= 6) & (hyp_t >= 5) & comb_cap_ok
+        req[:, 36] = u_non_sat_ok & (sy >= 8) & (imp >= 6) & (plasma >= 5) & comb_cap_ok
+        req[:, 37] = u_non_sat_ok & (sy >= 4) & (comb >= 6) & (shld >= 2) & (self.recyclers < rec_cap)
+        req[:, 38] = u_non_sat_ok & (sy >= 3) & (comb >= 3) & (esp >= 2) & (self.probes < probe_cap)
+        req[:, 39] = u_ok & non_moon & (eb < 50.0)
+        req[:, 40] = u_non_sat_ok & (sy >= 5) & (hyp_d >= 2) & (self.character_class == 3) & comb_cap_ok
+        req[:, 41] = u_non_sat_ok & def_cap_ok
+        req[:, 42] = u_non_sat_ok & (sy >= 2) & (e_tech >= 1) & (laser >= 3) & def_cap_ok
+        req[:, 43] = u_non_sat_ok & (sy >= 4) & (e_tech >= 3) & (laser >= 6) & def_cap_ok
+        req[:, 44] = u_non_sat_ok & (sy >= 6) & (e_tech >= 6) & (weap >= 3) & (shld >= 1) & def_cap_ok
+        req[:, 45] = u_non_sat_ok & (sy >= 8) & (plasma >= 7) & def_cap_ok
+        req[:, 46] = u_non_sat_ok & (sy >= 4) & (imp >= 3) & (self.planet_count < max_pl)
 
         # 47: save_resources
         max_sr = torch.maximum(
@@ -614,6 +700,46 @@ class TorchOGameVecEnv:
             & (self.deut.unsqueeze(1) >= cd)
         )
         return req & afford, req, cm, cc, cd
+
+    def _compute_action_signals(
+        self,
+        raw_mask: torch.Tensor,
+        req_mask: torch.Tensor,
+        cm: torch.Tensor,
+        cc: torch.Tensor,
+        cd: torch.Tensor,
+        m_cap: torch.Tensor,
+        c_cap: torch.Tensor,
+        d_cap: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute exact 48D valid_mask (bool), legal_f (float), and action_readiness (float)."""
+        valid_mask = raw_mask.clone()
+        none_valid = ~valid_mask.any(dim=1)
+        valid_mask[none_valid, 47] = True
+
+        m_u = self.metal.unsqueeze(1)
+        c_u = self.crystal.unsqueeze(1)
+        d_u = self.deut.unsqueeze(1)
+        rm = torch.where(cm > 0.0, m_u / cm.clamp(min=1e-6), torch.ones_like(cm))
+        rc = torch.where(cc > 0.0, c_u / cc.clamp(min=1e-6), torch.ones_like(cc))
+        rd = torch.where(cd > 0.0, d_u / cd.clamp(min=1e-6), torch.ones_like(cd))
+        min_r = torch.minimum(rm, torch.minimum(rc, rd)).clamp(0.0, 1.0)
+
+        exceeds_cap = (cm > m_cap.unsqueeze(1)) | (cc > c_cap.unsqueeze(1)) | (cd > d_cap.unsqueeze(1))
+        readiness = torch.where(
+            valid_mask,
+            torch.ones_like(min_r),
+            torch.where(
+                req_mask,
+                torch.where(exceeds_cap, torch.full_like(min_r, 0.05), min_r),
+                torch.zeros_like(min_r),
+            ),
+        )
+        # Action 47 readiness = best progress toward an unaffordable high-ROI target in [0.25, 1.0)
+        save_cand_r = readiness[:, self._save_target_indices]
+        save_prog = torch.where((save_cand_r >= 0.25) & (save_cand_r < 1.0), save_cand_r, torch.zeros_like(save_cand_r))
+        readiness[:, 47] = save_prog.max(dim=1).values
+        return valid_mask, valid_mask.float(), readiness
 
     def _raw_valid_mask(self) -> torch.Tensor:
         return self._raw_valid_mask_and_req()[0]
@@ -726,30 +852,13 @@ class TorchOGameVecEnv:
         )
 
     def to_features(self) -> torch.Tensor:
-        caps = self.storage_cap(self.levels[:, 5:8]).clamp(min=10000.0)
-        m_cap, c_cap, d_cap = caps[:, 0], caps[:, 1], caps[:, 2]
-        e_max, e_used, eb, m_pow, c_pow, d_pow, _, _, _ = self._energy_and_mine_pows()
-        pm, pc, pd = self._hourly_prod_from_energy(e_max, e_used, eb, m_pow, c_pow, d_pow, 100.0)
-        return self._build_features(
-            m_cap=m_cap,
-            c_cap=c_cap,
-            d_cap=d_cap,
-            pm=pm,
-            pc=pc,
-            pd=pd,
-            e_max=e_max,
-            e_used=e_used,
-            eb=eb,
-            used_f=self.used_fields(),
-            max_pl=self.max_planets(),
-            fleet_max=self.fleet_slots_max(),
-            exp_max=self.exp_slots_max(),
-        )
+        feats, _, _, _, _ = self.observe_step(include_strategy_targets=False)
+        return feats
 
     def observe_step(
         self, include_strategy_targets: bool = False
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, dict[str, torch.Tensor]]:
-        """Compute features, valid action mask, optional strategy targets, and reusable step context in one pass."""
+        """Compute 168D features, valid action mask, optional strategy targets, and reusable step context in one pass."""
         caps_raw = self.storage_cap(self.levels[:, 5:8])
         m_cap_raw, c_cap_raw, d_cap_raw = caps_raw[:, 0], caps_raw[:, 1], caps_raw[:, 2]
         m_cap = m_cap_raw.clamp(min=10000.0)
@@ -757,7 +866,8 @@ class TorchOGameVecEnv:
         d_cap = d_cap_raw.clamp(min=10000.0)
 
         e_max, e_used, eb, m_pow, c_pow, d_pow, _, _, _ = self._energy_and_mine_pows()
-        pm, pc, pd = self._hourly_prod_from_energy(e_max, e_used, eb, m_pow, c_pow, d_pow, 100.0)
+        pm_feat, pc_feat, pd_feat = self._hourly_prod_from_energy(e_max, e_used, eb, m_pow, c_pow, d_pow, 100.0)
+        pm, pc, pd = self._hourly_prod_from_energy(e_max, e_used, eb, m_pow, c_pow, d_pow, SIM_SPEED)
         used_f = self.used_fields()
         max_pl = self.max_planets()
         fleet_max = self.fleet_slots_max()
@@ -775,17 +885,17 @@ class TorchOGameVecEnv:
             cc=cc,
             cd=cd,
         )
-        valid_mask = raw_mask.clone()
-        none_valid = ~valid_mask.any(dim=1)
-        valid_mask[none_valid, 47] = True
+        valid_mask, legal_f, readiness = self._compute_action_signals(
+            raw_mask, req_mask, cm, cc, cd, m_cap, c_cap, d_cap
+        )
 
-        feats = self._build_features(
+        base_feats = self._build_features(
             m_cap=m_cap,
             c_cap=c_cap,
             d_cap=d_cap,
-            pm=pm,
-            pc=pc,
-            pd=pd,
+            pm=pm_feat,
+            pc=pc_feat,
+            pd=pd_feat,
             e_max=e_max,
             e_used=e_used,
             eb=eb,
@@ -794,6 +904,7 @@ class TorchOGameVecEnv:
             fleet_max=fleet_max,
             exp_max=exp_max,
         )
+        feats = torch.cat([base_feats, legal_f, readiness], dim=1)
         bs_tgt: torch.Tensor | None = None
         st_tgt: torch.Tensor | None = None
         if include_strategy_targets:
@@ -804,10 +915,9 @@ class TorchOGameVecEnv:
             "pm": pm,
             "pc": pc,
             "pd": pd,
-            "m_cap_raw": m_cap_raw,
-            "c_cap_raw": c_cap_raw,
-            "d_cap_raw": d_cap_raw,
-            "req_mask_47": req_mask[:, :47],
+            "m_cap": m_cap,
+            "c_cap": c_cap,
+            "d_cap": d_cap,
             "cm": cm,
             "cc": cc,
             "cd": cd,
@@ -927,28 +1037,27 @@ class TorchOGameVecEnv:
         generator: torch.Generator | None = None,
         precomputed: dict[str, torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        """Advance all B environments by 1 cycle and return per-env shaped rewards (sync-free: no .any()/.nonzero())."""
+        """Advance all B environments by 1 virtual OGame hour with pure outcome-driven rewards (sync-free)."""
         b = self.batch_size
         if precomputed is not None:
             pm = precomputed["pm"]
             pc = precomputed["pc"]
             pd = precomputed["pd"]
             prev_energy = precomputed["eb"]
-            m_cap = precomputed["m_cap_raw"]
-            c_cap = precomputed["c_cap_raw"]
-            d_cap = precomputed["d_cap_raw"]
+            m_cap = precomputed["m_cap"]
+            c_cap = precomputed["c_cap"]
+            d_cap = precomputed["d_cap"]
             max_pl = precomputed["max_pl"]
             exp_max = precomputed["exp_max"]
         else:
             e_max, e_used, prev_energy, m_pow, c_pow, d_pow, _, _, _ = self._energy_and_mine_pows()
-            pm, pc, pd = self._hourly_prod_from_energy(e_max, e_used, prev_energy, m_pow, c_pow, d_pow, 100.0)
-            caps_raw = self.storage_cap(self.levels[:, 5:8])
+            pm, pc, pd = self._hourly_prod_from_energy(e_max, e_used, prev_energy, m_pow, c_pow, d_pow, SIM_SPEED)
+            caps_raw = self.storage_cap(self.levels[:, 5:8]).clamp(min=10000.0)
             m_cap, c_cap, d_cap = caps_raw[:, 0], caps_raw[:, 1], caps_raw[:, 2]
             max_pl = self.max_planets()
             exp_max = self.exp_slots_max()
 
         prev_prod = pm + 1.5 * pc + 2.5 * pd
-        prev_research_busy = self.research_busy
         prev_threat = self.incoming_threat
         prev_metal, prev_crystal, prev_deut = self.metal.clone(), self.crystal.clone(), self.deut.clone()
         self.last_st_reward = (
@@ -965,162 +1074,108 @@ class TorchOGameVecEnv:
             if strategy_actions is not None
             else torch.zeros(b, dtype=torch.float32, device=self.device)
         )
-        self.colony_warmup = (self.colony_warmup - 0.08).clamp(min=0.0)
-        dt_h = 5.0 / 60.0
+
+        # 1. Advance 1 virtual hour: drain queues, develop colonies, collect prod & raid loot
+        self.build_busy_h = (self.build_busy_h - SIM_DT_H).clamp(min=0.0)
+        self.building_queue_fill = torch.where(
+            self.build_busy_h > 0.0,
+            torch.ceil(self.build_busy_h / 2.0).long().clamp(max=2),
+            torch.zeros_like(self.building_queue_fill),
+        )
+        self.research_busy_h = (self.research_busy_h - SIM_DT_H).clamp(min=0.0)
+        self.research_busy = self.research_busy_h > 0.0
+        self.colony_warmup = (self.colony_warmup - 0.15).clamp(min=0.0)
 
         raid_cap = torch.minimum(self.combat_ships, self.cargos)
-        raid_rate = torch.where(self.profile == 1, 18.0, torch.where(self.sub_type == 2, 10.0, 4.0))
+        combat_mult = 1.0 + 0.05 * (self.techs[:, 5] + self.techs[:, 6] + self.techs[:, 7]).float()
+        raid_rate = torch.where(self.profile == 1, 26.0, torch.where(self.sub_type == 2, 14.0, 5.0)) * combat_mult
         raid_active = (~self.is_moon) & (prev_energy >= 0.0) & (raid_cap > 0) & (prev_deut >= 500.0)
-        raid_income = torch.where(raid_active, raid_cap.float() * raid_rate * (dt_h * 12.0), 0.0)
+        raid_income = torch.where(raid_active, raid_cap.float() * raid_rate * SIM_DT_H, 0.0)
         raid_fuel = torch.where(raid_active, torch.minimum(prev_deut * 0.04, raid_income * 0.004), 0.0)
+        raid_income_eq = raid_income * 1.75
+        self.raid_loot_eq = self.raid_loot_eq + raid_income_eq
 
-        self.metal = torch.minimum(m_cap, self.metal + pm * dt_h + raid_income)
-        self.crystal = torch.minimum(c_cap, self.crystal + pc * dt_h + 0.5 * raid_income)
-        self.deut = torch.minimum(d_cap, (self.deut - raid_fuel).clamp(min=0.0) + pd * dt_h)
-        m_cap_safe = m_cap.clamp(min=1.0)
-        c_cap_safe = c_cap.clamp(min=1.0)
-        d_cap_safe = d_cap.clamp(min=1.0)
-        sr_m = self.metal / m_cap_safe
-        sr_c = self.crystal / c_cap_safe
-        sr_d = self.deut / d_cap_safe
+        raw_m = self.metal + pm * SIM_DT_H + raid_income
+        raw_c = self.crystal + pc * SIM_DT_H + 0.5 * raid_income
+        raw_d = (self.deut - raid_fuel).clamp(min=0.0) + pd * SIM_DT_H
+
+        overflow_eq = (
+            (raw_m - m_cap).clamp(min=0.0)
+            + 1.5 * (raw_c - c_cap).clamp(min=0.0)
+            + 2.5 * (raw_d - d_cap).clamp(min=0.0)
+        )
+        self.overflow_waste_eq = self.overflow_waste_eq + overflow_eq
+
+        self.metal = torch.minimum(m_cap, raw_m)
+        self.crystal = torch.minimum(c_cap, raw_c)
+        self.deut = torch.minimum(d_cap, raw_d)
+
+        # Simulated enemy raid check on undefended stockpiles
+        econ_lvl = (self.levels[:, 0] + self.levels[:, 1] + self.levels[:, 2]).float() / 3.0
+        _, target_def = self.target_military_caps(econ_lvl=econ_lvl)
+        res_eq_pre = self.metal + 1.5 * self.crystal + 2.5 * self.deut
+        need_def = torch.minimum(target_def, (res_eq_pre / 25000.0).long().clamp(min=10))
+        under_attack = prev_threat & (~self.is_moon) & (self.defenses < need_def)
+        unprotected = (1.0 - (self.defenses.float() / need_def.clamp(min=1).float())).clamp(0.0, 1.0)
+        loss_frac = torch.where(under_attack, 0.12 * unprotected, 0.0)
+        loss_m = self.metal * loss_frac
+        loss_c = self.crystal * loss_frac
+        loss_d = self.deut * loss_frac
+        self.metal = self.metal - loss_m
+        self.crystal = self.crystal - loss_c
+        self.deut = self.deut - loss_d
+        raid_loss_eq = loss_m + 1.5 * loss_c + 2.5 * loss_d
+        self.raid_loss_eq = self.raid_loss_eq + raid_loss_eq
+
+        sr_m = self.metal / m_cap
+        sr_c = self.crystal / c_cap
+        sr_d = self.deut / d_cap
         max_sr = torch.maximum(sr_m, torch.maximum(sr_c, sr_d))
 
-        if precomputed is not None:
-            cm = precomputed["cm"]
-            cc = precomputed["cc"]
-            cd = precomputed["cd"]
-            max_sr_cap = torch.maximum(
-                self.metal / m_cap.clamp(min=10000.0),
-                torch.maximum(self.crystal / c_cap.clamp(min=10000.0), self.deut / d_cap.clamp(min=10000.0)),
-            )
-            req_47 = (prev_energy >= 0.0) & (max_sr_cap < 0.88)
-            req_mask = torch.cat([precomputed["req_mask_47"], req_47.unsqueeze(1)], dim=1)
-            afford = (
-                (self.metal.unsqueeze(1) >= cm)
-                & (self.crystal.unsqueeze(1) >= cc)
-                & (self.deut.unsqueeze(1) >= cd)
-            )
-            raw_mask = req_mask & afford
-        else:
-            raw_mask, req_mask, cm, cc, cd = self._raw_valid_mask_and_req(
-                eb=prev_energy,
-                m_cap=m_cap.clamp(min=10000.0),
-                c_cap=c_cap.clamp(min=10000.0),
-                d_cap=d_cap.clamp(min=10000.0),
-                max_pl=max_pl,
-            )
-        core_tech_ready = (~prev_research_busy) & raw_mask[:, self._core_tech_indices].any(dim=1)
-        econ_or_tech_ready = raw_mask[:, self._econ_tech_indices].any(dim=1)
+        raw_mask, req_mask, cm, cc, cd = self._raw_valid_mask_and_req(
+            eb=prev_energy,
+            m_cap=m_cap,
+            c_cap=c_cap,
+            d_cap=d_cap,
+            max_pl=max_pl,
+            cm=precomputed["cm"] if precomputed is not None else None,
+            cc=precomputed["cc"] if precomputed is not None else None,
+            cd=precomputed["cd"] if precomputed is not None else None,
+        )
+        valid_mask, _, readiness = self._compute_action_signals(
+            raw_mask, req_mask, cm, cc, cd, m_cap, c_cap, d_cap
+        )
+        high_roi_affordable = valid_mask[:, self._high_roi_indices].any(dim=1)
+        save_worthwhile = readiness[:, 47] >= 0.45
 
-        m_next = torch.minimum(m_cap, self.metal + pm * dt_h).unsqueeze(1)
-        c_next = torch.minimum(c_cap, self.crystal + pc * dt_h).unsqueeze(1)
-        d_next = torch.minimum(d_cap, self.deut + pd * dt_h).unsqueeze(1)
-        b_idx = self._save_bridge_indices
-        bridge_ready = (
-            req_mask[:, b_idx]
-            & (m_next >= cm[:, b_idx])
-            & (c_next >= cc[:, b_idx])
-            & (d_next >= cd[:, b_idx])
-        ).any(dim=1)
-        tot_cost_b = cm[:, b_idx] + cc[:, b_idx] * 1.5 + cd[:, b_idx] * 2.5
-        tot_have_b = (self.metal + self.crystal * 1.5 + self.deut * 2.5).unsqueeze(1)
-        saving_progress = (req_mask[:, b_idx] & (tot_cost_b > 0.0) & (tot_have_b >= 0.35 * tot_cost_b)).any(dim=1)
-
-        if next_research_busy is None:
-            self.research_busy = torch.rand(b, device=self.device, generator=generator) < 0.20
-        else:
-            self.research_busy = next_research_busy
         if next_threat is None:
             self.incoming_threat = torch.rand(b, device=self.device, generator=generator) < 0.08
         else:
             self.incoming_threat = next_threat
+        if next_research_busy is not None:
+            self.research_busy = next_research_busy
 
         is_save = actions == 47
-        was_valid = raw_mask.gather(1, actions.unsqueeze(1)).squeeze(1)
+        was_valid = valid_mask.gather(1, actions.unsqueeze(1)).squeeze(1)
 
-        save_bad = (prev_energy < 0.0) | (max_sr >= 0.88)
-        save_block_ready = raw_mask[:, self._save_block_indices].any(dim=1)
-        save_reward = torch.where(
-            save_bad,
-            -0.25,
-            torch.where(
-                save_block_ready,
-                -0.08,
-                torch.where(bridge_ready, 0.22, torch.where(saving_progress, 0.16, 0.06)),
-            ),
-        )
+        prev_prod_safe = prev_prod.clamp(min=1000.0)
+        r_overflow = -0.80 * (overflow_eq / prev_prod_safe).clamp(0.0, 1.5)
+        r_raid_loss = -0.75 * (raid_loss_eq / prev_prod_safe).clamp(0.0, 1.5)
+        r_raid_gain = 0.35 * (raid_income_eq / prev_prod_safe).clamp(0.0, 1.5)
 
-        # Active non-save transitions that are valid
         active = (~is_save) & was_valid
         act_u = actions.unsqueeze(1)
         act_cm = cm.gather(1, act_u).squeeze(1)
         act_cc = cc.gather(1, act_u).squeeze(1)
         act_cd = cd.gather(1, act_u).squeeze(1)
 
-        self.metal = torch.where(active, self.metal - act_cm, self.metal)
-        self.crystal = torch.where(active, self.crystal - act_cc, self.crystal)
-        self.deut = torch.where(active, self.deut - act_cd, self.deut)
-
-        econ_lvl = (self.levels[:, 0] + self.levels[:, 1] + self.levels[:, 2]).float() / 3.0
-        target_combat, target_def = self.target_military_caps(econ_lvl=econ_lvl)
-
-        rewards = torch.full((b,), 0.05, dtype=torch.float32, device=self.device)
-
-        # Buildings (0..12) — branch-free one-hot level update (no host sync)
-        is_bld = active & (actions <= 12)
-        bld_col = actions.clamp(max=12)
-        prev_bld_lvl = self.levels.gather(1, bld_col.unsqueeze(1)).squeeze(1)
-        free_before_tf = self.max_fields - self.used_fields()
-        self.levels += F.one_hot(bld_col, self.levels.shape[1]) * is_bld.unsqueeze(1).long()
-        is_tf = is_bld & (actions == 12)
-        self.max_fields = torch.where(is_tf, self.max_fields + 5, self.max_fields)
-        tf_adj = torch.where(free_before_tf <= 4, 0.45, 0.12)
-        is_mine = is_bld & (actions <= 2)
-        is_store = is_bld & ((actions >= 5) & (actions <= 7))
-        store_sr = torch.where(
-            actions == 5,
-            sr_m,
-            torch.where(actions == 6, sr_c, sr_d),
-        )
-        store_adj = torch.where(store_sr < 0.68, -0.14, torch.where(store_sr >= 0.80, 0.36, 0.0))
-        rob_adj = torch.where(prev_bld_lvl < 10, 0.21, torch.where(prev_bld_lvl < 12, 0.06, -0.14))
-        sy_adj = torch.where(prev_bld_lvl < 10, 0.16, torch.where(prev_bld_lvl < 14, 0.06, -0.14))
-        lab_cap = torch.where(self.profile == 2, 16, 13)
-        lab_adj = torch.where(prev_bld_lvl < 10, 0.22, torch.where(prev_bld_lvl < lab_cap, 0.10, -0.14))
-        bld_bonus = (
-            torch.where(is_mine, 0.16, 0.0)
-            + torch.where(is_store, store_adj, 0.0)
-            + torch.where(is_bld & (actions == 8), rob_adj, 0.0)
-            + torch.where(is_bld & (actions == 9), sy_adj, 0.0)
-            + torch.where(is_bld & (actions == 10), lab_adj, 0.0)
-            + torch.where(is_bld & (actions == 11), 0.35, 0.0)
-            + torch.where(is_tf, tf_adj, 0.0)
-        )
-        rewards = rewards + bld_bonus
-
-        # Researches (13..27) — branch-free one-hot tech update + diminishing returns past soft cap
-        is_tech = active & (actions >= 13) & (actions <= 27)
-        tech_col = (actions - 13).clamp(0, self.techs.shape[1] - 1)
-        prev_tech_lvl = self.techs.gather(1, tech_col.unsqueeze(1)).squeeze(1)
-        tech_soft_cap = self._tech_soft_caps.gather(0, tech_col)
-        self.techs += F.one_hot(tech_col, self.techs.shape[1]) * is_tech.unsqueeze(1).long()
-        self.research_busy = self.research_busy | is_tech
-        is_astro = actions == 13
-        is_core_tech = (actions == 14) | (actions == 15) | (actions == 16)
-        base_tech_r = torch.where(
-            is_astro,
-            torch.where(self.profile == 2, 0.52, 0.38),
-            torch.where(is_core_tech, 0.42, torch.where(self.profile == 1, 0.36, 0.28)),
-        )
-        tech_r = torch.where(
-            prev_tech_lvl >= tech_soft_cap + 3,
-            -0.08,
-            torch.where(prev_tech_lvl >= tech_soft_cap, 0.08, base_tech_r),
-        )
-        rewards = torch.where(is_tech, rewards + tech_r, rewards)
-
-        # Units & Defenses (28..46)
+        # Compute exact batch size for units (1 for colony, needed sats for sat, up to 4 for other units)
         is_unit = active & (actions >= 28) & (actions <= 46)
+        max_m = torch.where(act_cm > 0.0, torch.floor(self.metal / act_cm.clamp(min=1e-6)), torch.full_like(act_cm, 9999.0))
+        max_c = torch.where(act_cc > 0.0, torch.floor(self.crystal / act_cc.clamp(min=1e-6)), torch.full_like(act_cc, 9999.0))
+        max_d = torch.where(act_cd > 0.0, torch.floor(self.deut / act_cd.clamp(min=1e-6)), torch.full_like(act_cd, 9999.0))
+        max_aff = torch.minimum(max_m, torch.minimum(max_c, max_d)).long().clamp(min=1)
+
         u_cargo = is_unit & self._unit_cargo[actions]
         u_sat = is_unit & self._unit_sat[actions]
         u_rec = is_unit & self._unit_rec[actions]
@@ -1128,69 +1183,167 @@ class TorchOGameVecEnv:
         u_col = is_unit & self._unit_colony[actions]
         u_def = is_unit & self._unit_defense[actions]
         u_comb = is_unit & ~(u_cargo | u_sat | u_rec | u_probe | u_col | u_def)
-        missed_tech_pen = torch.where(core_tech_ready & (~prev_threat), -0.14, 0.0)
 
-        self.cargos = torch.where(u_cargo, self.cargos + 4, self.cargos)
-        rewards = torch.where(u_cargo, rewards + torch.where(self.cargos <= 40, 0.14, -0.12) + missed_tech_pen, rewards)
+        sat_need = torch.where(
+            prev_energy < 0.0,
+            torch.ceil(prev_energy.abs().clamp(min=20.0) * 1.1 / self.sat_energy_each()).long().clamp(min=1, max=50),
+            torch.full_like(max_aff, 2),
+        )
+        unit_batch = torch.where(
+            u_col,
+            torch.ones_like(max_aff),
+            torch.where(u_sat, torch.minimum(max_aff, sat_need), torch.minimum(max_aff, torch.full_like(max_aff, 4))),
+        )
+        cost_mult = torch.where(is_unit, unit_batch.float(), 1.0)
+        spent_m = torch.where(active, act_cm * cost_mult, 0.0)
+        spent_c = torch.where(active, act_cc * cost_mult, 0.0)
+        spent_d = torch.where(active, act_cd * cost_mult, 0.0)
 
-        self.solar_satellites = torch.where(u_sat, self.solar_satellites + 3, self.solar_satellites)
-        rewards = torch.where(u_sat, rewards + torch.where(prev_energy < 0.0, 0.30, -0.10), rewards)
+        self.metal = self.metal - spent_m
+        self.crystal = self.crystal - spent_c
+        self.deut = self.deut - spent_d
+        self.account_points = self.account_points + (spent_m + spent_c + spent_d) / 1000.0
 
-        self.recyclers = torch.where(u_rec, self.recyclers + 3, self.recyclers)
-        rewards = torch.where(u_rec, rewards + torch.where(self.recyclers <= 24, 0.12, -0.12) + missed_tech_pen, rewards)
+        w_type = torch.full((b,), 0.80, dtype=torch.float32, device=self.device)
 
-        self.probes = torch.where(u_probe, self.probes + 5, self.probes)
-        rewards = torch.where(u_probe, rewards + torch.where(self.probes <= 25, 0.10, -0.14) + missed_tech_pen, rewards)
+        # Buildings (0..12)
+        is_bld = active & (actions <= 12)
+        bld_col = actions.clamp(max=12)
+        free_before = self.max_fields - self.used_fields()
+        self.levels = self.levels + F.one_hot(bld_col, self.levels.shape[1]) * is_bld.unsqueeze(1).long()
+        build_h = (spent_m + spent_c) / (2500.0 * (1.0 + self.levels[:, 8].float()) * (2.0 ** self.levels[:, 11].float().clamp(max=10.0)) * SIM_SPEED)
+        self.build_busy_h = torch.where(is_bld, (self.build_busy_h + build_h).clamp(max=12.0), self.build_busy_h)
+        self.building_queue_fill = torch.where(
+            self.build_busy_h > 0.0,
+            torch.ceil(self.build_busy_h / 2.0).long().clamp(max=2),
+            torch.zeros_like(self.building_queue_fill),
+        )
+        is_tf = is_bld & (actions == 12)
+        self.max_fields = torch.where(is_tf, self.max_fields + 5, self.max_fields)
 
-        can_expand = u_col & (self.planet_count < max_pl)
-        rewards = torch.where(can_expand, rewards + 0.45, rewards)
-        self.planet_count = torch.where(can_expand, self.planet_count + 1, self.planet_count)
-        self.colony_warmup = torch.where(can_expand, (self.colony_warmup + 0.85).clamp(max=10.0), self.colony_warmup)
-
-        # Defense anti-spam
-        def_over = self.defenses >= target_def
-        def_ratio = 1.0 - (self.defenses.float() / target_def.clamp(min=1).float())
-        def_base = torch.where((self.sub_type == 0) | prev_threat, 0.16, 0.08) * def_ratio
-        def_opp = torch.where((econ_lvl < 10.0) & econ_or_tech_ready, -0.15, 0.0) + missed_tech_pen
-        def_r = torch.where(def_over, -0.18, def_base + def_opp)
-        rewards = torch.where(u_def, rewards + def_r, rewards)
-        self.defenses = torch.where(u_def, self.defenses + 4, self.defenses)
-
-        # Combat ship anti-spam
-        comb_over = self.combat_ships >= target_combat
-        comb_ratio = 1.0 - (self.combat_ships.float() / target_combat.clamp(min=1).float())
-        comb_base = torch.where(self.profile == 1, 0.20, 0.10) * comb_ratio
-        comb_opp = torch.where((econ_lvl < 10.0) & econ_or_tech_ready, -0.15, 0.0) + missed_tech_pen
-        comb_r = torch.where(comb_over, -0.18, comb_base + comb_opp)
-        rewards = torch.where(u_comb, rewards + comb_r, rewards)
-        self.combat_ships = torch.where(u_comb, self.combat_ships + 4, self.combat_ships)
-
-        # Hourly production gain (MSU-weighted) & post-action energy balance shaping in one shared pass
-        ne_max, ne_used, new_energy, nm_pow, nc_pow, nd_pow, _, _, _ = self._energy_and_mine_pows()
-        npm, npc, npd = self._hourly_prod_from_energy(ne_max, ne_used, new_energy, nm_pow, nc_pow, nd_pow, 100.0)
-        new_prod = npm + 1.5 * npc + 2.5 * npd
-        prod_gain = (new_prod - prev_prod).clamp(min=0.0) / prev_prod.clamp(min=1000.0)
-        rewards = rewards + (prod_gain * 4.5).clamp(max=2.0)
-
-        is_pow = self._power_mask[actions]
-        e_delta = torch.where(
-            (prev_energy < 40.0) & is_pow,
-            0.48,
+        store_sr = torch.where(actions == 5, sr_m, torch.where(actions == 6, sr_c, sr_d))
+        bld_w = torch.where(
+            actions <= 2,
+            torch.where(self.profile == 0, 1.15, 1.00),
             torch.where(
-                (prev_energy >= 300.0) & is_pow,
-                -0.12,
-                torch.where((new_energy < 0.0) & (~is_pow), -0.45, 0.0),
+                (actions == 3) | (actions == 4),
+                torch.where(prev_energy < 150.0, 0.90, 0.10),
+                torch.where(
+                    (actions >= 5) & (actions <= 7),
+                    torch.where(store_sr >= 0.78, 0.75, 0.05),
+                    torch.where(
+                        (actions == 8) | (actions == 11),
+                        0.95,
+                        torch.where(
+                            actions == 10,
+                            torch.where(self.profile == 2, 1.10, 0.75),
+                            torch.where(actions == 12, torch.where(free_before <= 5, 0.70, 0.15), 0.65),
+                        ),
+                    ),
+                ),
             ),
         )
-        rewards = rewards + e_delta
+        w_type = torch.where(is_bld, bld_w, w_type)
 
-        # Combine final reward for save vs invalid vs executed action (pure macro reward; strategy RL tracked via self.last_st_reward)
-        final_rewards = torch.where(
-            is_save,
-            save_reward,
-            torch.where(~was_valid, -0.20, rewards),
+        # Researches (13..27)
+        is_tech = active & (actions >= 13) & (actions <= 27)
+        tech_col = (actions - 13).clamp(0, self.techs.shape[1] - 1)
+        prev_tech_lvl = self.techs.gather(1, tech_col.unsqueeze(1)).squeeze(1)
+        tech_soft_cap = self._tech_soft_caps.gather(0, tech_col)
+        self.techs = self.techs + F.one_hot(tech_col, self.techs.shape[1]) * is_tech.unsqueeze(1).long()
+        irn = self.techs[:, 14].float()
+        lab_eff = (self.levels[:, 10].float() * (1.0 + 0.6 * torch.minimum(irn, (self.planet_count - 1).clamp(min=0).float()))).clamp(min=1.0)
+        res_h = (spent_m + spent_c) / (1000.0 * (1.0 + lab_eff) * SIM_SPEED)
+        self.research_busy_h = torch.where(is_tech, (self.research_busy_h + res_h).clamp(max=12.0), self.research_busy_h)
+        self.research_busy = self.research_busy | is_tech
+
+        is_econ_tech = (actions == 13) | (actions == 15)
+        is_mil_tech = (actions >= 18) & (actions <= 23)
+        tech_w = torch.where(
+            prev_tech_lvl >= tech_soft_cap,
+            0.15,
+            torch.where(
+                is_econ_tech,
+                torch.where(self.profile == 2, 1.25, 1.05),
+                torch.where(
+                    is_mil_tech,
+                    torch.where(self.profile == 1, 1.10, torch.where(self.profile == 2, 0.95, 0.60)),
+                    torch.where(self.profile == 2, 1.00, 0.75),
+                ),
+            ),
         )
-        return final_rewards
+        w_type = torch.where(is_tech, tech_w, w_type)
+
+        # Units & Defenses (28..46)
+        self.cargos = torch.where(u_cargo, self.cargos + unit_batch, self.cargos)
+        self.solar_satellites = torch.where(u_sat, self.solar_satellites + unit_batch, self.solar_satellites)
+        self.recyclers = torch.where(u_rec, self.recyclers + unit_batch, self.recyclers)
+        self.probes = torch.where(u_probe, self.probes + unit_batch, self.probes)
+        can_expand = u_col & (self.planet_count < max_pl)
+        self.planet_count = torch.where(can_expand, self.planet_count + 1, self.planet_count)
+        self.colony_warmup = torch.where(can_expand, (self.colony_warmup + 1.0).clamp(max=10.0), self.colony_warmup)
+        self.defenses = torch.where(u_def, self.defenses + unit_batch, self.defenses)
+        self.combat_ships = torch.where(u_comb, self.combat_ships + unit_batch, self.combat_ships)
+
+        res_eq_post = self.metal + 1.5 * self.crystal + 2.5 * self.deut
+        need_def_post = (res_eq_post / 25000.0).long().clamp(min=15)
+        def_needed_ok = ((self.sub_type == 0) | prev_threat) & (self.defenses <= need_def_post)
+
+        cargo_need = torch.where(self.profile == 1, 120, 40)
+        unit_w = torch.where(
+            u_cargo,
+            torch.where(self.cargos <= cargo_need, 0.70, 0.08),
+            torch.where(
+                u_sat,
+                torch.where(prev_energy < 0.0, 0.85, 0.05),
+                torch.where(
+                    u_rec,
+                    torch.where((self.profile == 1) & (self.recyclers <= 60), 0.65, 0.12),
+                    torch.where(
+                        u_probe,
+                        torch.where(self.probes <= 25, 0.55, 0.08),
+                        torch.where(
+                            can_expand,
+                            1.25,
+                            torch.where(
+                                u_def,
+                                torch.where(def_needed_ok, 0.55, 0.05),
+                                torch.where(self.profile == 1, 1.10, torch.where(self.sub_type == 2, 0.90, 0.20)),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        w_type = torch.where(is_unit, unit_w, w_type)
+
+        # Post-action empire production & pure outcome reward
+        ne_max, ne_used, new_energy, nm_pow, nc_pow, nd_pow, _, _, _ = self._energy_and_mine_pows()
+        npm, npc, npd = self._hourly_prod_from_energy(ne_max, ne_used, new_energy, nm_pow, nc_pow, nd_pow, SIM_SPEED)
+        new_prod = npm + 1.5 * npc + 2.5 * npd
+
+        r_flow = 0.04 * torch.log1p(new_prod.clamp(min=0.0) / 1000.0)
+        r_blackout = torch.where(new_energy < 0.0, -0.55, 0.0)
+        r_idle_opp = torch.where(
+            high_roi_affordable | (max_sr >= 0.86),
+            -0.14,
+            torch.where(save_worthwhile, 0.06 * readiness[:, 47], -0.02),
+        )
+        save_reward = r_flow + r_overflow + r_raid_loss + r_raid_gain + r_blackout + r_idle_opp
+
+        prod_rel = (new_prod - prev_prod) / prev_prod.clamp(min=1500.0)
+        r_prod_delta = (8.0 * prod_rel).clamp(-1.0, 3.0)
+        spent_eq = spent_m + 1.5 * spent_c + 2.5 * spent_d
+        r_invest = 0.28 * w_type * torch.log1p(spent_eq / prev_prod.clamp(min=2000.0))
+        r_waste = torch.where(
+            is_unit & (~u_sat) & (~u_col) & (w_type <= 0.25) & (high_roi_affordable | save_worthwhile),
+            -0.22,
+            0.0,
+        )
+        active_reward = r_prod_delta + r_flow + r_invest + r_overflow + r_raid_loss + r_raid_gain + r_blackout + r_waste
+        invalid_reward = -0.35 + r_overflow + r_raid_loss
+
+        return torch.where(is_save, save_reward, torch.where(~was_valid, invalid_reward, active_reward))
 
 
 # Sanity helper to avoid unused math import linting if called dynamically

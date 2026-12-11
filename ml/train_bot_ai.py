@@ -1,12 +1,13 @@
-"""OGameX Bot AI v5 — Masked-Logit ResNet + AWR + Inline Expert-Replay + EMA PPO Trainer.
+"""OGameX Bot AI v9 — Action-Aware 168D ResNet + In-Graph Legal Masking + Multi-Day Outcome PPO Trainer.
 
-Architecture (`BotBrainNetV4` / v5 training):
-- Input: 64-float normalized empire + planet + fleet + tactical vector
-- Shared Macro Residual Backbone (`ResBlock` x 4, `hidden_dim=256`) ->
-    1) `macro_logits[48]`: every building (13), exact research (15), exact unit/defense (19), save_resources (1)
+Architecture (`BotBrainNetV5`, backward-aliased as `BotBrainNetV4`):
+- Input: 168-float vector = [0..71] Empire/Planet/Tactical state + [72..119] live legal_mask + [120..167] action_readiness
+- Shared Action-Aware Macro Residual Backbone (`ResBlock` x 5, `hidden_dim=384`) + Bilinear Readiness/Legal Gates ->
+    1) `macro_logits[48]`: in-graph legally masked logits over all 48 OGame actions (100% legal #1 choice guaranteed)
     2) `batch_scale[1]` in [0, 1]: dynamic fleet/defense batch sizing
     3) `strategy[4]` in [0, 1]: [expedition_appetite, merchant_urgency, colonize_priority, fleet_aggression]
-- Dedicated Tactical Raid Residual Tower (`13 -> 128 -> ResBlock -> 64 -> 1 + Tanh`) -> `raid_score` in [-1, 1]
+- Decoupled Action-Aware Value Critic (`168 -> critic_dim -> 2x ResBlock -> 1`, training-only, never exported to ONNX)
+- Dedicated Tactical Raid Residual Tower (`18 -> raid_hid -> 2x ResBlock -> 64 -> 1 + Tanh`) -> `raid_score` in [-1, 1]
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import torch.nn.functional as F
 
 from battle_ffi import BattleEngineFfi
 from ogame_sim import (
+    BASE_FEATURE_DIM,
     FEATURE_DIM,
     MACRO_ACTION_DIM,
     STRATEGY_DIM,
@@ -67,8 +69,8 @@ class ZeroInitResBlock(nn.Module):
         return x + self.alpha * h
 
 
-class BotBrainNetV4(nn.Module):
-    """Deep Residual Multi-Head Empire Brain (v8: decoupled Critic + 2-block Raid Tower) exporting 4 ONNX outputs."""
+class BotBrainNetV5(nn.Module):
+    """Action-Aware 168D Multi-Head Empire Brain (v9) exporting 4 pure tract-onnx-safe ONNX outputs."""
 
     def __init__(self, hidden_dim: int = 256, num_blocks: int = 3) -> None:
         super().__init__()
@@ -78,10 +80,22 @@ class BotBrainNetV4(nn.Module):
         )
         self.macro_blocks = nn.Sequential(*[ResBlock(hidden_dim) for _ in range(num_blocks)])
 
+        head_hid = max(64, hidden_dim * 3 // 4)
         self.macro_head = nn.Sequential(
-            nn.Linear(hidden_dim, max(64, hidden_dim * 3 // 4)),
+            nn.Linear(hidden_dim, head_hid),
             nn.SiLU(),
-            nn.Linear(max(64, hidden_dim * 3 // 4), MACRO_ACTION_DIM),
+            nn.Linear(head_hid, MACRO_ACTION_DIM),
+        )
+        # Bilinear per-action gates: state-conditioned valuation of each action's readiness & legality
+        self.readiness_gate_head = nn.Sequential(
+            nn.Linear(hidden_dim, head_hid),
+            nn.SiLU(),
+            nn.Linear(head_hid, MACRO_ACTION_DIM),
+        )
+        self.legal_gate_head = nn.Sequential(
+            nn.Linear(hidden_dim, head_hid),
+            nn.SiLU(),
+            nn.Linear(head_hid, MACRO_ACTION_DIM),
         )
         self.batch_scale_head = nn.Sequential(
             nn.Linear(hidden_dim, 64),
@@ -95,7 +109,7 @@ class BotBrainNetV4(nn.Module):
             nn.Linear(64, STRATEGY_DIM),
             nn.Sigmoid(),
         )
-        # Decoupled Value Critic used only during PPO training (reads raw x directly; zero actor gradient interference)
+        # Decoupled Action-Aware Value Critic used only during PPO training (never exported to ONNX)
         critic_dim = min(256, max(64, hidden_dim))
         self.value_head = nn.Sequential(
             nn.Linear(FEATURE_DIM, critic_dim),
@@ -105,10 +119,8 @@ class BotBrainNetV4(nn.Module):
             nn.Linear(critic_dim, 1),
         )
 
-        # Tactical raid tower reads 18 pure combat-invariant target + attacker tech/fleet/fuel/distance features:
-        # [18:19] (weapon_tech) + [27:32] (threat, loot, expected_debris, target_units, priority)
-        # + [43:46] (drives, combat_tech_sum, combat_ships) + [47:48] (cargos)
-        # + [58:61] (character class) + [67:72] (attacker_heavy_ratio, target_heavy_def, target_cap, fuel_log, dist)
+        # Tactical raid tower reads the exact same 18 combat-invariant features from x[:, :72]
+        # (enables 100% lossless weight transfer of v8's 0.9766-corr Raid Tower into v9!)
         raid_hid = max(64, hidden_dim // 2)
         self.raid_stem = nn.Sequential(
             nn.Linear(18, raid_hid),
@@ -129,13 +141,27 @@ class BotBrainNetV4(nn.Module):
             dim=1,
         )
 
+    def _score_actions(self, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+        legal = x[:, BASE_FEATURE_DIM : BASE_FEATURE_DIM + MACRO_ACTION_DIM]
+        readiness = x[:, BASE_FEATURE_DIM + MACRO_ACTION_DIM : FEATURE_DIM]
+        raw_logits = (
+            self.macro_head(h)
+            + self.readiness_gate_head(h) * readiness
+            + self.legal_gate_head(h) * legal
+        )
+        # In-graph pure tract-onnx-safe legal masking (no Where/If/LayerNorm):
+        # When legal_mask is non-empty, illegal/unaffordable actions get -1000.0 -> 100% legal top-1 guaranteed.
+        # When legal_mask is all zeros (e.g. raid-only queries), leaves raw_logits untouched.
+        has_mask = torch.clamp(legal.sum(dim=1, keepdim=True), 0.0, 1.0)
+        return raw_logits - (1.0 - legal) * has_mask * 1000.0
+
     def forward_with_value(
         self, x: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         h = self.macro_blocks(self.macro_stem(x))
         tac = self.raid_block2(self.raid_block(self.raid_stem(self._slice_tactical(x))))
         return (
-            self.macro_head(h),
+            self._score_actions(x, h),
             self.raid_out(tac),
             self.batch_scale_head(h),
             self.strategy_head(h.detach()),
@@ -148,14 +174,15 @@ class BotBrainNetV4(nn.Module):
         h = self.macro_blocks(self.macro_stem(x))
         tac = self.raid_block2(self.raid_block(self.raid_stem(self._slice_tactical(x))))
         return (
-            self.macro_head(h),
+            self._score_actions(x, h),
             self.raid_out(tac),
             self.batch_scale_head(h),
             self.strategy_head(h.detach()),
         )
 
 
-BotBrainNet = BotBrainNetV4
+BotBrainNetV4 = BotBrainNetV5
+BotBrainNet = BotBrainNetV5
 
 
 def _resolve_bot_ai_version() -> str:
@@ -205,11 +232,17 @@ def load_exported_dataset(
                 continue
             row: dict[str, Any] = json.loads(line)
             feats = [float(v) for v in row.get("features", [])]
-            if len(feats) == 64 and FEATURE_DIM > 64:
-                feats.extend([0.5] + [0.0] * (FEATURE_DIM - 65))
+            kind = row.get("kind")
+            if len(feats) == 64:
+                feats.extend([0.5] + [0.0] * (BASE_FEATURE_DIM - 65))
+            if kind == "raid":
+                if len(feats) == BASE_FEATURE_DIM:
+                    feats.extend([0.0] * (FEATURE_DIM - BASE_FEATURE_DIM))
+            elif len(feats) == BASE_FEATURE_DIM:
+                # Skip legacy 72D macro rows that lack live legal_mask & action_readiness (avoids poisoning 168D v9)
+                continue
             if len(feats) != FEATURE_DIM:
                 continue
-            kind = row.get("kind")
             if kind == "macro":
                 bucket = int(row["action_bucket"])
                 if 0 <= bucket < MACRO_ACTION_DIM:
@@ -315,7 +348,14 @@ def export_onnx(model: BotBrainNetV4, output_path: str) -> None:
 
 
 def infer_bc_legal_mask(feats: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-    """Reconstruct legal OGame macro-action mask from normalized 64-float features for Masked-Logit CE."""
+    """Use exact embedded 48D legal_mask when present (v9 168D), falling back to base-feature mask otherwise."""
+    legal_in = feats[:, BASE_FEATURE_DIM : BASE_FEATURE_DIM + MACRO_ACTION_DIM]
+    has_embedded = legal_in.sum(dim=1) > 0.5
+    if bool(has_embedded.all().item()):
+        mask = legal_in > 0.5
+        mask.scatter_(1, targets.unsqueeze(1), True)
+        return mask
+
     b = feats.shape[0]
     mask = torch.zeros((b, MACRO_ACTION_DIM), dtype=torch.bool, device=feats.device)
 
@@ -393,7 +433,8 @@ def infer_bc_legal_mask(feats: torch.Tensor, targets: torch.Tensor) -> torch.Ten
     max_sr = feats[:, 3:6].max(dim=1).values
     mask[:, 47] = eb_nonneg & (max_sr < 0.88)
 
-    # Ground truth target is unconditionally legal
+    # Ground truth target is unconditionally legal; prefer embedded legal_mask where present
+    mask = torch.where(has_embedded.unsqueeze(1), legal_in > 0.5, mask)
     mask.scatter_(1, targets.unsqueeze(1), True)
     return mask
 
@@ -408,25 +449,23 @@ def compute_masked_bc_loss(
     b_w: torch.Tensor,
     use_bf16: bool = False,
 ) -> torch.Tensor:
-    """Compute v5 Masked-Logit Cross-Entropy + AWR weighting + invalid-action margin hinge."""
+    """Compute v9 Action-Aware Masked-Logit Cross-Entropy + AWR weighting (regularizing legal logits only)."""
     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
         logits_raw, _, pred_bs_raw, pred_st_raw = model(bx)
     logits = logits_raw.float()
     pred_bs = pred_bs_raw.float()
     pred_st = pred_st_raw.float()
     bc_mask = infer_bc_legal_mask(bx, by)
-    inv_mask = ~bc_mask
-    masked_logits = logits.masked_fill(inv_mask, -1e9)
+    masked_logits = logits.masked_fill(~bc_mask, -1e9)
     ce_per = F.cross_entropy(masked_logits, by, reduction="none")
     ce_loss = (ce_per * b_w).sum() / b_w.sum().clamp(min=1.0)
     aux_denom = b_aux.sum().clamp(min=1.0)
     bs_loss = (((pred_bs - b_bs) ** 2) * b_aux).sum() / aux_denom
     st_loss = (((pred_st - b_st) ** 2) * b_aux).sum() / (aux_denom * STRATEGY_DIM)
-    valid_max = masked_logits.max(dim=1, keepdim=True).values.detach()
-    inv_count = inv_mask.float().sum().clamp(min=1.0)
-    invalid_hinge = (F.relu(logits - (valid_max - 2.4)) * inv_mask.float()).sum() / inv_count
-    logit_reg = 4e-4 * (F.relu(logits - 7.5).pow(2) + F.relu(-7.5 - logits).pow(2)).mean()
-    return ce_loss + 0.65 * bs_loss + 0.65 * st_loss + 0.08 * invalid_hinge + logit_reg
+    legal_f = bc_mask.float()
+    legal_cnt = legal_f.sum().clamp(min=1.0)
+    logit_reg = 4e-4 * ((F.relu(logits - 7.5).pow(2) + F.relu(-7.5 - logits).pow(2)) * legal_f).sum() / legal_cnt
+    return ce_loss + 0.65 * bs_loss + 0.65 * st_loss + logit_reg
 
 
 def _pack_macro_tensors(
@@ -570,10 +609,10 @@ def _eval_gate_vec_score(
     raid_prefixes: tuple[str, ...],
     val_states: list[SimPlanetState],
     device: torch.device,
-    horizon: int = 24,
+    horizon: int = 72,
     seed: int = 777,
 ) -> float:
-    """Ultra-fast GPU-vectorized 4-tier holdout Gate evaluation (~20ms for 360 worlds, disjoint from final Gate)."""
+    """Ultra-fast GPU-vectorized 3-day (72h) 4-tier holdout validation (~45ms on GPU, disjoint from final Gate)."""
     live_backup = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
     was_training = model.training
     model.load_state_dict(candidate_state, strict=False)
@@ -600,38 +639,23 @@ def _eval_gate_slice_score(
     candidate_state: dict[str, torch.Tensor],
     raid_prefixes: tuple[str, ...],
     device: torch.device,
-    episodes: int = 72,
+    episodes: int = 108,
     seed: int = 123,
+    horizon: int = 168,
 ) -> float:
-    """Evaluate a macro state directly on the fixed 4-tier Promotion Gate episode slice."""
-    from benchmark_ai import eval_economy_policy
+    """Evaluate a macro state on the fixed 7-day (168h) 4-tier Promotion Gate slice via GPU VecEnv."""
+    from benchmark_ai import build_gate_states
 
-    live_backup = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
-    was_training = model.training
-    model.load_state_dict(candidate_state, strict=False)
-    model.eval()
-    use_bf16 = _supports_bf16_autocast(device)
-
-    def _policy(s: SimPlanetState, _rng: random.Random) -> int:
-        with torch.inference_mode():
-            x = torch.tensor([s.to_features()], dtype=torch.float32, device=device)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                logits_t, _, _, _ = model(x)
-            logits = logits_t[0].float().cpu().tolist()
-        mask = valid_action_mask(s)
-        best_i = 47
-        best_v = -1e18
-        for idx, ok in enumerate(mask):
-            if ok and logits[idx] > best_v:
-                best_v = logits[idx]
-                best_i = idx
-        return best_i
-
-    metrics = eval_economy_policy(_policy, episodes=episodes, seed=seed)
-    model.load_state_dict(live_backup, strict=False)
-    if was_training:
-        model.train()
-    return float(metrics["mean_reward"])
+    gate_states = build_gate_states(episodes=episodes, seed=seed)
+    return _eval_gate_vec_score(
+        model,
+        candidate_state,
+        raid_prefixes,
+        gate_states,
+        device,
+        horizon=horizon,
+        seed=seed,
+    )
 
 
 def warmup_critic(
@@ -915,8 +939,9 @@ def evaluate_vec_rollout_score(
     device: torch.device,
     seed: int = 7777,
     n_worlds: int = 2048,
+    horizon: int = 48,
 ) -> tuple[float, float]:
-    """Fast GPU policy check over 2048 diverse planets x 24 steps on pure macro reward."""
+    """Fast GPU policy check over 2048 diverse empires x 48 virtual hours (2 days) on pure outcome reward."""
     gen = torch.Generator(device=device)
     gen.manual_seed(seed)
     env = TorchOGameVecEnv.random_curriculum(n_worlds, device=device, generator=gen)
@@ -926,7 +951,7 @@ def evaluate_vec_rollout_score(
     use_bf16 = _supports_bf16_autocast(device)
     model.eval()
     with torch.no_grad():
-        for _ in range(24):
+        for _ in range(horizon):
             feats, masks, _, _, step_ctx = env.observe_step(include_strategy_targets=False)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                 logits_raw, _, _, pred_st_raw = model(feats)
@@ -1006,19 +1031,33 @@ def train_and_export(args: argparse.Namespace) -> None:
 
     model = BotBrainNetV4(hidden_dim=args.hidden_dim, num_blocks=args.num_blocks).to(device)
     warm_started = False
+    raid_warm_started = False
     init_ckpt = getattr(args, "init_checkpoint", None)
     if init_ckpt and os.path.isfile(init_ckpt):
         try:
             loaded_sd = torch.load(init_ckpt, map_location=device, weights_only=True)
-            matched_n, total_n = _load_compatible_state_dict(model, loaded_sd)
-            if matched_n >= 16:
-                warm_started = True
-                print(
-                    f"[BotAI {ver}] Warm-started model weights from checkpoint: {init_ckpt} "
-                    f"({matched_n}/{total_n} tensors matched)"
-                )
+            macro_stem_compatible = (
+                "macro_stem.0.weight" in loaded_sd
+                and loaded_sd["macro_stem.0.weight"].shape == model.state_dict()["macro_stem.0.weight"].shape
+            )
+            if macro_stem_compatible:
+                matched_n, total_n = _load_compatible_state_dict(model, loaded_sd)
+                if matched_n >= 16:
+                    warm_started = True
+                    raid_warm_started = True
+                    print(
+                        f"[BotAI {ver}] Warm-started full 168D model weights from checkpoint: {init_ckpt} "
+                        f"({matched_n}/{total_n} tensors matched)"
+                    )
             else:
-                print(f"[BotAI {ver}] Warm-start skipped (too few compatible tensors: {matched_n}/{total_n}).")
+                # Seamless v8 (72D) -> v9 (168D) migration: transfer Raid Tower losslessly, train 168D Macro fresh!
+                raid_only = {k: v for k, v in loaded_sd.items() if k.startswith(("raid_stem.", "raid_block", "raid_out."))}
+                matched_r, _ = _load_compatible_state_dict(model, raid_only)
+                raid_warm_started = matched_r >= 6
+                print(
+                    f"[BotAI {ver}] Migrating legacy 72D checkpoint -> 168D v9: transferred {matched_r} Raid Tower tensors "
+                    f"(raid_warm_start={raid_warm_started}), training 168D Action-Aware Macro fresh."
+                )
         except Exception as exc:
             print(f"[BotAI {ver}] Warm-start skipped ({exc}); using fresh random initialization.")
     ref_model: BotBrainNetV4 | None = None
@@ -1030,12 +1069,17 @@ def train_and_export(args: argparse.Namespace) -> None:
             p.requires_grad_(False)
     ppo_forward_with_value = _try_compile_forward_with_value(model, device)
     total_params = sum(p.numel() for p in model.parameters())
-    print(f"[BotAI {ver}] Model params: {total_params:,} (hidden={args.hidden_dim}, blocks={args.num_blocks}, warm_start={warm_started})")
+    print(
+        f"[BotAI {ver}] Model params: {total_params:,} (hidden={args.hidden_dim}, blocks={args.num_blocks}, "
+        f"warm_start={warm_started}, raid_warm_start={raid_warm_started})"
+    )
 
     macro_core_params = (
         list(model.macro_stem.parameters())
         + list(model.macro_blocks.parameters())
         + list(model.macro_head.parameters())
+        + list(model.readiness_gate_head.parameters())
+        + list(model.legal_gate_head.parameters())
         + list(model.batch_scale_head.parameters())
     )
     critic_params = list(model.value_head.parameters())
@@ -1084,6 +1128,10 @@ def train_and_export(args: argparse.Namespace) -> None:
         if k.startswith(raid_prefixes)
     }
     gate_eps = 108 if rl_episodes_pass >= 10 else 36
+    if raid_warm_started and not warm_started:
+        init_raid_mse = eval_raid_mse(model, raid_val, device)
+        best_raid_mse = init_raid_mse
+        print(f"[BotAI {ver}] Transferred Raid Tower baseline holdout val_mse={init_raid_mse:.4f}")
     if warm_started:
         init_val_r, init_tech = evaluate_vec_rollout_score(model, device)
         init_val_gate_r = _eval_gate_vec_score(
@@ -1249,7 +1297,7 @@ def train_and_export(args: argparse.Namespace) -> None:
         ry = torch.tensor([r[1] for r in pass_raid_data], dtype=torch.float32, device=device).unsqueeze(-1)
         n_raid = rx.shape[0]
         raid_steps = max(1, (n_raid + raid_batch - 1) // raid_batch)
-        raid_lr = pass_lr * (0.45 if warm_started else (1.5 if raid_batch >= 2048 else 1.0))
+        raid_lr = pass_lr * (0.45 if raid_warm_started else (1.5 if raid_batch >= 2048 else 1.0))
         raid_opt = torch.optim.AdamW(raid_params, lr=raid_lr, weight_decay=1e-4)
         raid_sched = torch.optim.lr_scheduler.CosineAnnealingLR(raid_opt, T_max=max(1, raid_epochs_pass), eta_min=raid_lr * 0.1)
 
@@ -1276,7 +1324,7 @@ def train_and_export(args: argparse.Namespace) -> None:
         del rx, ry
 
         raid_val_mse = eval_raid_mse(model, raid_val, device)
-        if raid_val_mse < best_raid_mse or (pass_idx == 1 and not warm_started):
+        if raid_val_mse < best_raid_mse or (pass_idx == 1 and not raid_warm_started):
             best_raid_mse = raid_val_mse
             best_raid_state = {
                 k: v.detach().cpu().clone()
@@ -1308,18 +1356,17 @@ def train_and_export(args: argparse.Namespace) -> None:
         )
         vec_gen = torch.Generator(device=device)
         vec_gen.manual_seed(args.seed + pass_idx * 10007)
-        gamma = 0.97
+        gamma = 0.985
         gae_lambda = 0.95
         clip_eps = 0.15 if (warm_started or pass_idx >= 3) else 0.2
         ent_scale = 0.45 if warm_started else 1.0
         ent_base_start, ent_base_end = (
-            (0.028, 0.010)
+            (0.024, 0.008)
             if pass_idx == 1
-            else ((0.014, 0.004) if pass_idx == 2 else ((0.006, 0.0015) if pass_idx == 3 else (0.004, 0.001)))
+            else ((0.012, 0.004) if pass_idx == 2 else ((0.006, 0.0015) if pass_idx == 3 else (0.004, 0.001)))
         )
         ent_start, ent_end = ent_base_start * ent_scale, ent_base_end * ent_scale
         kl_coef = (0.025 if pass_idx == 1 else (0.015 if pass_idx == 2 else (0.008 if pass_idx == 3 else 0.004))) if ref_model is not None else 0.0
-        hinge_coef = 0.04 if warm_started else 0.08
 
         if device.type == "cuda":
             torch.cuda.synchronize()
@@ -1457,10 +1504,9 @@ def train_and_export(args: argparse.Namespace) -> None:
 
                     aux_loss = 0.25 * F.mse_loss(pred_bs, b_bs_tgt[idx]) + st_sup_coef * F.mse_loss(pred_st, b_st_tgt[idx])
                     entropy = -(probs * torch.where(probs > 0.0, log_probs, 0.0)).sum(dim=-1).mean()
-                    valid_max = masked_logits.max(dim=1, keepdim=True).values.detach()
-                    inv_count = inv_mask.float().sum().clamp(min=1.0)
-                    invalid_hinge = (F.relu(logits - (valid_max - 2.8)) * inv_mask.float()).sum() / inv_count
-                    logit_reg = 4e-4 * (F.relu(logits - 7.5).pow(2) + F.relu(-7.5 - logits).pow(2)).mean()
+                    legal_f = b_masks[idx].float()
+                    legal_cnt = legal_f.sum().clamp(min=1.0)
+                    logit_reg = 4e-4 * ((F.relu(logits - 7.5).pow(2) + F.relu(-7.5 - logits).pow(2)) * legal_f).sum() / legal_cnt
                     kl_loss = torch.zeros((), dtype=torch.float32, device=device)
                     if ref_model is not None and kl_coef > 0.0:
                         with torch.no_grad():
@@ -1475,7 +1521,6 @@ def train_and_export(args: argparse.Namespace) -> None:
                         + 0.5 * value_loss
                         + aux_loss
                         - entropy_coef * entropy
-                        + hinge_coef * invalid_hinge
                         + kl_coef * kl_loss
                         + logit_reg
                     )

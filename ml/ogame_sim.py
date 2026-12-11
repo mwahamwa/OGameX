@@ -1,4 +1,4 @@
-"""Full 72-feature / 48-action OGame v6 economy + empire + FFI combat simulator."""
+"""Full 168-feature / 48-action OGame v9 action-aware outcome-driven economy + empire + FFI combat simulator."""
 
 from __future__ import annotations
 
@@ -8,9 +8,12 @@ from dataclasses import dataclass, field
 
 from battle_ffi import BattleEngineFfi
 
-FEATURE_DIM = 72
+BASE_FEATURE_DIM = 72
+FEATURE_DIM = 168
 MACRO_ACTION_DIM = 48
 STRATEGY_DIM = 4
+SIM_SPEED = 20.0
+SIM_DT_H = 1.0
 
 MACRO_ACTIONS: list[str] = [
     # 0..12: Buildings
@@ -217,6 +220,12 @@ class SimPlanetState:
     empire_avg_econ: float = 0.0
     heavy_combat_ratio: float = 0.0
     colony_warmup: float = 0.0
+    build_busy_h: float = 0.0
+    research_busy_h: float = 0.0
+    account_points: float = 0.0
+    overflow_waste_eq: float = 0.0
+    raid_loot_eq: float = 0.0
+    raid_loss_eq: float = 0.0
 
     def tech(self, name: str) -> int:
         return int(self.techs.get(name, 0))
@@ -255,26 +264,32 @@ class SimPlanetState:
         bonus = 2 if (self.character_class == 3 and astro >= 1) else 0
         return base + bonus
 
-    def hourly_prod(self, speed: float = 100.0) -> tuple[float, float, float]:
+    def hourly_prod(self, speed: float = SIM_SPEED) -> tuple[float, float, float]:
         if self.is_moon:
             return 0.0, 0.0, 0.0
-        m, c, d = self.levels[0], self.levels[1], self.levels[2]
+        m, c, d, f = self.levels[0], self.levels[1], self.levels[2], self.levels[4]
         e_used = max(1.0, self.energy_used())
         factor = 1.0 if self.energy_balance() >= 0 else max(0.1, self.energy_max() / e_used)
         plasma = self.tech("plasma_technology")
         collector_mult = 1.25 if self.character_class == 1 else 1.0
         eff_colonies = max(0.0, float(max(0, self.planet_count - 1)) - max(0.0, self.colony_warmup))
-        colony_mult = 1.0 + 0.18 * min(10.0, eff_colonies)
+        colony_mult = 1.0 + 0.55 * min(12.0, eff_colonies)
         deut_temp = clamp(1.36 - 0.004 * (self.max_temp - 20.0), 0.2, 1.5)
         pm = (30.0 * m * (1.1 ** m) * factor * (1.0 + 0.01 * plasma) * collector_mult + 30.0) * speed * colony_mult
         pc = (20.0 * c * (1.1 ** c) * factor * (1.0 + 0.0066 * plasma) * collector_mult + 15.0) * speed * colony_mult
-        pd = (10.0 * d * (1.1 ** d) * factor * (1.0 + 0.0033 * plasma) * collector_mult * deut_temp) * speed * colony_mult
+        pd_gross = (10.0 * d * (1.1 ** d) * factor * (1.0 + 0.0033 * plasma) * collector_mult * deut_temp) * speed
+        fusion_deut = (10.0 * f * (1.1 ** f) * speed) if f > 0 else 0.0
+        pd = max(0.0, pd_gross - fusion_deut) * colony_mult
         return pm, pc, pd
+
+    def weighted_prod_h(self, speed: float = SIM_SPEED) -> float:
+        pm, pc, pd = self.hourly_prod(speed)
+        return pm + 1.5 * pc + 2.5 * pd
 
     def used_fields(self) -> int:
         return sum(self.levels[:12])
 
-    def to_features(self, raid_ctx: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)) -> list[float]:
+    def to_base_features(self, raid_ctx: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)) -> list[float]:
         m_cap = max(10000.0, self.storage_cap(self.levels[5]))
         c_cap = max(10000.0, self.storage_cap(self.levels[6]))
         d_cap = max(10000.0, self.storage_cap(self.levels[7]))
@@ -366,6 +381,20 @@ class SimPlanetState:
             clamp(r70, 0.0, 1.5),
             clamp(r71, 0.0, 1.5),
         ]
+
+    def to_features(
+        self,
+        raid_ctx: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0),
+        include_action_signals: bool | None = None,
+    ) -> list[float]:
+        base = self.to_base_features(raid_ctx)
+        is_raid_query = any(abs(v) > 1e-9 for v in raid_ctx)
+        if include_action_signals is None:
+            include_action_signals = not is_raid_query
+        if not include_action_signals:
+            return base + [0.0] * (MACRO_ACTION_DIM * 2)
+        legal_sig, readiness_sig = compute_action_signals(self)
+        return base + legal_sig + readiness_sig
 
 
 def action_cost(state: SimPlanetState, action_idx: int) -> tuple[float, float, float]:
@@ -496,22 +525,79 @@ def _requirements_met(state: SimPlanetState, action_idx: int) -> bool:
 
 
 def _is_action_prereq_ok(state: SimPlanetState, action_idx: int) -> bool:
-    """Check OGame prerequisites, queue limits, and incremental mine energy guards."""
+    """Check OGame prerequisites, queue limits, PHP-parity caps, and incremental mine energy guards."""
     if not (0 <= action_idx < MACRO_ACTION_DIM):
         return False
     if not _requirements_met(state, action_idx):
         return False
-    if action_idx <= 12 and state.building_queue_fill >= 5:
-        return False
-    if action_idx in (0, 1, 2):
-        if state.energy_balance() <= 0 or (state.levels[3] == 0 and state.levels[4] == 0):
+
+    eb = state.energy_balance()
+    free_fields = state.max_fields - state.used_fields()
+    remaining_fields = free_fields - state.building_queue_fill
+    econ_lvl = (state.levels[0] + state.levels[1] + state.levels[2]) / 3.0
+
+    if action_idx <= 12:
+        if state.building_queue_fill >= 2:
             return False
-        factor = 20.0 if action_idx == 2 else 10.0
-        cur_lvl = state.levels[action_idx]
-        nxt_lvl = cur_lvl + 1
-        delta_e = math.ceil(factor * nxt_lvl * (1.1 ** nxt_lvl)) - (math.ceil(factor * cur_lvl * (1.1 ** cur_lvl)) if cur_lvl > 0 else 0)
-        if state.energy_balance() < max(1, delta_e):
+        if action_idx in (0, 1, 2):
+            if eb <= 0 or (state.levels[3] == 0 and state.levels[4] == 0):
+                return False
+            factor = 20.0 if action_idx == 2 else 10.0
+            cur_lvl = state.levels[action_idx]
+            nxt_lvl = cur_lvl + 1
+            delta_e = math.ceil(factor * nxt_lvl * (1.1 ** nxt_lvl)) - (math.ceil(factor * cur_lvl * (1.1 ** cur_lvl)) if cur_lvl > 0 else 0)
+            if eb < max(1, delta_e):
+                return False
+        elif action_idx == 3:
+            # Fusion transition guard (matches BotAiFfiService.php)
+            if eb >= 0 and state.levels[4] >= 8 and (eb >= 100 or remaining_fields <= 5):
+                return False
+        elif action_idx in (5, 6, 7):
+            cur_lvl = state.levels[action_idx]
+            storage_cap = 15 if econ_lvl >= 26.0 else (13 if econ_lvl >= 18.0 else 11)
+            if cur_lvl >= storage_cap:
+                return False
+            res_amt = state.metal if action_idx == 5 else (state.crystal if action_idx == 6 else state.deut)
+            cap_amt = max(10000.0, state.storage_cap(cur_lvl))
+            ratio = res_amt / cap_amt
+            if cur_lvl >= 1 and ratio < 0.72:
+                return False
+            if (not state.is_moon) and remaining_fields <= 3 and cur_lvl >= 10 and ratio < 0.92:
+                return False
+        elif action_idx == 12:
+            # Terraformer only allowed when fields are genuinely running low (<= 10)
+            if free_fields > 10:
+                return False
+        return True
+
+    if 28 <= action_idx <= 46:
+        if action_idx == 39:
+            if eb >= 50:
+                return False
+            return True
+        if eb < 0:
             return False
+        if action_idx == 38:
+            probe_cap = 120 if state.profile == 1 else 75
+            return state.probes < probe_cap
+        if action_idx == 37:
+            rec_cap = min(2500, max(30, int(math.ceil(state.combat_ships * 0.25)) + 40))
+            return state.recyclers < rec_cap
+        if action_idx in (28, 29):
+            prof_cargo_cap = 4000 if state.profile == 0 else (8000 if state.profile == 1 else 5000)
+            cargo_cap = min(prof_cargo_cap, max(120, int(round(30.0 * (1.18 ** min(28.0, econ_lvl))))))
+            if state.cargos >= cargo_cap:
+                return False
+            if action_idx == 28 and econ_lvl >= 12.0 and state.cargos >= min(600, int(math.ceil(cargo_cap / 4.0))):
+                return False
+            return True
+        target_combat, target_def = target_military_caps(state)
+        if action_idx in (41, 42, 43, 44, 45):
+            return state.defenses < target_def
+        if action_idx in (30, 31, 32, 33, 34, 35, 36, 40):
+            return state.combat_ships < target_combat
+        return True
+
     return True
 
 
@@ -528,6 +614,52 @@ def valid_action_mask(state: SimPlanetState) -> list[bool]:
     if not any(mask):
         mask[47] = True  # strategic:save_resources fallback when nothing can be queued
     return mask
+
+
+SAVE_TARGET_BUCKETS: tuple[int, ...] = (0, 1, 2, 4, 11, 13, 14, 15)
+
+
+def compute_action_signals(state: SimPlanetState) -> tuple[list[float], list[float]]:
+    """Compute exact 48D legal_mask and 48D action_readiness matching PHP BotAiFfiService 1:1."""
+    m_cap = max(10000.0, state.storage_cap(state.levels[5]))
+    c_cap = max(10000.0, state.storage_cap(state.levels[6]))
+    d_cap = max(10000.0, state.storage_cap(state.levels[7]))
+
+    legal = [0.0] * MACRO_ACTION_DIM
+    readiness = [0.0] * MACRO_ACTION_DIM
+    any_legal = False
+
+    for a in range(47):
+        if not _is_action_prereq_ok(state, a):
+            continue
+        cm, cc, cd = action_cost(state, a)
+        if state.metal >= cm and state.crystal >= cc and state.deut >= cd:
+            legal[a] = 1.0
+            readiness[a] = 1.0
+            any_legal = True
+        elif cm > m_cap or cc > c_cap or cd > d_cap:
+            # Prereqs met, but exceeds current storage capacity (signals storage upgrade needed)
+            readiness[a] = 0.05
+        else:
+            rm = (state.metal / cm) if cm > 0.0 else 1.0
+            rc = (state.crystal / cc) if cc > 0.0 else 1.0
+            rd = (state.deut / cd) if cd > 0.0 else 1.0
+            readiness[a] = clamp(min(rm, rc, rd), 0.0, 1.0)
+
+    if _is_action_prereq_ok(state, 47):
+        legal[47] = 1.0
+        any_legal = True
+    if not any_legal:
+        legal[47] = 1.0
+
+    best_save_prog = 0.0
+    for k in SAVE_TARGET_BUCKETS:
+        rk = readiness[k]
+        if 0.25 <= rk < 1.0 and rk > best_save_prog:
+            best_save_prog = rk
+    readiness[47] = best_save_prog
+
+    return legal, readiness
 
 
 def compute_strategy_targets(state: SimPlanetState) -> tuple[float, list[float]]:
@@ -583,109 +715,150 @@ def target_military_caps(state: SimPlanetState) -> tuple[int, int]:
     return max(5, int(base * ship_mult)), max(10, int(base * def_mult))
 
 
-def heuristic_teacher_v4(state: SimPlanetState) -> tuple[int, float, list[float]]:
-    """Rich OGame v4.1 expert policy enforcing economy-first progression across all archetypes."""
-    mask = [is_action_valid(state, i) for i in range(MACRO_ACTION_DIM)]
+def _estimate_mine_roi_payback_h(state: SimPlanetState, action_idx: int) -> float:
+    """Compute exact payback time in hours (cost_eq / delta_empire_prod_h) for mines, plasma, astro."""
+    cm, cc, cd = action_cost(state, action_idx)
+    cost_eq = cm + 1.5 * cc + 2.5 * cd
+    if cost_eq <= 0.0:
+        return 1e9
+    base_p = state.weighted_prod_h(SIM_SPEED)
+    if action_idx in (0, 1, 2):
+        lvl = state.levels[action_idx]
+        state.levels[action_idx] = lvl + 1
+        delta_p = state.weighted_prod_h(SIM_SPEED) - base_p
+        state.levels[action_idx] = lvl
+        return cost_eq / max(1.0, delta_p) if delta_p > 0.0 else 1e9
+    if action_idx == 15:  # plasma_technology
+        lvl = state.tech("plasma_technology")
+        state.techs["plasma_technology"] = lvl + 1
+        delta_p = state.weighted_prod_h(SIM_SPEED) - base_p
+        state.techs["plasma_technology"] = lvl
+        return cost_eq / max(1.0, delta_p) if delta_p > 0.0 else 1e9
+    if action_idx == 13:  # astrophysics (1 new colony per 2 levels -> +0.275x empire prod per level)
+        delta_p = base_p * (0.275 / max(1.0, 1.0 + 0.55 * max(0, state.planet_count - 1)))
+        return cost_eq / max(1.0, delta_p) if delta_p > 0.0 else 1e9
+    return 1e9
+
+
+def roi_reference_action(state: SimPlanetState) -> tuple[int, float, list[float]]:
+    """Deterministic mathematical ROI reference player (benchmark opponent & clean BC warm-start)."""
+    legal_f, readiness = compute_action_signals(state)
+    mask = [v > 0.5 for v in legal_f]
     batch_scale, strategy = compute_strategy_targets(state)
 
-    # 1. Energy recovery (prefer fusion_plant over solar_plant on high-solar/tight planets)
-    if not state.is_moon and (state.energy_balance() < 20 or (state.levels[3] == 0 and state.levels[4] == 0)):
-        free_fields = max(0, state.max_fields - state.used_fields())
-        prefer_fusion = mask[4] and state.deut > 500.0 and (state.levels[3] >= 15 or free_fields <= 10 or state.levels[4] >= 8)
+    # 1. Energy recovery (prefer Fusion over Solar on high-solar / tight-field worlds)
+    eb = state.energy_balance()
+    free_fields = max(0, state.max_fields - state.used_fields())
+    if not state.is_moon and (eb < 20 or (state.levels[3] == 0 and state.levels[4] == 0)):
+        prefer_fusion = mask[4] and state.deut > 500.0 and (state.levels[3] >= 18 or free_fields <= 10 or state.levels[4] >= 8)
         if prefer_fusion:
             return 4, batch_scale, strategy
         if mask[3]:
             return 3, batch_scale, strategy
-        if mask[4] and state.levels[3] >= 12:
+        if mask[4]:
             return 4, batch_scale, strategy
         if mask[39] and state.max_temp > -40:
-            return 39, clamp(abs(state.energy_balance()) / 1500.0, 0.15, 1.0), strategy
+            return 39, clamp(abs(eb) / 1500.0, 0.15, 1.0), strategy
 
-    # 2. Storage overflow protection >= 85%
+    # 2. Storage overflow protection >= 82%
     m_cap = max(10000.0, state.storage_cap(state.levels[5]))
     c_cap = max(10000.0, state.storage_cap(state.levels[6]))
     d_cap = max(10000.0, state.storage_cap(state.levels[7]))
-    if state.metal / m_cap >= 0.85 and mask[5]:
+    if state.metal / m_cap >= 0.82 and mask[5]:
         return 5, batch_scale, strategy
-    if state.crystal / c_cap >= 0.85 and mask[6]:
+    if state.crystal / c_cap >= 0.82 and mask[6]:
         return 6, batch_scale, strategy
-    if state.deut / d_cap >= 0.85 and mask[7]:
+    if state.deut / d_cap >= 0.82 and mask[7]:
         return 7, batch_scale, strategy
 
-    # 3. Colonization opportunity -> colony_ship
+    # 3. Tight planet fields -> Terraformer
+    if not state.is_moon and free_fields <= 5 and mask[12]:
+        return 12, batch_scale, strategy
+
+    # 4. Immediate colony expansion
     if state.planet_count < state.max_planets() and mask[46]:
         return 46, 0.1, strategy
 
-    # 4. Early Economy Guard for ALL archetypes (no raider/offensive starvation!)
-    if not state.is_moon and (state.levels[0] < 10 or state.levels[1] < 8 or state.levels[2] < 6):
-        early_order = [0, 1, 2, 10, 8, 14, 16, 21, 9, 28, 3]
-        for idx in early_order:
-            if mask[idx]:
-                return idx, clamp(batch_scale, 0.10, 0.45), strategy
+    # 5. Pre-mine power when mines are energy-blocked
+    if not state.is_moon and eb >= 0 and not any(mask[i] for i in (0, 1, 2)):
+        min_delta_e = min(
+            math.ceil((20.0 if i == 2 else 10.0) * (state.levels[i] + 1) * (1.1 ** (state.levels[i] + 1)))
+            - (math.ceil((20.0 if i == 2 else 10.0) * state.levels[i] * (1.1 ** state.levels[i])) if state.levels[i] > 0 else 0)
+            for i in (0, 1, 2)
+        )
+        if eb < min_delta_e:
+            prefer_fusion = mask[4] and (state.levels[3] >= 18 or free_fields <= 10 or state.levels[4] >= 8)
+            if prefer_fusion:
+                return 4, batch_scale, strategy
+            if mask[3]:
+                return 3, batch_scale, strategy
+            if mask[4]:
+                return 4, batch_scale, strategy
+            if mask[39] and state.max_temp > -40:
+                return 39, 0.25, strategy
 
-    # 5. Early cargo bootstrap after starter mines (4/2/1/4)
-    if state.cargos == 0 and state.levels[0] >= 4 and state.levels[3] >= 4:
-        if state.levels[8] < 2 and mask[8]:
+    # 6. Check if build time for next mine is slow -> Robot / Nanite acceleration
+    econ_lvl = (state.levels[0] + state.levels[1] + state.levels[2]) / 3.0
+    m_cm, m_cc, _ = action_cost(state, 0)
+    mine_build_h = (m_cm + m_cc) / (2500.0 * (1.0 + state.levels[8]) * (2.0 ** state.levels[11]) * SIM_SPEED)
+    if mine_build_h > 1.5:
+        if mask[11]:
+            return 11, batch_scale, strategy
+        if state.levels[8] < 10 and mask[8]:
             return 8, batch_scale, strategy
-        if state.levels[9] < 2 and mask[9]:
-            return 9, batch_scale, strategy
-        if mask[28]:
-            return 28, 0.2, strategy
 
-    # 6. Proportional Economy + Tech + Fleet progression per archetype
-    target_combat, target_def = target_military_caps(state)
-    allow_combat = state.combat_ships < target_combat
-    allow_def = state.defenses < target_def
+    # 7. Exact ROI ranking over mines + plasma + astrophysics
+    roi_candidates: list[tuple[float, int]] = []
+    for cand in (0, 1, 2, 13, 15):
+        if mask[cand]:
+            payback = _estimate_mine_roi_payback_h(state, cand)
+            if state.profile == 2 and cand in (13, 15):
+                payback *= 0.70
+            elif state.profile == 0 and cand in (0, 1, 2, 15):
+                payback *= 0.85
+            roi_candidates.append((payback, cand))
+    if roi_candidates:
+        roi_candidates.sort(key=lambda pair: pair[0])
+        # Raiders also invest in combat/drive techs & ships once economy is running
+        if state.profile == 1 and econ_lvl >= 10.0:
+            target_combat, _ = target_military_caps(state)
+            if state.combat_ships < int(target_combat * 0.5):
+                for raider_a in (18, 19, 20, 22, 23, 34, 32, 33, 30, 29):
+                    if mask[raider_a]:
+                        return raider_a, batch_scale, strategy
+        return roi_candidates[0][1], batch_scale, strategy
 
-    if state.profile == 2:  # SCIENTIST
-        order = [13, 15, 10, 14, 16, 17, 22, 26, 27, 0, 1, 2, 8, 11, 9, 29, 37]
-        if allow_combat:
-            order += [40, 32]
-    elif state.profile == 1:  # RAIDER
-        if not state.research_busy:
-            order = [0, 1, 2, 13, 15, 18, 19, 20, 22, 23, 16, 8, 10, 11, 9, 29, 37]
-        else:
-            order = [0, 1, 2, 8, 10, 11, 9, 29, 37]
-        if allow_combat:
-            order += [34, 32, 33, 30]
-    else:  # MINER
-        order = [0, 1, 2, 15, 13, 14, 16, 8, 11, 10, 29, 28, 37, 9]
-        if allow_def:
-            order += [45, 44, 43, 42, 41]
+    # 8. Smart saving: if a high-ROI mine/fusion/nanite/astro/plasma is >= 50% ready, WAIT instead of spamming turrets!
+    if mask[47] and readiness[47] >= 0.45:
+        return 47, batch_scale, strategy
 
-    if state.sub_type == 0 and allow_def:  # DEFENSIVE
-        def_list = [45, 44, 43, 42, 41]
-        if state.incoming_threat:
-            order = def_list + [x for x in order if x not in def_list]
-        else:
-            econ_tech_front = [0, 1, 2, 13, 15, 14, 16]
-            order = econ_tech_front + def_list + [x for x in order if x not in econ_tech_front and x not in def_list]
-    elif state.sub_type == 2 and allow_combat:  # OFFENSIVE
-        off_list = [34, 32, 33, 35, 30]
-        econ_tech_front = [0, 1, 2, 13, 15, 18, 19, 20, 22, 23] if not state.research_busy else [0, 1, 2]
-        order = econ_tech_front + off_list + [x for x in order if x not in econ_tech_front and x not in off_list]
+    # 9. Essential tech & facility unlocks (Lab, Energy Tech, Computer Tech, Drives, Shipyard, Cargos)
+    prereq_order = [10, 14, 16, 17, 21, 22, 24, 25, 26, 23, 27, 8, 9, 29, 28]
+    if state.profile == 1 or state.sub_type == 2:
+        prereq_order = [18, 19, 20, 22, 23, 34, 32, 33, 30, 29, 37, 38] + prereq_order
+    elif state.sub_type == 0 or state.incoming_threat:
+        # Proportional defense ONLY up to needed threat cover (never mindless turret spam)
+        total_res_eq = state.metal + 1.5 * state.crystal + 2.5 * state.deut
+        need_def = min(target_military_caps(state)[1], max(15, int(total_res_eq / 25000.0)))
+        if state.defenses < need_def:
+            prereq_order = [45, 44, 43, 42, 41] + prereq_order
 
-    combat_set = {30, 31, 32, 33, 34, 35, 36, 40}
-    def_set = {41, 42, 43, 44, 45}
-    for idx in order:
-        if idx in combat_set and not allow_combat:
-            continue
-        if idx in def_set and not allow_def:
-            continue
+    for idx in prereq_order:
         if mask[idx]:
             return idx, batch_scale, strategy
 
-    # Prefer saving for mines/tech when affordable military is already capped
-    if mask[47] and state.building_queue_fill == 0:
+    # 10. Otherwise save resources rather than burning stockpile on useless filler
+    if mask[47]:
         return 47, batch_scale, strategy
 
-    for idx, ok in enumerate(mask):
-        if ok and not (idx in combat_set and not allow_combat) and not (idx in def_set and not allow_def):
-            return idx, batch_scale, strategy
     for idx, ok in enumerate(mask):
         if ok:
             return idx, batch_scale, strategy
     return 47, batch_scale, strategy
+
+
+# Backward-compatible alias
+heuristic_teacher_v4 = roi_reference_action
 
 
 def generate_synthetic_macro_dataset(
@@ -834,173 +1007,213 @@ def step_planet(
     rng: random.Random,
     strategy_act: list[float] | None = None,
 ) -> float:
-    """Advance one bot cycle across all 48 granular actions and return shaped macro reward."""
+    """Advance one virtual OGame hour (dt=1h) with pure physics & outcome-driven rewards (zero fake bribes)."""
     del strategy_act
-    pm0, pc0, pd0 = state.hourly_prod()
+    pm0, pc0, pd0 = state.hourly_prod(SIM_SPEED)
     prev_prod = pm0 + 1.5 * pc0 + 2.5 * pd0
     prev_energy = state.energy_balance()
-    prev_research_busy = state.research_busy
     prev_threat = state.incoming_threat
     prev_deut = state.deut
-    state.colony_warmup = max(0.0, state.colony_warmup - 0.08)
-    dt_h = 5.0 / 60.0
-    m_cap = state.storage_cap(state.levels[5])
-    c_cap = state.storage_cap(state.levels[6])
-    d_cap = state.storage_cap(state.levels[7])
 
+    # 1. Advance 1 virtual hour: drain queues, grow colonies, collect production & raid loot
+    state.build_busy_h = max(0.0, state.build_busy_h - SIM_DT_H)
+    state.building_queue_fill = min(2, int(math.ceil(state.build_busy_h / 2.0))) if state.build_busy_h > 0.0 else 0
+    state.research_busy_h = max(0.0, state.research_busy_h - SIM_DT_H)
+    state.research_busy = state.research_busy_h > 0.0
+    state.colony_warmup = max(0.0, state.colony_warmup - 0.15)
+
+    m_cap = max(10000.0, state.storage_cap(state.levels[5]))
+    c_cap = max(10000.0, state.storage_cap(state.levels[6]))
+    d_cap = max(10000.0, state.storage_cap(state.levels[7]))
+
+    # Real raid loot scaled by combat fleet + cargos + combat/drive techs
     raid_cap = min(state.combat_ships, state.cargos)
-    raid_rate = 18.0 if state.profile == 1 else (10.0 if state.sub_type == 2 else 4.0)
+    combat_mult = 1.0 + 0.05 * (state.tech("weapon_technology") + state.tech("shielding_technology") + state.tech("armor_technology"))
+    raid_rate = (26.0 if state.profile == 1 else (14.0 if state.sub_type == 2 else 5.0)) * combat_mult
     raid_active = (not state.is_moon) and prev_energy >= 0.0 and raid_cap > 0 and prev_deut >= 500.0
-    raid_income = (float(raid_cap) * raid_rate * (dt_h * 12.0)) if raid_active else 0.0
+    raid_income = (float(raid_cap) * raid_rate * SIM_DT_H) if raid_active else 0.0
     raid_fuel = min(prev_deut * 0.04, raid_income * 0.004) if raid_active else 0.0
-    state.metal = min(m_cap, state.metal + pm0 * dt_h + raid_income)
-    state.crystal = min(c_cap, state.crystal + pc0 * dt_h + 0.5 * raid_income)
-    state.deut = min(d_cap, max(0.0, state.deut - raid_fuel) + pd0 * dt_h)
-    pre_ratios = (
-        state.metal / max(1.0, m_cap),
-        state.crystal / max(1.0, c_cap),
-        state.deut / max(1.0, d_cap),
+    raid_income_eq = raid_income * 1.75  # 1.0 metal + 0.5*1.5 crystal
+    state.raid_loot_eq += raid_income_eq
+
+    raw_m = state.metal + pm0 * SIM_DT_H + raid_income
+    raw_c = state.crystal + pc0 * SIM_DT_H + 0.5 * raid_income
+    raw_d = max(0.0, state.deut - raid_fuel) + pd0 * SIM_DT_H
+
+    overflow_eq = (
+        max(0.0, raw_m - m_cap)
+        + 1.5 * max(0.0, raw_c - c_cap)
+        + 2.5 * max(0.0, raw_d - d_cap)
     )
-    was_valid = is_action_valid(state, action_idx)
-    core_tech_ready = (not prev_research_busy) and any(
-        is_action_valid(state, i) for i in (13, 14, 15, 16, 18, 19, 20, 21, 22, 23)
-    )
-    econ_or_tech_ready = any(is_action_valid(state, i) for i in (0, 1, 2, 13, 14, 15, 16, 18, 21, 22))
-    affordable_mine_or_tech = any(is_action_valid(state, i) for i in (0, 1, 2, 3, 13, 14, 15))
-    m_next = min(m_cap, state.metal + pm0 * dt_h)
-    c_next = min(c_cap, state.crystal + pc0 * dt_h)
-    d_next = min(d_cap, state.deut + pd0 * dt_h)
-    bridge_ready = False
-    saving_progress = False
-    for b_idx in (0, 1, 2, 11, 13, 14, 15, 16):
-        if _is_action_prereq_ok(state, b_idx):
-            bcm, bcc, bcd = action_cost(state, b_idx)
-            if m_next >= bcm and c_next >= bcc and d_next >= bcd:
-                bridge_ready = True
-                break
-            tot_cost = bcm + bcc * 1.5 + bcd * 2.5
-            tot_have = state.metal + state.crystal * 1.5 + state.deut * 2.5
-            if tot_cost > 0.0 and tot_have >= 0.35 * tot_cost:
-                saving_progress = True
-    state.research_busy = rng.random() < 0.20
+    state.overflow_waste_eq += overflow_eq
+
+    state.metal = min(m_cap, raw_m)
+    state.crystal = min(c_cap, raw_c)
+    state.deut = min(d_cap, raw_d)
+
+    # Simulated enemy raid check on undefended stockpiles
+    raid_loss_eq = 0.0
+    if prev_threat and (not state.is_moon):
+        res_eq = state.metal + 1.5 * state.crystal + 2.5 * state.deut
+        target_combat, target_def = target_military_caps(state)
+        need_def = min(target_def, max(10, int(res_eq / 25000.0)))
+        if state.defenses < need_def:
+            unprotected = 1.0 - (state.defenses / max(1.0, float(need_def)))
+            loss_frac = 0.12 * unprotected
+            loss_m = state.metal * loss_frac
+            loss_c = state.crystal * loss_frac
+            loss_d = state.deut * loss_frac
+            state.metal -= loss_m
+            state.crystal -= loss_c
+            state.deut -= loss_d
+            raid_loss_eq = loss_m + 1.5 * loss_c + 2.5 * loss_d
+            state.raid_loss_eq += raid_loss_eq
+
+    pre_ratios = (state.metal / m_cap, state.crystal / c_cap, state.deut / d_cap)
+    legal_f, readiness = compute_action_signals(state)
+    was_valid = legal_f[action_idx] > 0.5
+    high_roi_affordable = any(legal_f[i] > 0.5 for i in (0, 1, 2, 13, 15))
+    save_worthwhile = readiness[47] >= 0.45
+
+    # Next hour threat draw
     state.incoming_threat = rng.random() < 0.08
 
+    # Outcome penalties shared by ALL actions (real OGame physics)
+    r_overflow = -0.80 * clamp(overflow_eq / max(1000.0, prev_prod), 0.0, 1.5)
+    r_raid_loss = -0.75 * clamp(raid_loss_eq / max(1000.0, prev_prod), 0.0, 1.5)
+    r_raid_gain = 0.35 * clamp(raid_income_eq / max(1000.0, prev_prod), 0.0, 1.5)
+
     if action_idx == 47:
-        # Save resources is rewarded when accumulating for a high-ROI mine/nanite/tech
-        if state.energy_balance() < 0 or max(state.metal / max(1.0, m_cap), state.crystal / max(1.0, c_cap), state.deut / max(1.0, d_cap)) >= 0.88:
-            return -0.25
-        if affordable_mine_or_tech:
-            return -0.08
-        if bridge_ready:
-            return 0.22
-        return 0.16 if saving_progress else 0.06
+        npm, npc, npd = state.hourly_prod(SIM_SPEED)
+        new_prod = npm + 1.5 * npc + 2.5 * npd
+        r_flow = 0.04 * math.log1p(max(0.0, new_prod) / 1000.0)
+        r_blackout = -0.55 if state.energy_balance() < 0.0 else 0.0
+        # Opportunity penalty if sitting idle while an immediate high-ROI mine/tech or overflow rescue is available
+        r_idle_opp = -0.14 if (high_roi_affordable or max(pre_ratios) >= 0.86) else (0.06 * readiness[47] if save_worthwhile else -0.02)
+        return r_flow + r_overflow + r_raid_loss + r_raid_gain + r_blackout + r_idle_opp
 
     if not was_valid:
-        return -0.20
+        return -0.35 + r_overflow + r_raid_loss
 
     cm, cc, cd = action_cost(state, action_idx)
-    state.metal -= cm
-    state.crystal -= cc
-    state.deut -= cd
+    spent_m, spent_c, spent_d = cm, cc, cd
 
-    econ_lvl = (state.levels[0] + state.levels[1] + state.levels[2]) / 3.0
-    target_combat, target_def = target_military_caps(state)
-
-    reward = 0.05
+    w_type = 0.80
     if action_idx <= 12:
-        prev_lvl = state.levels[action_idx]
         free_before = state.max_fields - state.used_fields()
+        state.metal -= cm
+        state.crystal -= cc
+        state.deut -= cd
         state.levels[action_idx] += 1
+        # Exact Gameforge OGame building time formula -> real Robot/Nanite payoff!
+        build_h = (cm + cc) / (2500.0 * (1.0 + state.levels[8]) * (2.0 ** state.levels[11]) * SIM_SPEED)
+        state.build_busy_h = min(12.0, state.build_busy_h + build_h)
+        state.building_queue_fill = min(2, int(math.ceil(state.build_busy_h / 2.0))) if state.build_busy_h > 0.0 else 0
         if action_idx == 12:
             state.max_fields += 5
-            reward += 0.45 if free_before <= 4 else 0.12
+            w_type = 0.70 if free_before <= 5 else 0.15
         elif action_idx in (0, 1, 2):
-            reward += 0.16
+            w_type = 1.15 if state.profile == 0 else 1.00
+        elif action_idx in (3, 4):
+            w_type = 0.90 if prev_energy < 150.0 else 0.10
         elif action_idx in (5, 6, 7):
             sr = pre_ratios[action_idx - 5]
-            if sr < 0.68:
-                reward -= 0.14
-            elif sr >= 0.80:
-                reward += 0.36
-        elif action_idx == 8:
-            reward += 0.21 if prev_lvl < 10 else (0.06 if prev_lvl < 12 else -0.14)
-        elif action_idx == 9:
-            reward += 0.16 if prev_lvl < 10 else (0.06 if prev_lvl < 14 else -0.14)
+            w_type = 0.75 if sr >= 0.78 else 0.05
+        elif action_idx in (8, 11):
+            w_type = 0.95
         elif action_idx == 10:
-            lab_cap = 16 if state.profile == 2 else 13
-            reward += 0.22 if prev_lvl < 10 else (0.10 if prev_lvl < lab_cap else -0.14)
-        elif action_idx == 11:
-            reward += 0.35
+            w_type = 1.10 if state.profile == 2 else 0.75
+        else:
+            w_type = 0.65
     elif 13 <= action_idx <= 27:
+        state.metal -= cm
+        state.crystal -= cc
+        state.deut -= cd
         tname = TECH_NAMES[action_idx - 13]
         prev_t = state.tech(tname)
         state.techs[tname] = prev_t + 1
-        state.research_busy = True
+        irn = state.tech("intergalactic_research_network")
+        lab_eff = max(1.0, state.levels[10] * (1.0 + 0.6 * min(irn, max(0, state.planet_count - 1))))
+        res_h = (cm + cc) / (1000.0 * (1.0 + lab_eff) * SIM_SPEED)
+        state.research_busy_h = min(12.0, state.research_busy_h + res_h)
+        state.research_busy = state.research_busy_h > 0.0
         soft_cap = TECH_SOFT_CAPS.get(tname, 16)
-        if prev_t >= soft_cap + 3:
-            reward -= 0.08
-        elif prev_t >= soft_cap:
-            reward += 0.08
-        elif tname == "astrophysics":
-            reward += 0.52 if state.profile == 2 else 0.38
-        elif tname in ("plasma_technology", "energy_technology", "computer_technology"):
-            reward += 0.42
+        if prev_t >= soft_cap:
+            w_type = 0.15
+        elif tname in ("astrophysics", "plasma_technology"):
+            w_type = 1.25 if state.profile == 2 else 1.05
+        elif tname in ("weapon_technology", "shielding_technology", "armor_technology", "combustion_drive", "impulse_drive", "hyperspace_drive"):
+            w_type = 1.10 if state.profile == 1 else (0.95 if state.profile == 2 else 0.60)
         else:
-            reward += 0.36 if state.profile == 1 else 0.28
+            w_type = 1.00 if state.profile == 2 else 0.75
     else:
         uname = UNIT_NAMES[action_idx - 28]
-        missed_tech_penalty = -0.14 if (core_tech_ready and not prev_threat) else 0.0
-        if uname in ("small_cargo", "large_cargo"):
-            state.cargos += 4
-            reward += (0.14 if state.cargos <= 40 else -0.12) + missed_tech_penalty
+        max_m = int(state.metal // cm) if cm > 0.0 else 9999
+        max_c = int(state.crystal // cc) if cc > 0.0 else 9999
+        max_d = int(state.deut // cd) if cd > 0.0 else 9999
+        max_aff = max(1, min(max_m, max_c, max_d))
+        if uname == "colony_ship":
+            batch_n = 1
         elif uname == "solar_satellite":
-            state.solar_satellites += 3
-            reward += 0.30 if prev_energy < 0 else -0.10
+            need_sats = max(1, int(math.ceil(max(20.0, abs(prev_energy)) * 1.1 / state.sat_energy_each()))) if prev_energy < 0 else 2
+            batch_n = min(max_aff, min(50, need_sats))
+        else:
+            batch_n = min(max_aff, 4)
+
+        spent_m, spent_c, spent_d = cm * batch_n, cc * batch_n, cd * batch_n
+        state.metal -= spent_m
+        state.crystal -= spent_c
+        state.deut -= spent_d
+
+        if uname in ("small_cargo", "large_cargo"):
+            state.cargos += batch_n
+            cargo_need = 120 if state.profile == 1 else 40
+            w_type = 0.70 if state.cargos <= cargo_need else 0.08
+        elif uname == "solar_satellite":
+            state.solar_satellites += batch_n
+            w_type = 0.85 if prev_energy < 0.0 else 0.05
         elif uname == "recycler":
-            state.recyclers += 3
-            reward += (0.12 if state.recyclers <= 24 else -0.12) + missed_tech_penalty
+            state.recyclers += batch_n
+            w_type = 0.65 if (state.profile == 1 and state.recyclers <= 60) else 0.12
         elif uname == "espionage_probe":
-            state.probes += 5
-            reward += (0.10 if state.probes <= 25 else -0.14) + missed_tech_penalty
+            state.probes += batch_n
+            w_type = 0.55 if state.probes <= 25 else 0.08
         elif uname == "colony_ship":
             if state.planet_count < state.max_planets():
                 state.planet_count += 1
-                state.colony_warmup = min(10.0, state.colony_warmup + 0.85)
-                reward += 0.45
+                state.colony_warmup = min(10.0, state.colony_warmup + 1.0)
+                w_type = 1.25
         elif uname in ("rocket_launcher", "light_laser", "heavy_laser", "gauss_cannon", "plasma_turret"):
-            if state.defenses >= target_def:
-                reward -= 0.18
+            state.defenses += batch_n
+            res_eq = state.metal + 1.5 * state.crystal + 2.5 * state.deut
+            need_def = max(15, int(res_eq / 25000.0))
+            if (state.sub_type == 0 or prev_threat) and state.defenses <= need_def:
+                w_type = 0.55
             else:
-                ratio = 1.0 - (state.defenses / max(1, target_def))
-                reward += (0.16 if (state.sub_type == 0 or prev_threat) else 0.08) * ratio
-                if econ_lvl < 10.0 and econ_or_tech_ready:
-                    reward -= 0.15
-                reward += missed_tech_penalty
-            state.defenses += 4
+                w_type = 0.05
         else:
-            if state.combat_ships >= target_combat:
-                reward -= 0.18
-            else:
-                ratio = 1.0 - (state.combat_ships / max(1, target_combat))
-                reward += (0.20 if state.profile == 1 else 0.10) * ratio
-                if econ_lvl < 10.0 and econ_or_tech_ready:
-                    reward -= 0.15
-                reward += missed_tech_penalty
-            state.combat_ships += 4
+            state.combat_ships += batch_n
+            w_type = 1.10 if state.profile == 1 else (0.90 if state.sub_type == 2 else 0.20)
 
-    npm, npc, npd = state.hourly_prod()
+    # Real OGame account points: exact 1 point = 1,000 resources invested
+    state.account_points += (spent_m + spent_c + spent_d) / 1000.0
+    spent_eq = spent_m + 1.5 * spent_c + 2.5 * spent_d
+
+    npm, npc, npd = state.hourly_prod(SIM_SPEED)
     new_prod = npm + 1.5 * npc + 2.5 * npd
-    prod_gain = max(0.0, new_prod - prev_prod) / max(1000.0, prev_prod)
-    reward += min(2.0, prod_gain * 4.5)
+    prod_rel = (new_prod - prev_prod) / max(1500.0, prev_prod)
 
-    if prev_energy < 40 and action_idx in (3, 4, 39):
-        reward += 0.48
-    elif prev_energy >= 300 and action_idx in (3, 4, 39):
-        reward -= 0.12
-    elif state.energy_balance() < 0 and action_idx not in (3, 4, 39):
-        reward -= 0.45
+    r_prod_delta = clamp(8.0 * prod_rel, -1.0, 3.0)
+    r_prod_flow = 0.04 * math.log1p(max(0.0, new_prod) / 1000.0)
+    r_invest = 0.28 * w_type * math.log1p(spent_eq / max(2000.0, prev_prod))
+    r_blackout = -0.55 if state.energy_balance() < 0.0 else 0.0
 
-    return reward
+    # Real opportunity cost when blowing resources on low-value defense/cargo/filler while saving for a mine/tech or mine available
+    r_waste = 0.0
+    if 28 <= action_idx <= 45 and action_idx != 39 and w_type <= 0.25 and (high_roi_affordable or save_worthwhile):
+        r_waste = -0.22
+
+    return r_prod_delta + r_prod_flow + r_invest + r_overflow + r_raid_loss + r_raid_gain + r_blackout + r_waste
 
 
 def generate_combat_rollouts(

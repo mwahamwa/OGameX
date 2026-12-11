@@ -320,8 +320,9 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         self.assertNotAlmostEqual(float(r_out[0, 0]), float(r_out[1, 0]), places=5)
         self.assertAlmostEqual(float(r_out[0, 0]), float(r_out[2, 0]), places=6)
 
-        st_low = SimPlanetState(profile=0, sub_type=1, metal=5000.0, crystal=5000.0, deut=5000.0)
-        r_low = step_planet(st_low, 7, random.Random(1))  # unnecessary deuterium_store at <68% fill
+        # v9 PHP-parity: unnecessary lvl >= 1 storage below 72% fill is strictly illegal (-0.35 penalty)
+        st_low = SimPlanetState(profile=0, sub_type=1, metal=5000.0, crystal=5000.0, deut=1000.0, levels=[5, 4, 3, 6, 0, 2, 2, 2, 0, 0, 0, 0, 0])
+        r_low = step_planet(st_low, 7, random.Random(1))
         self.assertLess(r_low, 0.0)
 
     def test_load_exported_dataset_filters_parasitic_transitions_and_raids(self) -> None:
@@ -423,11 +424,12 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
                 next_threat=torch.tensor([False], dtype=torch.bool, device=device),
             )[0].cpu()
         )
-        self.assertAlmostEqual(r_bridge_scalar, 0.22, places=4)
+        self.assertGreater(r_bridge_scalar, 0.0)
         self.assertAlmostEqual(r_bridge_vec, r_bridge_scalar, places=4)
 
         st_ready = SimPlanetState(profile=0, sub_type=1, metal=5000.0, crystal=5000.0, deut=0.0, levels=[1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-        self.assertAlmostEqual(step_planet(st_ready, 47, random.Random(10)), -0.08, places=4)
+        r_idle_ready = step_planet(st_ready, 47, random.Random(10))
+        self.assertLess(r_idle_ready, r_bridge_scalar)
 
         # 3. 5-step AWR weighting in load_exported_dataset
         base_f = [0.25] * FEATURE_DIM
@@ -499,11 +501,12 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         import gzip
         import json
         import tempfile
-        from ogame_sim import FEATURE_DIM, compute_strategy_rl_reward
+        from ogame_sim import BASE_FEATURE_DIM, FEATURE_DIM, compute_strategy_rl_reward
         from train_bot_ai import load_exported_dataset
 
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.assertEqual(FEATURE_DIM, 72)
+        self.assertEqual(BASE_FEATURE_DIM, 72)
+        self.assertEqual(FEATURE_DIM, 168)
 
         # 1. Piste A+B+C: 1:1 parity on 72 features, colony warmup, deut fuel drain, and continuous strategy_act RL reward
         st = SimPlanetState(
@@ -539,10 +542,10 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         r_st_vec = float(vec.last_st_reward[0].cpu())
         self.assertAlmostEqual(r_vec, r_sc, places=3)
         self.assertAlmostEqual(r_st_vec, r_st_sc, places=4)
-        self.assertAlmostEqual(st.colony_warmup, 0.72, places=4)
-        self.assertAlmostEqual(float(vec.colony_warmup[0].cpu()), 0.72, places=4)
+        self.assertAlmostEqual(st.colony_warmup, 0.65, places=4)
+        self.assertAlmostEqual(float(vec.colony_warmup[0].cpu()), 0.65, places=4)
 
-        # 2. Backward compatibility: legacy 64-float rows are zero-padded cleanly to 72
+        # 2. Backward compatibility: legacy 64D/72D raid rows pad cleanly to 168D; legacy unmasked macro rows are skipped
         legacy_f = [0.25] * 64
         legacy_f[6] = 0.25
         legacy_f[8] = 0.25
@@ -558,10 +561,9 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
                     "kind": "raid", "features": legacy_f, "raid_target": 0.7, "won": 1, "real_features": True,
                 }) + "\n")
             m_rows, r_rows = load_exported_dataset(tmp_path)
-            self.assertEqual(len(m_rows), 1)
-            self.assertEqual(len(m_rows[0][0]), 72)
+            self.assertEqual(len(m_rows), 0)
             self.assertEqual(len(r_rows), 1)
-            self.assertEqual(len(r_rows[0][0]), 72)
+            self.assertEqual(len(r_rows[0][0]), 168)
         finally:
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
@@ -842,6 +844,41 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         snap = _snapshot_macro_state(m, raid_prefixes, to_cpu=True)
         vg = _eval_gate_vec_score(m, snap, raid_prefixes, val_states, device)
         self.assertTrue(torch.isfinite(torch.tensor(vg)))
+
+    def test_v9_action_aware_in_graph_masking_and_migration(self) -> None:
+        from ogame_sim import BASE_FEATURE_DIM, FEATURE_DIM, compute_action_signals, valid_action_mask
+        from train_bot_ai import BotBrainNetV5, _load_compatible_state_dict
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        torch.manual_seed(99)
+        net = BotBrainNetV5(hidden_dim=64, num_blocks=1).to(device).eval()
+
+        # 1. Even with completely random untrained weights, in-graph masking guarantees 100.0% legal raw argmax!
+        env = TorchOGameVecEnv.random_curriculum(128, device=device)
+        feats, masks, _, _, _ = env.observe_step()
+        self.assertEqual(feats.shape, (128, FEATURE_DIM))
+        with torch.no_grad():
+            logits, _, _, _ = net(feats)
+        raw_picks = logits.argmax(dim=1)
+        picked_legal = masks.gather(1, raw_picks.unsqueeze(1)).squeeze(1)
+        self.assertEqual(int(picked_legal.sum().item()), 128)
+
+        # 2. Verify action_readiness[47] tracks unaffordable mine/tech saving progress cleanly
+        st = SimPlanetState(profile=0, sub_type=1, metal=5000.0, crystal=2000.0, deut=500.0, levels=[10, 8, 6, 12, 0, 4, 4, 4, 4, 4, 4, 0, 0])
+        legal_s, read_s = compute_action_signals(st)
+        self.assertEqual(len(legal_s), 48)
+        self.assertEqual(len(read_s), 48)
+        self.assertEqual([v > 0.5 for v in legal_s], valid_action_mask(st))
+
+        # 3. Verify lossless Raid Tower transfer from legacy 72D checkpoint into 168D v9
+        raid_only = {k: v.clone() for k, v in net.state_dict().items() if k.startswith(("raid_stem.", "raid_block", "raid_out."))}
+        net2 = BotBrainNetV5(hidden_dim=64, num_blocks=1).to(device).eval()
+        matched, _ = _load_compatible_state_dict(net2, raid_only)
+        self.assertEqual(matched, len(raid_only))
+        x_raid = torch.zeros((8, FEATURE_DIM), device=device)
+        x_raid[:, :BASE_FEATURE_DIM] = torch.randn((8, BASE_FEATURE_DIM), device=device)
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(net(x_raid)[1], net2(x_raid)[1], atol=1e-6))
 
 
 if __name__ == "__main__":

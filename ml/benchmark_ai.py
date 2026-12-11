@@ -1,4 +1,4 @@
-"""Before / After Bot AI v4 intelligence benchmark using OGame simulator + libbattle_engine_ffi.so."""
+"""OGameX Bot AI v9 — Real 7-Day OGame Tournament & Combat FFI Promotion Gate."""
 
 from __future__ import annotations
 
@@ -18,12 +18,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from battle_ffi import BattleEngineFfi  # noqa: E402
 from ogame_sim import (  # noqa: E402
+    BASE_FEATURE_DIM,
     FEATURE_DIM,
     MACRO_ACTION_DIM,
+    SIM_SPEED,
     STRATEGY_DIM,
     SimPlanetState,
     compute_strategy_targets,
     generate_combat_rollouts,
+    roi_reference_action,
     step_planet,
     valid_action_mask,
 )
@@ -172,60 +175,96 @@ def build_gate_states(
     return [_sample_gate_episode_state(ep, rng, profile_filter) for ep in range(episodes)]
 
 
-def eval_economy_policy(policy_fn, episodes: int = 90, horizon: int = 24, seed: int = 123, profile_filter: int | None = None) -> dict[str, float]:
+def eval_economy_policy(
+    policy_fn,
+    episodes: int = 90,
+    horizon: int = 168,
+    seed: int = 123,
+    profile_filter: int | None = None,
+) -> dict[str, float]:
+    """Run a realistic 7-day (168h) OGame tournament across 4 tiers and return concrete OGame metrics."""
     rng = random.Random(seed)
     rewards: list[float] = []
     prod_gains: list[float] = []
+    points_gained: list[float] = []
+    overflow_wastes: list[float] = []
+    net_raids: list[float] = []
     energy_ok_steps = 0
     valid_steps = 0
+    mines_power_steps = 0
     econ_tech_steps = 0
     tech_steps = 0
+    fleet_steps = 0
+    defense_steps = 0
+    save_steps = 0
     unit_steps = 0
     total_steps = 0
 
     for ep in range(episodes):
         state = _sample_gate_episode_state(ep, rng, profile_filter)
-        start_prod = sum(state.hourly_prod())
+        start_prod = state.weighted_prod_h(SIM_SPEED)
         ep_reward = 0.0
         for _ in range(horizon):
+            mask_pre = valid_action_mask(state)
             action = policy_fn(state, rng)
             total_steps += 1
-            if action <= 27:
+            if 0 <= action < MACRO_ACTION_DIM and mask_pre[action]:
+                valid_steps += 1
+            if action <= 12:
+                mines_power_steps += 1
                 econ_tech_steps += 1
-            if 13 <= action <= 27:
+            elif 13 <= action <= 27:
                 tech_steps += 1
-            elif 28 <= action <= 46:
+                econ_tech_steps += 1
+            elif 41 <= action <= 45:
+                defense_steps += 1
                 unit_steps += 1
+            elif 28 <= action <= 46:
+                fleet_steps += 1
+                unit_steps += 1
+            else:
+                save_steps += 1
             r = step_planet(state, action, rng)
             ep_reward += r
-            if r > -0.19:
-                valid_steps += 1
             if state.energy_balance() >= 0:
                 energy_ok_steps += 1
-        end_prod = sum(state.hourly_prod())
+        end_prod = state.weighted_prod_h(SIM_SPEED)
         rewards.append(ep_reward)
         prod_gains.append(end_prod - start_prod)
+        points_gained.append(state.account_points)
+        overflow_wastes.append(state.overflow_waste_eq)
+        net_raids.append(state.raid_loot_eq - state.raid_loss_eq)
 
     return {
         "mean_reward": round(float(statistics.mean(rewards)), 4),
+        "mean_points": round(float(statistics.mean(points_gained)), 1),
         "mean_prod_gain": round(float(statistics.mean(prod_gains)), 1),
+        "mean_overflow_waste": round(float(statistics.mean(overflow_wastes)), 1),
+        "mean_net_raid_loot": round(float(statistics.mean(net_raids)), 1),
         "valid_action_pct": round(100.0 * valid_steps / max(1, total_steps), 2),
         "energy_ok_pct": round(100.0 * energy_ok_steps / max(1, total_steps), 2),
+        "mines_power_pct": round(100.0 * mines_power_steps / max(1, total_steps), 1),
         "econ_tech_pct": round(100.0 * econ_tech_steps / max(1, total_steps), 1),
         "tech_pct": round(100.0 * tech_steps / max(1, total_steps), 1),
+        "fleet_pct": round(100.0 * fleet_steps / max(1, total_steps), 1),
+        "defense_pct": round(100.0 * defense_steps / max(1, total_steps), 1),
         "units_pct": round(100.0 * unit_steps / max(1, total_steps), 1),
+        "save_pct": round(100.0 * save_steps / max(1, total_steps), 1),
     }
 
 
 def load_onnx_predictor(onnx_path: str):
-    """Evaluate exported ONNX weights via onnxruntime or local Rust libbot_ai_ffi.so (tract-onnx)."""
+    """Evaluate exported ONNX weights (72D legacy v6..v8 OR 168D v9) via onnxruntime or Rust libbot_ai_ffi.so."""
     try:
         import onnxruntime as ort  # type: ignore
 
         sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+        in_shape = sess.get_inputs()[0].shape
+        expected_dim = int(in_shape[1]) if (len(in_shape) > 1 and isinstance(in_shape[1], int)) else FEATURE_DIM
 
         def run(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
-            arr = np.asarray([feats], dtype=np.float32)
+            vec = feats[:expected_dim] if len(feats) >= expected_dim else (feats + [0.0] * (expected_dim - len(feats)))
+            arr = np.asarray([vec], dtype=np.float32)
             macro_logits, raid_score, batch_scale, strategy = sess.run(None, {"features": arr})
             return (
                 macro_logits[0],
@@ -244,6 +283,8 @@ def load_onnx_predictor(onnx_path: str):
         lib = ctypes.CDLL(lib_path)
         lib.bot_ai_init.argtypes = [ctypes.c_char_p]
         lib.bot_ai_init.restype = ctypes.c_int32
+        lib.bot_ai_input_dim.argtypes = []
+        lib.bot_ai_input_dim.restype = ctypes.c_size_t
         lib.bot_ai_predict_v5.argtypes = [
             ctypes.POINTER(ctypes.c_float),
             ctypes.c_size_t,
@@ -259,16 +300,18 @@ def load_onnx_predictor(onnx_path: str):
         rc = lib.bot_ai_init(os.path.abspath(onnx_path).encode("utf-8"))
         if rc != 0:
             raise RuntimeError(f"bot_ai_init failed with code {rc}")
+        expected_dim = int(lib.bot_ai_input_dim()) or FEATURE_DIM
 
         def run_ffi(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
-            in_arr = (ctypes.c_float * FEATURE_DIM)(*feats)
+            vec = feats[:expected_dim] if len(feats) >= expected_dim else (feats + [0.0] * (expected_dim - len(feats)))
+            in_arr = (ctypes.c_float * expected_dim)(*vec)
             out_macro = (ctypes.c_float * MACRO_ACTION_DIM)()
             out_raid = ctypes.c_float(0.0)
             out_batch = ctypes.c_float(0.5)
             out_strat = (ctypes.c_float * STRATEGY_DIM)()
             pred_rc = lib.bot_ai_predict_v5(
                 in_arr,
-                FEATURE_DIM,
+                expected_dim,
                 out_macro,
                 MACRO_ACTION_DIM,
                 ctypes.byref(out_raid),
@@ -421,13 +464,14 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
 
 def evaluate_onnx_summary(
     onnx_path: str,
-    episodes: int = 90,
+    episodes: int = 72,
+    horizon: int = 168,
     combat_samples: int = 600,
     include_profiles: bool = True,
     precomputed_rollouts: list[tuple[list[float], float]] | None = None,
     native_ffi_flag: bool | None = None,
 ) -> dict[str, Any]:
-    random_metrics = eval_economy_policy(lambda _s, r: r.randint(0, MACRO_ACTION_DIM - 1), episodes=episodes)
+    roi_metrics = eval_economy_policy(lambda s, _r: roi_reference_action(s)[0], episodes=episodes, horizon=horizon)
 
     torch.manual_seed(7)
     untrained = BotBrainNetV4().eval()
@@ -437,7 +481,7 @@ def evaluate_onnx_summary(
             logits, _, _, _ = untrained(torch.tensor([s.to_features()], dtype=torch.float32))
             return int(torch.argmax(logits[0]).item())
 
-    before_metrics = eval_economy_policy(untrained_policy, episodes=episodes)
+    before_metrics = eval_economy_policy(untrained_policy, episodes=episodes, horizon=horizon)
     onnx_predict = load_onnx_predictor(onnx_path)
 
     def onnx_raw_policy(s: SimPlanetState, _r: random.Random) -> int:
@@ -450,8 +494,8 @@ def evaluate_onnx_summary(
         masked = np.where(mask, probs, -1e9)
         return int(np.argmax(masked))
 
-    after_raw_metrics = eval_economy_policy(onnx_raw_policy, episodes=episodes)
-    after_masked_metrics = eval_economy_policy(onnx_masked_policy, episodes=episodes)
+    after_raw_metrics = eval_economy_policy(onnx_raw_policy, episodes=episodes, horizon=horizon)
+    after_masked_metrics = eval_economy_policy(onnx_masked_policy, episodes=episodes, horizon=horizon)
 
     if precomputed_rollouts is not None:
         rollouts = precomputed_rollouts
@@ -499,13 +543,16 @@ def evaluate_onnx_summary(
     profiles: dict[str, dict[str, float]] = {}
     if include_profiles:
         for pid, pname in [(0, "MINEUR"), (1, "RAIDEUR"), (2, "SCIENTIFIQUE")]:
-            profiles[pname] = eval_economy_policy(onnx_masked_policy, episodes=max(15, episodes // 3), profile_filter=pid)
+            profiles[pname] = eval_economy_policy(
+                onnx_masked_policy, episodes=max(12, episodes // 3), horizon=horizon, profile_filter=pid
+            )
 
     return {
         "episodes": episodes,
+        "horizon_hours": horizon,
         "combat_samples": combat_samples,
         "native_ffi": native_ffi,
-        "random": random_metrics,
+        "roi_reference": roi_metrics,
         "untrained": before_metrics,
         "raw": after_raw_metrics,
         "masked": after_masked_metrics,
@@ -521,13 +568,23 @@ def evaluate_onnx_summary(
     }
 
 
+def _print_french_scoreboard(label: str, m: dict[str, float], raw_valid_pct: float | None = None) -> None:
+    raw_str = f" | choix #1 directs valides={raw_valid_pct:.1f}%" if raw_valid_pct is not None else ""
+    print(
+        f"  {label:24s} : +{m['mean_points']:,.0f} pts OGame | +{m['mean_prod_gain']:,.0f} prod/h "
+        f"| énergie OK={m['energy_ok_pct']:.1f}%{raw_str} "
+        f"| mix Mines/Énergie={m['mines_power_pct']:.1f}% Tech={m['tech_pct']:.1f}% Flotte={m['fleet_pct']:.1f}% Défense={m['defense_pct']:.1f}% Épargne={m['save_pct']:.1f}%"
+    )
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Benchmark Bot AI v4 intelligence Before vs After GPU Training")
+    parser = argparse.ArgumentParser(description="Tournoi OGame 7 Jours & Promotion Gate Bot AI v9")
     parser.add_argument("--onnx", type=str, default="Modules/Bots/resources/models/bot_brain.onnx")
     parser.add_argument("--compare", type=str, default=None, help="Optional baseline ONNX to gate against (exit 0 iff better)")
-    parser.add_argument("--compare-json", type=str, default=None, help="Optional saved baseline JSON summary (e.g. cross-ABI v5 -> v6)")
+    parser.add_argument("--compare-json", type=str, default=None, help="Optional saved baseline JSON summary")
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON summary only")
-    parser.add_argument("--episodes", type=int, default=90)
+    parser.add_argument("--episodes", type=int, default=72)
+    parser.add_argument("--horizon", type=int, default=168, help="Simulated virtual hours per match (default 168h = 7 days)")
     parser.add_argument("--combat-samples", type=int, default=600)
     args = parser.parse_args()
 
@@ -538,7 +595,6 @@ def main() -> int:
     shared_rollouts: list[tuple[list[float], float]] | None = None
     shared_native_ffi: bool | None = None
     if args.compare or args.compare_json:
-        # Pairwise comparison shares one fixed combat rollout batch so Rust thread_rng never fakes improvements
         battle_ffi = BattleEngineFfi()
         shared_rollouts = generate_combat_rollouts(battle_ffi, n_samples=args.combat_samples, seed=99)
         shared_native_ffi = battle_ffi.native_available
@@ -547,6 +603,7 @@ def main() -> int:
         cand = evaluate_onnx_summary(
             args.onnx,
             episodes=args.episodes,
+            horizon=args.horizon,
             combat_samples=args.combat_samples,
             include_profiles=not args.json and not args.compare and not args.compare_json,
             precomputed_rollouts=shared_rollouts,
@@ -563,6 +620,7 @@ def main() -> int:
                 base = evaluate_onnx_summary(
                     args.compare,
                     episodes=args.episodes,
+                    horizon=args.horizon,
                     combat_samples=args.combat_samples,
                     include_profiles=False,
                     precomputed_rollouts=shared_rollouts,
@@ -580,7 +638,10 @@ def main() -> int:
             return 1
 
         ok, reason = is_candidate_better(cand, base)
-        print("=== OGameX Bot AI Promotion Gate (Baseline vs Candidate) ===")
+        print(f"=== Tournoi OGame {args.horizon}h ({args.horizon // 24} jours) — Ancien vs Nouveau ===")
+        _print_french_scoreboard("Référence Math ROI", cand["roi_reference"])
+        _print_french_scoreboard("Ancien modèle (Base)", base["masked"], base["raw"]["valid_action_pct"])
+        _print_french_scoreboard("Nouveau modèle (Cand)", cand["masked"], cand["raw"]["valid_action_pct"])
         print(f"Baseline  : raw={base['raw']['mean_reward']:.4f} | masked={base['masked']['mean_reward']:.4f} | valid={base['masked']['valid_action_pct']}% | raid_corr={base['raid_corr']:.4f} mse={base['raid_mse']:.4f} | probes={base.get('raid_probes')} | composite={base['composite']:.4f}")
         print(f"Candidate : raw={cand['raw']['mean_reward']:.4f} | masked={cand['masked']['mean_reward']:.4f} | valid={cand['masked']['valid_action_pct']}% | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} | probes={cand.get('raid_probes')} | composite={cand['composite']:.4f}")
         print(f"Gate Verdict: {'PROMOTE' if ok else 'REJECT'} ({reason})")
@@ -590,14 +651,13 @@ def main() -> int:
         print(json.dumps(cand))
         return 0
 
-    print("=== OGameX Bot AI v4 Intelligence Benchmark (64 -> 48 + Multi-Head) ===")
-    print(f"Episodes: {cand['episodes']} | Combat rollouts (native FFI={cand['native_ffi']}): {cand['combat_samples']}")
-    print(f"Random Baseline        : {cand['random']}")
-    print(f"Before (Untrained v4)  : {cand['untrained']} | raid_corr={cand['raid_corr_before']:.4f} mse={cand['raid_mse_before']:.4f}")
-    print(f"After  (Trained Raw)   : {cand['raw']} | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f}")
-    print(f"After  (Trained Mask)  : {cand['masked']} | batch_mae={cand['batch_mae']:.4f} strat_mae={cand['strat_mae']:.4f} | raid_probes={cand['raid_probes']}")
+    print(f"=== Tournoi OGame {args.horizon}h ({args.horizon // 24} jours) — Bot AI v9 ({cand['episodes']} empires) ===")
+    _print_french_scoreboard("Référence Math ROI", cand["roi_reference"])
+    _print_french_scoreboard("IA non entraînée", cand["untrained"])
+    _print_french_scoreboard("IA v9 (jeu réel)", cand["masked"], cand["raw"]["valid_action_pct"])
+    print(f"Combat FFI ({cand['combat_samples']} batailles) : corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} | probes={cand['raid_probes']}")
     for pname, pm in cand["profiles"].items():
-        print(f"  Profile {pname:12s} : {pm}")
+        _print_french_scoreboard(f"Profil {pname}", pm)
     return 0
 
 
