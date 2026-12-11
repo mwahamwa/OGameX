@@ -58,9 +58,9 @@ class BotContext
 
     public function isResearchInProgress(): bool
     {
-        $queue = app(ResearchQueueService::class)->retrieveQueue($this->planetService);
-
-        return $queue->count() > 0;
+        return app(ResearchQueueService::class)
+            ->retrieveQueueItemsForPlayer($this->playerService)
+            ->isNotEmpty();
     }
 
     public function getUsedFields(): int
