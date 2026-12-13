@@ -1,7 +1,7 @@
 # Audit Complet Bot AI OGameX & Plan Phase 4 vers une V11 Propre
 
-> **Statut :** Audit réalisé sur la base `v9+29177842` (`2026-12-13`). Sert de référence technique pour l'ordre d'exécution révisé dans [`BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md`](BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md) :
-> **Phase 1 (FAIT) → Phase 1.5 (Assainissement Fondations, 0 CU) → Phase 2+3 Fusionnée (`v10`, Lifeforms + Lunes `194D -> 55`) → Phase 4 (`v11`, Physique v2 + Entraînement propre + Gate statistique + Canari Live).**
+> **Statut (`2026-12-13`, implémenté & promu `v11+bc998dfe`) :** Audit réalisé sur la base `v9+29177842` puis exécuté intégralement (`0 CU` RTX 5060 Ti) :
+> **Phase 1 (FAIT) → Phase 1.5 (FAIT) → Phase 2+3 Fusionnée (`194D -> 55`, FAIT) → Phase 4 (`v11+bc998dfe`, Physique v2 + Entraînement propre + Gate V11 216 empires, FAIT).** Voir [`BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md`](BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md) et [`BOT_AI_ARCHITECTURE.md`](BOT_AI_ARCHITECTURE.md).
 
 ---
 

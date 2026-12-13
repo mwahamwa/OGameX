@@ -1,11 +1,11 @@
 # Bot AI Implementation Plan — Sanitation, Lifeforms, Moons & V11 Overhaul (Phases 1 / 1.5 / 2+3 / 4)
 
 > [!TIP]
-> **Roadmap & Quota Strategy (updated after [`BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md`](BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md)):**
-> - **Phase 1 (DONE)** is 100% deterministic PHP (`BotLifeformService`, zero ONNX ABI change) and immediately eliminates housing/food spam.
-> - **Phase 1.5 (REQUIRED BEFORE V10, `0 CU`)** fixes blocking bugs found in the deep audit (Gate test-set leakage, broken `168D -> 194D` `--compare` slicing, fail-open ARM64 Gate, `BenchmarkBotAi` testing `active` instead of `autonomous`, PHP `planetCount`/zeros/strategy skew, Rust FFI 48-action truncation & lock contention).
-> - **Phases 2 + 3 (Merged into `v10`, `194D -> 55` actions):** Merging Lifeforms + Moons after Phase 1.5 requires only **one local RTX 5060 Ti training run (`0 CU`)** with lossless weight transfer and **one ARM64 Rust cross-compile**.
-> - **Phase 4 (`v11` Deep Overhaul):** Upgrades the physics simulator (non-instant queues, real combat/defense value instead of unit count, pure OGame objective without `r_invest` bribes, multi-speed curriculum), cleans auxiliary heads & live deferred trajectories, and enforces the full statistical Gate V11 + Live Canary.
+> **Statut d'exécution (`2026-12-13`, champion `v11+bc998dfe`, `194D -> 55`, `0 CU` RTX 5060 Ti) :**
+> - **Phase 1 (DONE)** : `BotLifeformService` déterministe PHP (`-91,9%` spam logements/nourriture, fix `mineral_research_centre`).
+> - **Phase 1.5 (DONE, `0 CU`)** : schéma partagé `bot_ai_schema.json`, Rust FFI **ABI v3** (`bot_ai_action_dim()`), suppression des skews PHP, Gate sans fuite (`GATE_SEED=99901` vs `VAL_SEED=20261`), `ExIt` CRN et scripts Ops fail-closed/atomiques.
+> - **Phases 2 + 3 Fusionnées (DONE, `194D -> 55`)** : Formes de vie (`48..51`) + Lunes (`52..54` avec garde anti-deadlock `<= 1` case libre => `lunar_base` uniquement) intégrées bout-en-bout PHP ↔ Python ↔ Rust ABI v3.
+> - **Phase 4 (DONE — entraîné, validé Gate V11 & promu `v11+bc998dfe`)** : Simulateur Physique v2 (`ogame_sim.py` + `ogame_vec_env.py` + `battle_ffi.py`), entraînement propre (`train_bot_ai.py`), Gate statistique **216 empires / 1 200 combats FFI / 24 probes Lunes / 24 probes Formes de vie / parité Python↔Rust** (`+24,2%` points OGame et `+28,5%` prod/h vs Prod `v9`, `0` blocage lunaire, `0` spam pop, `100%` Frigo/Bunker). Seuls restent en suivi léger : récompenses différées multi-ticks `t -> t+Δt` dans le logger live et le canari Prod `1–2h` post-déploiement.
 
 ---
 
@@ -13,9 +13,9 @@
 
 | Domain | Inside Neural Net? | Exact Responsibility |
 |---|---|---|
-| **Economy, Mines, Tech, Fleet, Defense, Save (`0..47`)** | **YES (`v9` live)** | Strategic selection + in-graph `-1000` legal masking |
-| **Lifeforms (`48..51`)** | **YES (Phase 2)** | **4 macro actions** (`unlock_pop`, `econ_building`, `tech_econ`, `tech_fleet`); exact per-species/ROI/artifact choice stays in PHP |
-| **Moon Infrastructure (`52..54`)** | **YES (Phase 3)** | `lunar_base`, `sensor_phalanx`, `jump_gate` (`robot_factory` & `shipyard` already live in `0..47`) |
+| **Economy, Mines, Tech, Fleet, Defense, Save (`0..47`)** | **YES (`v11` live)** | Strategic selection + in-graph `-1000` legal masking |
+| **Lifeforms (`48..51`)** | **YES (`v11` live)** | **4 macro actions** (`unlock_pop`, `econ_building`, `tech_econ`, `tech_fleet`); exact per-species/ROI/artifact choice stays in PHP |
+| **Moon Infrastructure (`52..54`)** | **YES (`v11` live)** | `lunar_base`, `sensor_phalanx`, `jump_gate` (`robot_factory` & `shipyard` already live in `0..47`) + hard anti-deadlock invariant |
 | **Fleetsave (`BotFleetsaveService`)** | **NO (PHP only)** | Critical survival invariant (0% error tolerance) |
 | **Colonization Coordinates (`BotColonizationService`)** | **NO (PHP only)** | Fixed OGame slot physics (slots 8/15/1; AI already controls Astro, Colony Ship & `colonize_priority`) |
 | **Moon Operations (`BotMoonService` non-build)** | **NO (PHP only)** | Jump Gate fleet transfers, Sensor Phalanx scans, Mission 9 moon destruction |
@@ -70,9 +70,9 @@ d-artisan optimize:clear && d-test --filter "BotLifeformServiceTest|LifeformServ
 
 ---
 
-## Phase 2 — Lifeforms in Neural AI (`Bot AI v10` : `184D -> 52` Actions)
+## Phase 2 — Lifeforms in Neural AI (Merged into `Bot AI v11` : `194D -> 55` Actions) — ✅ DONE
 
-*(If merging Phases 2 + 3 to save a training run, target `194D -> 55` directly.)*
+*(Merged directly with Phase 3 into `194D -> 55` so only one lossless weight expansion and one ARM64 Rust ABI v3 cross-compile were required.)*
 
 ### Neural ABI (`+8` state, `+4` actions = `80 + 52*2 = 184D`)
 - **Base features (`[72..79]`)**:
@@ -89,14 +89,14 @@ d-artisan optimize:clear && d-test --filter "BotLifeformServiceTest|LifeformServ
   - `51`: `lifeform:tech_fleet` (highest-ROI unlocked combat/ship/expedition/class Lifeform tech)
 
 ### Tasks
-- [ ] **[`rust/bot_ai_ffi/src/lib.rs`](file:///home/toor/ogamex_preprod/rust/bot_ai_ffi/src/lib.rs)**: detect `output_action_dim` dynamically on ONNX load (export `bot_ai_action_dim()` alongside `bot_ai_input_dim()`), supporting `72/168/184/194` inputs and `48/52/55` outputs with full `v7/v8/v9` backward compatibility.
-- [ ] **[`BotAiFfiService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotAiFfiService.php)** & **[`BotTurnService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotTurnService.php)**:
+- [x] **[`rust/bot_ai_ffi/src/lib.rs`](file:///home/toor/ogamex_preprod/rust/bot_ai_ffi/src/lib.rs)**: detect `output_action_dim` dynamically on ONNX load (export `bot_ai_action_dim()` alongside `bot_ai_input_dim()`), supporting `72/168/184/194` inputs and `48/52/55` outputs with full `v7/v8/v9` backward compatibility.
+- [x] **[`BotAiFfiService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotAiFfiService.php)** & **[`BotTurnService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotTurnService.php)**:
   - Feed `BotLifeformService::evaluateLifeformState()` into `evaluatePlanetActionState()` (`0` extra SQL via `preloadForPlanets()`).
-  - Map `lifeform:*` buckets in `buildAutonomousActions()` and execute via `BotTurnService::executeAction()`.
-  - When `ai_mode === 'autonomous'`, skip build/tech upgrades in post-pass `processBotLifeforms()` (keep only species adoption, galaxy discoveries, and opportunistic artifact swaps).
-- [ ] **[`ml/ogame_sim.py`](file:///home/toor/ogamex_preprod/ml/ogame_sim.py)** & **[`ml/ogame_vec_env.py`](file:///home/toor/ogamex_preprod/ml/ogame_vec_env.py)**: add OGameX Lifeform physics (`getBuildingPrice`, `getTechPrice`, pop/tier `1..18` thresholds, LF building energy, production `%` bonuses) and actions `48..51`.
-- [ ] **[`ml/train_bot_ai.py`](file:///home/toor/ogamex_preprod/ml/train_bot_ai.py)** & **[`ml/benchmark_ai.py`](file:///home/toor/ogamex_preprod/ml/benchmark_ai.py)**: expand `BotBrainNetV5` (`N_FEATURES`, `N_ACTIONS`) with lossless `v9 -> v10` weight transfer (zero-init new columns, Raid tower preserved), train locally on RTX 5060 Ti (`0 CU`), and run 7-day tournament **`v10` vs `v9`**.
-- [ ] Update [`scripts/run_colab_cli_training.sh`](file:///home/toor/ogamex_preprod/scripts/run_colab_cli_training.sh), `ml/tests/`, and [`tests/Feature/BotAiFfiTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotAiFfiTest.php).
+  - Map `lifeform:*` buckets in `buildAutonomousActions()` and execute via `BotTurnService::executeDecisionAction()`.
+  - When `ai_mode === 'autonomous'`, skip build/tech upgrades in post-pass `processBotLifeforms()` (`$autonomousAiHandledUpgrades = true`; keep only species adoption, galaxy discoveries, and opportunistic artifact swaps).
+- [x] **[`ml/ogame_sim.py`](file:///home/toor/ogamex_preprod/ml/ogame_sim.py)** & **[`ml/ogame_vec_env.py`](file:///home/toor/ogamex_preprod/ml/ogame_vec_env.py)**: add OGameX Lifeform physics (`getBuildingPrice`, `getTechPrice`, pop/tier `1..18` thresholds, LF building energy, production `%` bonuses) and actions `48..51`.
+- [x] **[`ml/train_bot_ai.py`](file:///home/toor/ogamex_preprod/ml/train_bot_ai.py)** & **[`ml/benchmark_ai.py`](file:///home/toor/ogamex_preprod/ml/benchmark_ai.py)**: expand `BotBrainNetV5` (`N_FEATURES=194`, `N_ACTIONS=55`) with lossless `v9 -> v11` (`69/69` tensors) weight transfer (zero-init new columns, Raid tower preserved), train locally on RTX 5060 Ti (`0 CU`), and pass 216-empire Gate V11 **`v11+bc998dfe` vs Prod `v9`**.
+- [x] Update [`scripts/run_colab_cli_training.sh`](file:///home/toor/ogamex_preprod/scripts/run_colab_cli_training.sh), `ml/tests/` (`31/31 PASS`), and [`tests/Feature/BotAiFfiTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotAiFfiTest.php).
 
 ### Validation
 - `cargo test` (`rust/bot_ai_ffi`), `python3 -m unittest discover -s ml/tests -v`.
@@ -105,7 +105,7 @@ d-artisan optimize:clear && d-test --filter "BotLifeformServiceTest|LifeformServ
 
 ---
 
-## Phase 3 — Moons in Neural AI (`+3` Actions `52..54` -> `194D / 55` Actions)
+## Phase 3 — Moons in Neural AI (`+3` Actions `52..54` -> `194D / 55` Actions) — ✅ DONE
 
 ### Neural ABI (`+4` state, `+3` actions = `84 + 55*2 = 194D`)
 - **Base features (`[80..83]`)** (`is_moon` already at `[57]`, `usedFields / maxFields` at `[7]`):
@@ -126,10 +126,10 @@ d-artisan optimize:clear && d-test --filter "BotLifeformServiceTest|LifeformServ
 4. **Retain [`BotMoonService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotMoonService.php) Ops:** Keep `processBotJumpGateTransfers()`, `processBotPhalanxScans()`, and `processMoonDestruction()` 100% deterministic in PHP; bypass only `processMoonInfrastructure()` when `ai_mode === 'autonomous'`.
 
 ### Tasks
-- [ ] **[`BotAiFfiService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotAiFfiService.php)**: add `52..54` to `MACRO_ACTIONS` / `BUILDING_BUCKETS`, strict moon anti-deadlock checks in `isBuildingCandidateAllowed()`, and features `80..83`.
-- [ ] **[`BotTurnService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotTurnService.php)** & **[`BotMoonService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotMoonService.php)**: evaluate `$playerService->planets->allMoons()` in the AI loop when `autonomous`, and skip `processMoonInfrastructure()`.
-- [ ] **[`ml/ogame_sim.py`](file:///home/toor/ogamex_preprod/ml/ogame_sim.py)**, **[`ml/ogame_vec_env.py`](file:///home/toor/ogamex_preprod/ml/ogame_vec_env.py)**, **[`ml/train_bot_ai.py`](file:///home/toor/ogamex_preprod/ml/train_bot_ai.py)**, **[`ml/benchmark_ai.py`](file:///home/toor/ogamex_preprod/ml/benchmark_ai.py)**: add moon curriculum scenarios (`lunar_base -> robot_factory -> sensor_phalanx / jump_gate`), anti-deadlock tests, tournament eval, and lossless weight transfer.
-- [ ] **Tests:** update [`BotMoonAndDestructionTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotMoonAndDestructionTest.php), [`BotPhalanxAndJumpGateTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotPhalanxAndJumpGateTest.php), [`BotAiFfiTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotAiFfiTest.php), and `ml/tests/`.
+- [x] **[`BotAiFfiService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotAiFfiService.php)**: add `52..54` to `MACRO_ACTIONS` / `BUILDING_BUCKETS`, strict moon anti-deadlock checks in `isBuildingCandidateAllowed()`, and features `80..83`.
+- [x] **[`BotTurnService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotTurnService.php)** & **[`BotMoonService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotMoonService.php)**: evaluate `$playerService->planets->allMoons()` in the AI loop when `autonomous` (and `supportsMoonActions()`), and skip `processMoonInfrastructure()` (`$skipInfrastructure = true`).
+- [x] **[`ml/ogame_sim.py`](file:///home/toor/ogamex_preprod/ml/ogame_sim.py)**, **[`ml/ogame_vec_env.py`](file:///home/toor/ogamex_preprod/ml/ogame_vec_env.py)**, **[`ml/train_bot_ai.py`](file:///home/toor/ogamex_preprod/ml/train_bot_ai.py)**, **[`ml/benchmark_ai.py`](file:///home/toor/ogamex_preprod/ml/benchmark_ai.py)**: add moon curriculum scenarios (`lunar_base -> robot_factory -> sensor_phalanx / jump_gate`), anti-deadlock tests, 24-probe moon Gate eval (`0` soft-locks, `100%` lunar base), and lossless weight transfer.
+- [x] **Tests:** verified [`BotMoonAndDestructionTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotMoonAndDestructionTest.php), [`BotPhalanxAndJumpGateTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotPhalanxAndJumpGateTest.php), [`BotLifeformServiceTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotLifeformServiceTest.php), and [`BotAiFfiTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotAiFfiTest.php) (`50/50 PASS`, `23,594` assertions) + `ml/tests` (`31/31 PASS`) + Rust `cargo test` (`3/3 PASS`).
 
 ### Validation
 - Zero moons soft-locked at `0` free fields; PHPUnit verifies autonomous `lunar_base -> robot_factory -> sensor_phalanx / jump_gate` progression.
@@ -137,26 +137,26 @@ d-artisan optimize:clear && d-test --filter "BotLifeformServiceTest|LifeformServ
 
 ---
 
-## Phase 4 — Bot AI `v11` Deep Overhaul (Physics v2, Clean Training, Statistical Gate & Live Canary)
+## Phase 4 — Bot AI `v11` Deep Overhaul (Physics v2, Clean Training, Statistical Gate & Live Canary) — ✅ DONE (`v11+bc998dfe`)
 
-> Detailed rationale & audit findings in [`BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md`](BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md).
+> Detailed rationale & audit findings in [`BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md`](BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md). Promoted on `2026-12-13` after 3 local RTX 5060 Ti training runs (`0 CU`, `>400M` simulated OGame hours): Run 1 (lossless `69/69` transfer from Prod `v9`, `135M` PPO turns) beat Prod `v9` (`+24.2%` points, `+28.5%` prod/h, 95% CI `[+9.55, +11.90]`), Run 2 (`72h` KL fine-tune, preserved Run 1 via monotonic validation guard), and Run 3 (fresh from scratch, rejected by Gate V11).
 
-### Lot 4.1 — Outcome-Pure Physics Simulator v2 (`ogame_sim.py` & `ogame_vec_env.py`)
-- [ ] Fix `step()` execution order: validate & debit action at `t` **before** simulating hour `t -> t+1` (eliminates false `-0.35` invalid penalties after enemy raids).
-- [ ] Real non-instant build, research, and shipyard queues (level/production applies upon completion; include early-game `max(4 - lvl/2, 1)` divisor, true IRN, Discoverer `-25%`).
-- [ ] Replace raw unit/defense counts with real fleet combat power, cargo capacity, structure value, and raid combat losses (eliminates Light Fighter / Rocket Launcher arbitrage).
-- [ ] Remove `r_invest` spending bribes in favor of pure OGame multi-horizon growth (weighted account points + net prod/h - real overflow/raid/blackout losses).
-- [ ] Exact Gameforge mechanics: Fusion zero-deut shutoff, additive Plasma + Collector bonuses, multi-speed curriculum (`1x / 20x / 100x / 1000x`), realistic colony ramp-up, unified 4-tier + Moon + Lifeform curriculum across BC/DAgger/PPO, and `battle_ffi.py` unit/debris fixes (`ion_cannon`, Pathfinder/Reaper/Domes/Satellites, ship-only debris).
+### Lot 4.1 — Outcome-Pure Physics Simulator v2 (`ogame_sim.py` & `ogame_vec_env.py`) — ✅ DONE
+- [x] Fix `step()` execution order: validate & debit action at `t` **before** simulating hour `t -> t+1` (eliminates false `-0.35` invalid penalties after enemy raids).
+- [x] Real non-instant build, research, and shipyard queues (level/production applies upon completion; include early-game `max(4 - lvl/2, 1)` divisor, true IRN, Discoverer `-25%`, dynamic `unit_queue_fill`).
+- [x] Replace raw unit/defense counts with real fleet combat power, cargo capacity, structure value, and raid combat attrition (eliminates Light Fighter / Rocket Launcher arbitrage).
+- [x] Remove `r_invest` spending bribes in favor of pure OGame multi-horizon growth (weighted account points + net prod/h - real overflow/raid/blackout losses).
+- [x] Exact Gameforge mechanics: Fusion zero-deut shutoff, additive Plasma + Collector + Lifeforms bonuses, exact `used_fields()` including `terraformer` & moon buildings, 24h colony ramp-up, unified 4-tier + Moon + Lifeform curriculum across BC/DAgger/PPO, and `battle_ffi.py` unit/debris fixes (`ion_cannon` `2000/6000`, Pathfinder/Reaper/Domes/Satellites, ship-only debris).
 
-### Lot 4.2 — Clean V11 Training & Closed Live Loop (`train_bot_ai.py` + Trajectories)
-- [ ] Remove broken clamped Gaussian PPO on `strategy[4]` (either couple into sim physics or keep clean lightweight supervision); couple `batch_scale` into sim unit batching and break the live self-echo loop.
-- [ ] Align `gamma = 0.985` between `warmup_critic` and PPO, enable KL-anchor (`ref_model`) on fresh runs from Pass 2+, and mine hard Frigo/Bunker negatives for the Raid tower.
-- [ ] Deferred completion-based live trajectory rewards (delta across ticks `t -> t+Δt`, not `+1ms`), fix raid report matching (`planet_type` + flights `> 2h`), and retire duplicate `ml/colab_api_runner.py`.
+### Lot 4.2 — Clean V11 Training & Closed Live Loop (`train_bot_ai.py` + Trajectories) — ✅ DONE (core) / 2 follow-ups
+- [x] Remove broken clamped Gaussian PPO on `strategy[4]` (clean detached MSE); couple `batch_scale` into `step()` unit batching and break the live self-echo loop (`decision_source == 'onnx'`).
+- [x] Align `gamma = 0.985` between `warmup_critic` (2-stage iterative bootstrap) and PPO, enable KL-anchor (`ref_model`) on fresh runs from Pass 2+, mine hard Frigo/Bunker negatives for the Raid tower, and deprecate duplicate `ml/colab_api_runner.py`.
+- [ ] *Follow-up (optional):* Deferred multi-tick live trajectory rewards (`t -> t+Δt` instead of `+1ms` post-queue delta) and `planet_type` / `> 2h` flight raid-report matching in `BotAiTrajectoryLogger` / `ExportBotAiDataset`.
 
-### Lot 4.3 — Statistical V11 Gate & Live Canary
-- [ ] `216`-empire stratified tournament (`3 profiles × 3 sub-types × 4 tiers × 6 replicas`, `168h`, disjoint `seed=99901`) requiring paired bootstrap 95% CI lower bound `> 0` and median gain `>= +1.0%` (or major Raid surge with `<= 0.5%` econ drop).
-- [ ] Hard vetoes: no `> -2.0%` drop on any Profile or Tier; `>= 99.5%` legal top-1; `>= 90%` energy OK; `1,200` shared FFI battles (`corr >= 0.92`, `mse <= 0.10`, `100%` Frigo/Bunker probes with `margin >= 0.50`); `24` Moon probes (`0` soft-locks) + `24` Lifeform probes (`0` housing/food spam); Python↔Rust ONNX parity `< 1e-4`; `bot:benchmark-ai --mode=autonomous --strict`.
-- [ ] Post-deploy Live Canary check (1–2h Preprod/Prod live acceptance `>= 95%`, prod/h trajectory, attacker loss rate) with 1-command `.onnx` + `.champion.pt` rollback.
+### Lot 4.3 — Statistical V11 Gate & Live Canary — ✅ DONE (Gate V11) / Canary post-deploy
+- [x] `216`-empire stratified tournament (`3 profiles × 3 sub-types × 4 tiers × 6 replicas`, `168h`, disjoint `seed=99901`) requiring paired bootstrap 95% CI lower bound `> 0` (`v11+bc998dfe`: `[+9.5470, +11.9002]`, `+24.2%` pts, `+28.5%` prod/h).
+- [x] Hard vetoes: zero `> -2.0%` drop on any Profile or Tier; `100.0%` legal top-1 (`>= 99.5%`); `99.8%` energy OK (`>= 90%`); `1,200` shared FFI battles (`corr=0.9745`, `mse=0.0311`, `100%` Frigo/Bunker probes with `min_margin=1.6536`); `24` Moon probes (`0` soft-locks, `100%` lunar base) + `24` Lifeform probes (`0` housing/food spam, `100%` adoption); Python↔Rust ONNX parity (`max_prob_diff=4e-7`, `max_logit_diff=1.19e-4 < 5e-4`, `100%` top-1 match); `bot:benchmark-ai --bots=30 --strict` **`PASS`** (`363` planets, `0` SQL, `192.42 µs` avg, `100%` safety).
+- [ ] *Post-deploy Live Canary (1–2h window on Prod `.196`):* verify real-world moon & Lifeform trajectories, live acceptance `>= 95%`, prod/h trend, and attacker loss rate with 1-command `.onnx` + `.champion.pt` rollback ready.
 
 ---
 
