@@ -18,9 +18,9 @@ use OGame\Models\User;
 use Throwable;
 
 /**
- * Exports anonymized OGameX macro & tactical telemetry for Phase 19 Colab training.
+ * Exports anonymized OGameX v11 (194D -> 55) macro, RL transition & tactical telemetry for GPU/Colab training.
  */
-#[Description('Export anonymized bot states and battle outcomes to compact JSONL(.gz) for Colab Bot AI v3 training.')]
+#[Description('Export anonymized bot states, RL transitions, and battle outcomes to compact JSONL(.gz) for Bot AI v11 (194D -> 55) training.')]
 #[Signature('bot:export-ai-dataset
         {--output= : Output path (defaults to storage/app/bot_ai/dataset.jsonl.gz)}
         {--limit-bots=1000 : Maximum number of bot accounts to sample}
@@ -123,7 +123,7 @@ class ExportBotAiDataset extends Command
                         incomingThreat: (bool) ($threat['alert_mode'] ?? false)
                     );
 
-                    // Macro snapshot MUST compute live [72..167] legal_mask & action_readiness (never zero-padded raid path)
+                    // Macro snapshot MUST compute live [84..193] legal_mask & action_readiness (never zero-padded raid path)
                     $features = $botAiFfiService->extractFeatures($context);
 
                     $ranked = $teacherEngine->evaluateRankedActions($context);
@@ -536,7 +536,7 @@ class ExportBotAiDataset extends Command
         }
 
         $sizeKb = round(((int) filesize($outputPath)) / 1024, 2);
-        $this->info("Exported {$macroCount} macro snapshots, {$transitionCount} RL transitions, and {$raidCount} raid samples ({$realMatchedRaidCount} with 64-float real state) -> {$outputPath} ({$sizeKb} KB)");
+        $this->info("Exported {$macroCount} macro snapshots, {$transitionCount} RL transitions, and {$raidCount} raid samples ({$realMatchedRaidCount} with real pre-raid state) -> {$outputPath} ({$sizeKb} KB)");
 
         return self::SUCCESS;
     }

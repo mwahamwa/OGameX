@@ -719,16 +719,18 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
             replay_gz = os.path.join(tmp, "replay.jsonl.gz")
             out_gz = os.path.join(tmp, "out.jsonl.gz")
             row64 = {"kind": "macro", "features": [0.2] * 64, "action_bucket": 0, "batch_scale": 0.4, "strategy": [0.5] * 4}
+            row194 = {"kind": "macro", "features": [0.2] * 194, "action_bucket": 0, "batch_scale": 0.4, "strategy": [0.5] * 4}
             with gzip.open(preprod_gz, "wt", encoding="utf-8") as fh:
-                fh.write(json.dumps(row64) + "\n")
-                fh.write(json.dumps(row64) + "\n")  # duplicate should be deduped
+                fh.write(json.dumps(row64) + "\n")   # action-blind 64D macro must be dropped in V11
+                fh.write(json.dumps(row194) + "\n")
+                fh.write(json.dumps(row194) + "\n")  # duplicate should be deduped
 
             counts = merge_replay_sources(preprod_gz, None, replay_gz, out_gz, retention_days=14)
             self.assertEqual(counts["macro"], 1)
             with gzip.open(out_gz, "rt", encoding="utf-8") as fh:
                 merged = [json.loads(line) for line in fh if line.strip()]
             self.assertEqual(len(merged), 1)
-            self.assertEqual(len(merged[0]["features"]), 72)
+            self.assertEqual(len(merged[0]["features"]), 194)
 
             ckpt_path = os.path.join(tmp, "champ.pt")
             m1 = BotBrainNetV4(hidden_dim=64, num_blocks=1)

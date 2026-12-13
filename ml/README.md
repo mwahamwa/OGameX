@@ -1,28 +1,32 @@
-# OGameX Bot AI `v9` (`BotBrainNetV5` — 168D Action-Aware ONNX + Rust `tract-onnx` FFI)
+# OGameX Bot AI `v11` (`BotBrainNetV5` — `194D -> 55` Action-Aware ONNX + Rust `tract-onnx` FFI ABI v3)
 
-Voir [`docs/BOT_AI_ARCHITECTURE.md`](file:///home/toor/ogamex_preprod/docs/BOT_AI_ARCHITECTURE.md) pour les schémas complets et la spécification des `168` entrées / `48` actions.
+Voir [`docs/BOT_AI_ARCHITECTURE.md`](file:///home/toor/ogamex_preprod/docs/BOT_AI_ARCHITECTURE.md) et [`ml/bot_ai_schema.json`](file:///home/toor/ogamex_preprod/ml/bot_ai_schema.json) pour la spécification complète des `194` entrées (`84` état + `55` masque légal + `55` disponibilité) et `55` actions (`0..47` classique, `48..51` Formes de vie, `52..54` Lunes).
 
 ## 1. Commandes principales
 
-- **Exporter le jeu de données anonymisé :**
+- **Exporter le jeu de données anonymisé (`194D -> 55`) :**
   ```bash
   d-artisan bot:export-ai-dataset
   ```
-- **Entraîner sur GPU local (`0 CU`, RTX 5060 Ti / CUDA) :**
+- **Synchroniser le replay buffer V11 (14j, purge des anciens `64/72D`) vers Prod `.196` avant le cron `00:05` :**
+  ```bash
+  ./scripts/sync_preprod_replay_to_prod.sh
+  ```
+- **Entraîner sur GPU local (`0 CU`, RTX 5060 Ti 16 Go BF16 saturée ~93% / 11.5 GiB) :**
   ```bash
   COLAB_GPU=LOCAL BOT_ALLOW_LOCAL_FALLBACK=1 bash scripts/run_colab_cli_training.sh
   ```
-- **Entraîner via Google Colab CLI (`L4` prioritaire → `T4` secours, avec Promotion Gate 7 jours intégrée) :**
+- **Entraîner via Google Colab CLI (`L4` prioritaire → `T4` secours, avec Promotion Gate V11 `216` empires intégrée) :**
   ```bash
   # Dry-run 0 CU (vérifie le solde CU et la fenêtre)
   ./scripts/bot_ai_batch.sh --dry-run --runs 2 --window 00:00-18:00 --min-cu-balance 50
   # Batch réel
-  ./scripts/bot_ai_batch.sh --runs 2 --window 00:00-18:00 --min-cu-balance 50 --note "Batch v9"
+  ./scripts/bot_ai_batch.sh --runs 2 --window 00:00-18:00 --min-cu-balance 50 --note "Batch v11"
   ```
-- **Lancer le Tournoi OGame 7 jours (`168h`) & comparer deux modèles ONNX :**
+- **Lancer la Promotion Gate V11 (`216` empires × `168h` + 1 200 combats + probes Lunes & Formes de vie) :**
   ```bash
-  python3 ml/benchmark_ai.py --onnx Modules/Bots/resources/models/bot_brain.onnx --episodes 72 --horizon 168
-  python3 ml/benchmark_ai.py --onnx scratch/bot_ai/candidat.onnx --compare Modules/Bots/resources/models/bot_brain.onnx --episodes 72 --horizon 168
+  python3 ml/benchmark_ai.py --onnx Modules/Bots/resources/models/bot_brain.onnx --episodes 216 --horizon 168 --combat-samples 1200
+  python3 ml/benchmark_ai.py --onnx scratch/bot_ai/candidat.onnx --compare Modules/Bots/resources/models/bot_brain.onnx --episodes 216 --horizon 168 --combat-samples 1200
   ```
 - **API Colab directe (`bot:train-colab`, garde-fou T4 + teardown garanti) :**
   ```bash
@@ -31,17 +35,18 @@ Voir [`docs/BOT_AI_ARCHITECTURE.md`](file:///home/toor/ogamex_preprod/docs/BOT_A
   python3 ml/colab_api_runner.py --cleanup
   ```
 
-## 2. Tests & Déploiement
-- **Tests Python (parité CPU/GPU 168D, masquage ONNX, migration Raid, Gate 7 jours) :**
+## 2. Tests, Diagnostics & Déploiement
+- **Tests Python (parité schéma PHP/Python `194D -> 55`, Physique v2 CPU/GPU, masquage ONNX, `merge_replay_buffer`, Gate V11) :**
   ```bash
   python3 -m unittest discover -s ml/tests -v
   ```
-- **Recompiler la FFI Rust (`x86_64` Preprod + `aarch64` Prod) :**
+- **Recompiler la FFI Rust ABI v3 (`x86_64` Preprod + `aarch64` Prod) :**
   ```bash
   d-rust
   ./scripts/build_rust_arm64.sh --push
   ```
-- **Benchmark live Laravel (`BOT_AI_MODE=autonomous` par défaut en Prod/Preprod) :**
+- **Benchmark live strict sur 100 % des bots & diagnostic flotte complète :**
   ```bash
-  d-artisan bot:benchmark-ai --bots=20
+  d-artisan bot:benchmark-ai --bots=500 --strict
+  docker compose exec -T -e BOT_DIAG_LABEL=PREPROD -e BOT_DIAG_HOURS=6 ogamex-app php < scratch/diagnose_all_bots.php
   ```

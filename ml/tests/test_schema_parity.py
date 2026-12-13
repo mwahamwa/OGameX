@@ -330,6 +330,51 @@ class TestBotAiSchemaParity(unittest.TestCase):
         self.assertFalse(ok_spam)
         self.assertIn("pop_spam", reason_spam)
 
+    def test_merge_replay_buffer_drops_action_blind_macros_and_preserves_v11(self) -> None:
+        import gzip
+        import json
+        import tempfile
+        from merge_replay_buffer import merge_replay_sources
+
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "preprod.jsonl.gz")
+            rep = os.path.join(td, "replay.jsonl.gz")
+            f72 = [0.2] * 72
+            f168 = [0.2] * 168
+            f194_a = [0.2] * 72 + [0.25, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.1, 0.0, 0.0] + [1.0] * 55 + [0.5] * 55
+            f194_b = [0.2] * 72 + [0.50, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.3, 0.0, 0.0] + [1.0] * 55 + [0.5] * 55
+            f_raid_72 = [0.1] * 72
+            f_raid_72[30] = 0.25
+
+            rows = [
+                {"kind": "macro", "features": f72, "action_bucket": 0},
+                {"kind": "macro_transition", "features": f72, "next_features": f72, "action_bucket": 0, "reward": 0.4, "executed": True},
+                {"kind": "macro", "features": f168, "action_bucket": 0},
+                {"kind": "macro", "features": f194_a, "action_bucket": 52},
+                {"kind": "macro", "features": f194_b, "action_bucket": 52},
+                {"kind": "macro_transition", "features": f194_a, "next_features": f194_b, "action_bucket": 49, "reward": 0.4, "executed": True},
+                {"kind": "macro_transition", "features": f194_a, "next_features": f72, "action_bucket": 49, "reward": 0.4, "executed": True},
+                {"kind": "raid", "features": f_raid_72, "raid_target": 0.45, "won": 1, "real_features": True},
+            ]
+            with gzip.open(src, "wt", encoding="utf-8") as fh:
+                for r in rows:
+                    fh.write(json.dumps(r) + "\n")
+
+            stats = merge_replay_sources(src, None, rep, rep, retention_days=14)
+            self.assertEqual(stats["macro"], 3)
+            self.assertEqual(stats["trans"], 1)
+            self.assertEqual(stats["raid_real"], 1)
+            self.assertEqual(stats["v11_194d"], 4)
+
+            with gzip.open(rep, "rt", encoding="utf-8") as fh:
+                kept = [json.loads(line) for line in fh]
+            self.assertEqual(len(kept), 5)
+            macro_sv = sorted((r["feature_dim"], r["schema_version"], r["action_dim"]) for r in kept if r["kind"] == "macro")
+            self.assertEqual(macro_sv, [(168, 9, 48), (194, 11, 55), (194, 11, 55)])
+            raid_row = next(r for r in kept if r["kind"] == "raid")
+            self.assertEqual(len(raid_row["features"]), 194)
+            self.assertEqual(raid_row["schema_version"], 11)
+
 
 if __name__ == "__main__":
     unittest.main()
