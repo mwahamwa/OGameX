@@ -1,9 +1,11 @@
-# Bot AI Implementation Plan — Lifeforms & Moons (Phases 1 / 2 / 3)
+# Bot AI Implementation Plan — Sanitation, Lifeforms, Moons & V11 Overhaul (Phases 1 / 1.5 / 2+3 / 4)
 
 > [!TIP]
-> **Quota & GPU Training Tip:**
-> - **Phase 1** is 100% deterministic PHP (zero ONNX ABI change, zero training required) and immediately eliminates the largest Lifeforms resource drains in live play.
-> - **Quota saving:** After Phase 1, you can either run **Phase 2 then Phase 3** (`v10` `184D -> 52`, then `v11` `194D -> 55`), **OR** merge **Phases 2 + 3 directly into `v10` (`194D -> 55` actions)** to pay for only **one local RTX 5060 Ti training run (`0 CU`)** and **one ARM64 Rust cross-compile**.
+> **Roadmap & Quota Strategy (updated after [`BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md`](BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md)):**
+> - **Phase 1 (DONE)** is 100% deterministic PHP (`BotLifeformService`, zero ONNX ABI change) and immediately eliminates housing/food spam.
+> - **Phase 1.5 (REQUIRED BEFORE V10, `0 CU`)** fixes blocking bugs found in the deep audit (Gate test-set leakage, broken `168D -> 194D` `--compare` slicing, fail-open ARM64 Gate, `BenchmarkBotAi` testing `active` instead of `autonomous`, PHP `planetCount`/zeros/strategy skew, Rust FFI 48-action truncation & lock contention).
+> - **Phases 2 + 3 (Merged into `v10`, `194D -> 55` actions):** Merging Lifeforms + Moons after Phase 1.5 requires only **one local RTX 5060 Ti training run (`0 CU`)** with lossless weight transfer and **one ARM64 Rust cross-compile**.
+> - **Phase 4 (`v11` Deep Overhaul):** Upgrades the physics simulator (non-instant queues, real combat/defense value instead of unit count, pure OGame objective without `r_invest` bribes, multi-speed curriculum), cleans auxiliary heads & live deferred trajectories, and enforces the full statistical Gate V11 + Live Canary.
 
 ---
 
@@ -48,6 +50,23 @@ d-cs && d-rector app/GameObjects/LifeformBuildingObjects.php Modules/Bots/app/Se
 d-stan app/GameObjects/LifeformBuildingObjects.php Modules/Bots/app/Services/BotLifeformService.php Modules/Bots/app/Services/BotTurnService.php
 d-artisan optimize:clear && d-test --filter "BotLifeformServiceTest|LifeformServiceTest|BotAiFfiTest" && d-cleanup && d-reload
 ```
+
+---
+
+## Phase 1.5 — Foundation Sanitation & Multi-ABI Hardening (`0 CU`, Backward-Compatible with `v9`) — ✅ DONE
+
+> Full audit evidence in [`BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md`](BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md). Must land **before** training `184D/194D` so Gate comparisons, replay buffers, Rust FFI, and live PHP features are sound.
+
+### Tasks
+- [x] **Shared Versioned Schema (`ml/bot_ai_schema.json` + `ml/bot_ai_schema.py`):** single source of truth for `schema_version`, `base_feature_dim`, `macro_action_dim`, `feature_dim`, `tactical_indices`, `project_features()` (lossless cross-schema Gate `--compare` across `72/168/184/194D`), and PHP ↔ Python Golden Vector parity tests.
+- [x] **PHP Skew, Strategy Isolation & Export Fixes:**
+  - [`BotAiFfiService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotAiFfiService.php): count planets only (`allPlanets()`) for `[37, 38, 66]`; separate `$incomingThreat` from raid queries so `[27]` is live and `[72..167]` are never zeroed on macro exports; keep raid `predict()` isolated from `self::$lastStrategy` / `self::$lastAux`; unify defense caps with `BotTurnService`; check `bot_ai_abi_version()` & `bot_ai_action_dim()`.
+  - [`BotTurnService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotTurnService.php) & [`BotCombatService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotCombatService.php): pass live `$incomingThreat` to macro AI; guard `allocateCombatEscort()` so `shadow` mode stays strictly read-only; stop mapping unmapped actions to bucket `0` (`metal_mine`); log `save_resources` (47) transitions with `mode` / `source` / `schema_version`.
+  - [`ExportBotAiDataset.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Console/Commands/ExportBotAiDataset.php) & [`ml/merge_replay_buffer.py`](file:///home/toor/ogamex_preprod/ml/merge_replay_buffer.py): preserve schema dims (`64/72/168/184/194`), stop right-padding 72D macro rows into fake 168D, skip unmapped actions, use PID-scoped temp files.
+  - [`BenchmarkBotAi.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Console/Commands/BenchmarkBotAi.php): benchmark real configured mode (`autonomous` by default, `--mode=`, `--strict` returning non-zero exit code on FFI/safety/SQL/raid failure).
+- [x] **Rust FFI v3 ([`rust/bot_ai_ffi/src/lib.rs`](file:///home/toor/ogamex_preprod/rust/bot_ai_ffi/src/lib.rs)):** dynamic `bot_ai_input_dim()` + `bot_ai_action_dim()` (`48/52/55`, zero silent truncation), release `Mutex` before `plan.run()` (clone `Arc`), reload on `(path, mtime, size)` change, `ABI_VERSION = 3`.
+- [x] **Leak-Free Gate & Training Sanitation ([`ml/benchmark_ai.py`](file:///home/toor/ogamex_preprod/ml/benchmark_ai.py), [`ml/train_bot_ai.py`](file:///home/toor/ogamex_preprod/ml/train_bot_ai.py)):** disjoint seeds (`VAL_SEED=20261` vs `GATE_SEED=99901`), per-episode RNG, cross-schema projection in `--compare`, paired bootstrap 95% CI + per-profile/tier regression vetoes, Common Random Numbers in `ExIt`, `best_raid_state` restoration across passes, and generic `expand_state_dict_for_schema()` weight-transfer helper.
+- [x] **Fail-Closed & Atomic Ops Scripts ([`scripts/run_colab_cli_training.sh`](file:///home/toor/ogamex_preprod/scripts/run_colab_cli_training.sh), [`scripts/bot_ai_batch.sh`](file:///home/toor/ogamex_preprod/scripts/bot_ai_batch.sh), [`scripts/auto_train_if_due.sh`](file:///home/toor/ogamex_preprod/scripts/auto_train_if_due.sh)):** shared `flock`, staging download before Gate, fail-closed when verdict missing, atomic `.onnx` + `.champion.pt` promotion & rollback, provenance `bot_brain.meta.json`, `--strict` PHP gate check, fail-closed CU budget guard + `H100` rate, accurate ledger status badge.
 
 ---
 
@@ -114,17 +133,38 @@ d-artisan optimize:clear && d-test --filter "BotLifeformServiceTest|LifeformServ
 
 ### Validation
 - Zero moons soft-locked at `0` free fields; PHPUnit verifies autonomous `lunar_base -> robot_factory -> sensor_phalanx / jump_gate` progression.
-- `BotAiFfiTest`, `BotMoonAndDestructionTest`, `BotPhalanxAndJumpGateTest`, `ml/tests`, and `cargo test` all pass; `bot:benchmark-ai` reports `0` SQL & 7-day tournament passes.
+- `BotAiFfiTest`, `BotMoonAndDestructionTest`, `BotPhalanxAndJumpGateTest`, `ml/tests`, and `cargo test` all pass; `bot:benchmark-ai --strict` reports `0` SQL & 7-day tournament passes.
+
+---
+
+## Phase 4 — Bot AI `v11` Deep Overhaul (Physics v2, Clean Training, Statistical Gate & Live Canary)
+
+> Detailed rationale & audit findings in [`BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md`](BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md).
+
+### Lot 4.1 — Outcome-Pure Physics Simulator v2 (`ogame_sim.py` & `ogame_vec_env.py`)
+- [ ] Fix `step()` execution order: validate & debit action at `t` **before** simulating hour `t -> t+1` (eliminates false `-0.35` invalid penalties after enemy raids).
+- [ ] Real non-instant build, research, and shipyard queues (level/production applies upon completion; include early-game `max(4 - lvl/2, 1)` divisor, true IRN, Discoverer `-25%`).
+- [ ] Replace raw unit/defense counts with real fleet combat power, cargo capacity, structure value, and raid combat losses (eliminates Light Fighter / Rocket Launcher arbitrage).
+- [ ] Remove `r_invest` spending bribes in favor of pure OGame multi-horizon growth (weighted account points + net prod/h - real overflow/raid/blackout losses).
+- [ ] Exact Gameforge mechanics: Fusion zero-deut shutoff, additive Plasma + Collector bonuses, multi-speed curriculum (`1x / 20x / 100x / 1000x`), realistic colony ramp-up, unified 4-tier + Moon + Lifeform curriculum across BC/DAgger/PPO, and `battle_ffi.py` unit/debris fixes (`ion_cannon`, Pathfinder/Reaper/Domes/Satellites, ship-only debris).
+
+### Lot 4.2 — Clean V11 Training & Closed Live Loop (`train_bot_ai.py` + Trajectories)
+- [ ] Remove broken clamped Gaussian PPO on `strategy[4]` (either couple into sim physics or keep clean lightweight supervision); couple `batch_scale` into sim unit batching and break the live self-echo loop.
+- [ ] Align `gamma = 0.985` between `warmup_critic` and PPO, enable KL-anchor (`ref_model`) on fresh runs from Pass 2+, and mine hard Frigo/Bunker negatives for the Raid tower.
+- [ ] Deferred completion-based live trajectory rewards (delta across ticks `t -> t+Δt`, not `+1ms`), fix raid report matching (`planet_type` + flights `> 2h`), and retire duplicate `ml/colab_api_runner.py`.
+
+### Lot 4.3 — Statistical V11 Gate & Live Canary
+- [ ] `216`-empire stratified tournament (`3 profiles × 3 sub-types × 4 tiers × 6 replicas`, `168h`, disjoint `seed=99901`) requiring paired bootstrap 95% CI lower bound `> 0` and median gain `>= +1.0%` (or major Raid surge with `<= 0.5%` econ drop).
+- [ ] Hard vetoes: no `> -2.0%` drop on any Profile or Tier; `>= 99.5%` legal top-1; `>= 90%` energy OK; `1,200` shared FFI battles (`corr >= 0.92`, `mse <= 0.10`, `100%` Frigo/Bunker probes with `margin >= 0.50`); `24` Moon probes (`0` soft-locks) + `24` Lifeform probes (`0` housing/food spam); Python↔Rust ONNX parity `< 1e-4`; `bot:benchmark-ai --mode=autonomous --strict`.
+- [ ] Post-deploy Live Canary check (1–2h Preprod/Prod live acceptance `>= 95%`, prod/h trajectory, attacker loss rate) with 1-command `.onnx` + `.champion.pt` rollback.
 
 ---
 
 ## Copy-Paste Launch Prompts (Next Sessions)
 
-- **Phase 1 only (immediate gain, 0 ML):**
-  > `Lis docs/BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md et exécute uniquement la Phase 1 (BotLifeformService, fix mineral_research_centre, tests et benchmark Preprod).`
-- **Phase 2 only:**
-  > `Lis docs/BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md et exécute uniquement la Phase 2 (Lifeforms IA 184D -> 52 actions, entraînement RTX 5060 Ti et tournoi v10 vs v9).`
-- **Phase 3 only:**
-  > `Lis docs/BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md et exécute uniquement la Phase 3 (Lunes dans l'IA -> 194D / 55 actions, anti-deadlock cases et tests lunaires).`
+- **Phase 1.5 (Foundation Sanitation, 0 CU — required before V10):**
+  > `Lis docs/BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md et docs/BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md, puis exécute uniquement la Phase 1.5 (schéma partagé, skew PHP, Rust FFI v3, Gate sans fuite et scripts fail-closed).`
 - **Quota-saver — Merge Phases 2 + 3 directly into `v10` (`194D -> 55`):**
   > `Lis docs/BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md et implémente les Phases 2 et 3 ensemble directement en Bot AI v10 (194D -> 55 actions) avec un seul entraînement GPU RTX 5060 Ti et une seule compilation Rust.`
+- **Phase 4 (`v11` Deep Overhaul):**
+  > `Lis docs/BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md et docs/BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md, puis implémente la Phase 4 (Simulateur Physique v2, Entraînement propre V11, Gate statistique 216 empires et Canari Live).`

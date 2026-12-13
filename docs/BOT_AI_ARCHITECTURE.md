@@ -109,4 +109,13 @@ flowchart LR
   - **Bot Math ROI :** `+222 077 pts` | `+3 089 040 prod/h`
   - **Ancienne IA `v8` :** `+252 033 pts` | `+3 286 480 prod/h` | `30,5%` choix #1 valides (`4,6%` en Prod)
   - **Nouvelle IA `v9` :** **`+296 840 pts` (`+17,8%` vs `v8`, `+33,7%` vs ROI)** | **`+3 680 276 prod/h` (`+12,0%`)** | **`100%` choix #1 valides (`97,6%` en Prod live)** | **Raid `100%` Frigo/Bunker**.
-- **Hors périmètre neuronal (gérés par services PHP dédiés) :** lunes (`BotMoonService`), Formes de vie (`LifeformService`), coordonnées de colonisation (`BotColonizationService`) et fleetsave (`BotFleetsaveService`).
+- **Hors périmètre neuronal actuel (`v9`, gérés par services PHP dédiés) :** lunes (`BotMoonService`), Formes de vie (`BotLifeformService` — Phase 1 déployée en Préprod), coordonnées de colonisation (`BotColonizationService`) et fleetsave (`BotFleetsaveService`).
+
+---
+
+## 6. Contrat d'ABI, Sécurité & Feuille de route (`v9 -> v10 -> v11`)
+
+- **Contrat de schéma partagé :** [`ml/bot_ai_schema.json`](file:///home/toor/ogamex_preprod/ml/bot_ai_schema.json) définit la version du schéma (`schema_version`), les dimensions (`base_feature_dim`, `macro_action_dim`, `feature_dim`), les indices tactiques et les règles de projection inter-versions (`72D / 168D / 184D / 194D`) vérifiées par tests *Golden Vectors* PHP ↔ Python.
+- **Rust FFI (`libbot_ai_ffi.so`, ABI v3) :** détecte dynamiquement `bot_ai_input_dim()` **et** `bot_ai_action_dim()` (`48 / 52 / 55`), libère le verrou global avant l'inférence (`Arc` cloné), et recharge automatiquement le modèle en cas de changement de `(path, mtime, size)`.
+- **Promotion Gate fail-closed & atomique :** graine d'évaluation finale (`GATE_SEED=99901`) strictement disjointe de la validation interne d'entraînement (`VAL_SEED=20261`), projection multi-dimensions lors du `--compare`, vérification par profil/tier + bootstrap apparié, staging avant remplacement atomique (`.onnx` + `.champion.pt` + `bot_brain.meta.json`) et contrôle PHP réel `bot:benchmark-ai --strict` en mode `autonomous`.
+- **Feuille de route complète :** voir [`BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md`](BOT_AI_V10_LIFEFORMS_MOONS_PLAN.md) et l'audit détaillé [`BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md`](BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md) (Phase 1.5 Fondations → Phase 2+3 Lifeforms & Lunes `194D -> 55` → Phase 4 `v11` Physique v2 & Gate statistique).
