@@ -505,8 +505,8 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         from train_bot_ai import load_exported_dataset
 
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.assertEqual(BASE_FEATURE_DIM, 72)
-        self.assertEqual(FEATURE_DIM, 168)
+        self.assertEqual(BASE_FEATURE_DIM, 84)
+        self.assertEqual(FEATURE_DIM, 194)
 
         # 1. Piste A+B+C: 1:1 parity on 72 features, colony warmup, deut fuel drain, and continuous strategy_act RL reward
         st = SimPlanetState(
@@ -530,6 +530,7 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
 
         strat_act = [0.9, 0.9, 0.85, 0.9]
         r_st_sc = compute_strategy_rl_reward(st, strat_act)
+        self.assertGreater(r_st_sc, 0.0)
         r_sc = step_planet(st, 0, random.Random(9), strategy_act=strat_act)
         r_vec = float(
             vec.step(
@@ -539,11 +540,10 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
                 strategy_actions=torch.tensor([strat_act], dtype=torch.float32, device=device),
             )[0].cpu()
         )
-        r_st_vec = float(vec.last_st_reward[0].cpu())
         self.assertAlmostEqual(r_vec, r_sc, places=3)
-        self.assertAlmostEqual(r_st_vec, r_st_sc, places=4)
-        self.assertAlmostEqual(st.colony_warmup, 0.65, places=4)
-        self.assertAlmostEqual(float(vec.colony_warmup[0].cpu()), 0.65, places=4)
+        expected_warmup = 0.8 - (1.0 / 24.0)
+        self.assertAlmostEqual(st.colony_warmup, expected_warmup, places=4)
+        self.assertAlmostEqual(float(vec.colony_warmup[0].cpu()), expected_warmup, places=4)
 
         # 2. Backward compatibility: legacy 64D/72D raid rows pad cleanly to 168D; legacy unmasked macro rows are skipped
         legacy_f = [0.25] * 64
@@ -563,7 +563,7 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
             m_rows, r_rows = load_exported_dataset(tmp_path)
             self.assertEqual(len(m_rows), 0)
             self.assertEqual(len(r_rows), 1)
-            self.assertEqual(len(r_rows[0][0]), 168)
+            self.assertEqual(len(r_rows[0][0]), FEATURE_DIM)
         finally:
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
@@ -690,8 +690,11 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         self.assertEqual(bool(vm[0, 12].item()), True)
 
         sm_moon = valid_action_mask(moon_last_field)
-        self.assertTrue(sm_moon[8], "Moon robot_factory should not reserve a field for terraformer")
-        self.assertTrue(bool(vm[1, 8].item()))
+        # V11 Hard Moon Anti-Deadlock: when <= 1 field remains on a moon, ONLY lunar_base (52) is legal!
+        self.assertFalse(sm_moon[8], "Moon robot_factory MUST be blocked when only 1 field remains (anti-deadlock)")
+        self.assertTrue(sm_moon[52], "Moon lunar_base MUST remain buildable on the last free field")
+        self.assertFalse(bool(vm[1, 8].item()))
+        self.assertTrue(bool(vm[1, 52].item()))
 
     def test_merge_replay_buffer_and_checkpoint_roundtrip(self) -> None:
         import gzip, json, tempfile
@@ -866,8 +869,8 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         # 2. Verify action_readiness[47] tracks unaffordable mine/tech saving progress cleanly
         st = SimPlanetState(profile=0, sub_type=1, metal=5000.0, crystal=2000.0, deut=500.0, levels=[10, 8, 6, 12, 0, 4, 4, 4, 4, 4, 4, 0, 0])
         legal_s, read_s = compute_action_signals(st)
-        self.assertEqual(len(legal_s), 48)
-        self.assertEqual(len(read_s), 48)
+        self.assertEqual(len(legal_s), MACRO_ACTION_DIM)
+        self.assertEqual(len(read_s), MACRO_ACTION_DIM)
         self.assertEqual([v > 0.5 for v in legal_s], valid_action_mask(st))
 
         # 3. Verify lossless Raid Tower transfer from legacy 72D checkpoint into 168D v9

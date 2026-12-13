@@ -1,13 +1,8 @@
-"""Automated, credit-safe runner for Phase 19 Bot AI v3 on Google Colab REST API (v1beta).
+"""[DEPRECATED — Legacy Phase 19 Colab REST runner] Use local RTX GPU training or scripts/run_colab_cli_training.sh instead.
 
-Uses the official Google Colab API (`https://colaboratory.googleapis.com/v1beta`)
-and Jupyter Runtime Proxy (`X-Colab-Runtime-Proxy-Token`) to:
-1. Inspect subscription & eligible runtime specs (`--check` = 0 Compute Units).
-2. Provision ONLY a T4 STANDARD GPU (blocks A100/V100/L4/H100 unless explicitly allowed).
-3. Upload compact dataset + training scripts via `/api/contents/`.
-4. Execute training with a strict `--max-minutes` wall-clock cap over Jupyter kernel WS.
-5. Download `bot_brain.onnx` to `Modules/Bots/resources/models/bot_brain.onnx`.
-6. ALWAYS call `DeleteRuntime` (`DELETE /v1beta/{runtime}`) in `finally:`.
+Kept read-only for backward-compatible unit tests (`ml/tests/test_colab_api_runner.py`).
+All production and preprod AI training runs MUST use `scripts/run_colab_cli_training.sh` (which enforces
+shared `flock`, fail-closed Gate V11, atomic `.onnx` + `.champion.pt` rollback, and `--strict` PHP verification).
 """
 
 from __future__ import annotations

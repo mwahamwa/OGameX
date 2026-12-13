@@ -219,11 +219,10 @@ class TestBotAiSchemaParity(unittest.TestCase):
 
     def test_expand_state_dict_for_schema_lossless_168_to_194(self) -> None:
         import torch
-        import torch.nn as nn
         from train_bot_ai import BotBrainNetV5, expand_state_dict_for_schema
 
         torch.manual_seed(11)
-        src_model = BotBrainNetV5(hidden_dim=64, num_blocks=2).eval()
+        src_model = BotBrainNetV5(hidden_dim=64, num_blocks=2, base_feature_dim=72, macro_action_dim=48).eval()
         src_sd = {k: v.clone() for k, v in src_model.state_dict().items()}
 
         # Build a native 194D / 55-action target model with matching hidden_dim=64, num_blocks=2
@@ -234,7 +233,8 @@ class TestBotAiSchemaParity(unittest.TestCase):
 
         # Feed the exact same v9 168D state projected to 194D -> ALL 48 original logits, Raid, Batch & Strategy match!
         st = SimPlanetState(profile=1, sub_type=2, metal=40_000.0, crystal=20_000.0, deut=10_000.0)
-        v168 = st.to_features()
+        v194_full = st.to_features()
+        v168 = project_features(v194_full, target_feature_dim=168, target_action_dim=48, source_action_dim=55)
         v194 = project_features(v168, target_feature_dim=194, target_action_dim=55, source_action_dim=48)
         with torch.no_grad():
             x168 = torch.tensor([v168], dtype=torch.float32)
@@ -246,6 +246,89 @@ class TestBotAiSchemaParity(unittest.TestCase):
             self.assertTrue(torch.allclose(raid_src, raid_dst, atol=1e-5))
             self.assertTrue(torch.allclose(bs_src, bs_dst, atol=1e-5))
             self.assertTrue(torch.allclose(st_src, st_dst, atol=1e-5))
+
+    def test_v11_physics_v2_moon_lifeform_probes_and_battle_ffi_fixes(self) -> None:
+        import random
+        import numpy as np
+        from battle_ffi import UNIT_STATS, BattleEngineFfi
+        from benchmark_ai import eval_lifeform_probes, eval_moon_probes, is_candidate_better
+        from ogame_sim import step_planet
+
+        # 1. Exact ion_cannon cost (2000 M / 6000 C) & ship-only debris separation
+        self.assertEqual(UNIT_STATS[405][3:6], (2000, 6000, 0))
+        self.assertIn(214, UNIT_STATS)  # deathstar
+        self.assertIn(219, UNIT_STATS)  # pathfinder
+        self.assertIn(407, UNIT_STATS)  # small_shield_dome
+        res = BattleEngineFfi().simulate({206: 20}, {401: 30}, (8, 8, 8), (6, 6, 6))
+        self.assertEqual(res["def_ship_loss_mc"], 0.0)
+
+        # 2. Fusion shuts off at 0 deuterium + no deut mine
+        st_no_deut = SimPlanetState(
+            profile=0, sub_type=1, metal=10_000, crystal=10_000, deut=0.0,
+            levels=[10, 8, 0, 0, 12, 4, 4, 4, 4, 4, 4, 0, 0],
+            techs={"energy_technology": 10},
+        )
+        self.assertEqual(st_no_deut.energy_max(), 0.0)
+
+        # 3. Non-instant build queue: expensive mine stays pending across 1h tick and completes later
+        st_q = SimPlanetState(
+            profile=0, sub_type=1, metal=10_000_000, crystal=5_000_000, deut=1_000_000,
+            levels=[25, 22, 20, 28, 0, 12, 12, 12, 2, 2, 2, 0, 0],
+            max_fields=200,
+        )
+        step_planet(st_q, 0, random.Random(1))
+        self.assertEqual(st_q.levels[0], 25, "Multi-hour build must not complete instantly in 1h")
+        self.assertEqual(st_q.pending_bld_action, 0)
+        for _ in range(15):
+            step_planet(st_q, 47, random.Random(2))
+        self.assertEqual(st_q.levels[0], 26, "Pending build must complete once build_busy_h drains to 0")
+        self.assertEqual(st_q.pending_bld_action, -1)
+
+        # 4. Moon & Lifeform probes + V11 Gate hard vetoes
+        def dummy_good_policy(feats: list[float]):
+            logits = np.zeros((55,), dtype=np.float32)
+            logits[52] = 5.0  # lunar_base
+            logits[49] = 4.0  # lf econ
+            logits[48] = 3.0 if feats[73] < 0.99 else -100.0
+            return logits, 0.0, 0.5, np.full((4,), 0.5, dtype=np.float32)
+
+        mp = eval_moon_probes(dummy_good_policy, n_moons=12, horizon=24)
+        self.assertEqual(mp["soft_locks"], 0)
+        self.assertGreaterEqual(mp["lunar_base_built_pct"], 90.0)
+        lp = eval_lifeform_probes(dummy_good_policy, n_planets=12, horizon=24)
+        self.assertEqual(lp["pop_spam_violations"], 0)
+        self.assertGreaterEqual(lp["lf_adoption_pct"], 90.0)
+
+        base = {
+            "raw": {"mean_reward": 50.0},
+            "masked": {"mean_reward": 50.0, "valid_action_pct": 100.0, "energy_ok_pct": 95.0},
+            "raid_corr": 0.96,
+            "raid_mse": 0.04,
+            "composite": 53.8,
+        }
+        cand_lock = {
+            **base,
+            "input_dim": 194,
+            "action_dim": 55,
+            "composite": 56.0,
+            "masked": {**base["masked"], "mean_reward": 52.2},
+            "moon_probes": {"soft_locks": 1, "lunar_base_built_pct": 100.0},
+        }
+        ok_lock, reason_lock = is_candidate_better(cand_lock, base)
+        self.assertFalse(ok_lock)
+        self.assertIn("soft_locks", reason_lock)
+
+        cand_spam = {
+            **base,
+            "input_dim": 194,
+            "action_dim": 55,
+            "composite": 56.0,
+            "masked": {**base["masked"], "mean_reward": 52.2},
+            "lifeform_probes": {"pop_spam_violations": 2},
+        }
+        ok_spam, reason_spam = is_candidate_better(cand_spam, base)
+        self.assertFalse(ok_spam)
+        self.assertIn("pop_spam", reason_spam)
 
 
 if __name__ == "__main__":

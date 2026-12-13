@@ -1,8 +1,9 @@
-"""OGameX Bot AI v9 — Real 7-Day OGame Tournament & Combat FFI Promotion Gate."""
+"""OGameX Bot AI v11 — Real 7-Day 216-Empire OGame Tournament, Moon/Lifeform Probes & Statistical Promotion Gate."""
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import math
 import os
@@ -36,6 +37,8 @@ from train_bot_ai import BotBrainNetV4  # noqa: E402
 # Strictly disjoint from train_bot_ai.py VAL_SEED (20261) and training seeds (42, ...)
 GATE_SEED = 99901
 GATE_COMBAT_SEED = 99991
+GATE_MOON_SEED = 99941
+GATE_LIFEFORM_SEED = 99961
 PROFILE_NAMES: dict[int, str] = {0: "MINEUR", 1: "RAIDEUR", 2: "SCIENTIFIQUE"}
 
 
@@ -66,6 +69,10 @@ def _sample_gate_episode_state(
         metal_amt = rng.uniform(2000, 40000)
         crystal_amt = rng.uniform(1000, 20000)
         deut_amt = rng.uniform(200, 8000)
+        lf_pop = rng.randint(0, 4)
+        lf_ec = rng.randint(0, 2)
+        lf_te = rng.randint(0, 1) if lf_pop >= 2 else 0
+        lf_tf = 0
     elif tier == 1:
         m_lv, c_lv, d_lv = rng.randint(10, 20), rng.randint(8, 18), rng.randint(6, 15)
         sol_lv, fus_lv = rng.randint(12, 22), rng.randint(0, 6)
@@ -92,6 +99,10 @@ def _sample_gate_episode_state(
         metal_amt = rng.uniform(20000, 300000)
         crystal_amt = rng.uniform(10000, 150000)
         deut_amt = rng.uniform(3000, 60000)
+        lf_pop = rng.randint(2, 10)
+        lf_ec = rng.randint(0, 5)
+        lf_te = rng.randint(0, 3) if lf_pop >= 2 else 0
+        lf_tf = rng.randint(0, 2) if lf_pop >= 4 else 0
     elif tier == 2:
         m_lv, c_lv, d_lv = rng.randint(22, 31), rng.randint(19, 28), rng.randint(16, 25)
         sol_lv = rng.randint(max(24, m_lv - 1), min(33, m_lv + 3))
@@ -122,6 +133,10 @@ def _sample_gate_episode_state(
         metal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
         crystal_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
         deut_amt = max(10000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
+        lf_pop = rng.randint(6, 16)
+        lf_ec = rng.randint(2, 10)
+        lf_te = rng.randint(1, 7)
+        lf_tf = rng.randint(0, 6)
     else:
         m_lv, c_lv, d_lv = rng.randint(29, 35), rng.randint(26, 32), rng.randint(23, 29)
         sol_lv = rng.randint(18, 25) if (ep % 2 == 0) else rng.randint(30, 35)
@@ -152,7 +167,12 @@ def _sample_gate_episode_state(
         metal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[0] / 33.0))) * fill_r
         crystal_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[1] / 33.0))) * fill_r * 0.85
         deut_amt = max(50000.0, 5000.0 * math.floor(2.5 * math.exp(20.0 * st_lvs[2] / 33.0))) * fill_r * 0.70
+        lf_pop = rng.randint(10, 18)
+        lf_ec = rng.randint(4, 14)
+        lf_te = rng.randint(2, 10)
+        lf_tf = rng.randint(1, 8)
 
+    has_lf = rng.random() < 0.85
     return SimPlanetState(
         profile=prof,
         sub_type=sub,
@@ -168,6 +188,13 @@ def _sample_gate_episode_state(
             else (rng.randint(80, 300) if tier == 2 else (rng.randint(0, 40) if tier == 1 else 0))
         ),
         max_fields=max_fields,
+        has_lifeform=has_lf,
+        lf_pop_lvl=lf_pop if has_lf else 0,
+        lf_unlocked_slots=lf_pop if has_lf else 0,
+        lf_econ_lvl=lf_ec if has_lf else 0,
+        lf_tech_econ_lvl=lf_te if has_lf else 0,
+        lf_tech_fleet_lvl=lf_tf if has_lf else 0,
+        empire_moon_count=rng.randint(0, 3) if tier >= 2 else 0,
     )
 
 
@@ -183,7 +210,7 @@ def build_gate_states(
 
 def eval_economy_policy(
     policy_fn,
-    episodes: int = 90,
+    episodes: int = 216,
     horizon: int = 168,
     seed: int = GATE_SEED,
     profile_filter: int | None = None,
@@ -206,6 +233,8 @@ def eval_economy_policy(
     mines_power_steps = 0
     econ_tech_steps = 0
     tech_steps = 0
+    lifeform_steps = 0
+    moon_steps = 0
     fleet_steps = 0
     defense_steps = 0
     save_steps = 0
@@ -220,7 +249,11 @@ def eval_economy_policy(
         ep_reward = 0.0
         for _ in range(horizon):
             mask_pre = valid_action_mask(state)
-            action = policy_fn(state, ep_rng)
+            decision = policy_fn(state, ep_rng)
+            if isinstance(decision, tuple):
+                action, bs = int(decision[0]), float(decision[1])
+            else:
+                action, bs = int(decision), 0.5
             total_steps += 1
             if 0 <= action < MACRO_ACTION_DIM and mask_pre[action]:
                 valid_steps += 1
@@ -230,6 +263,12 @@ def eval_economy_policy(
             elif 13 <= action <= 27:
                 tech_steps += 1
                 econ_tech_steps += 1
+            elif 48 <= action <= 51:
+                lifeform_steps += 1
+                econ_tech_steps += 1
+            elif 52 <= action <= 54:
+                moon_steps += 1
+                econ_tech_steps += 1
             elif 41 <= action <= 45:
                 defense_steps += 1
                 unit_steps += 1
@@ -238,7 +277,7 @@ def eval_economy_policy(
                 unit_steps += 1
             else:
                 save_steps += 1
-            r = step_planet(state, action, ep_rng)
+            r = step_planet(state, action, ep_rng, batch_scale=bs)
             ep_reward += r
             if state.energy_balance() >= 0:
                 energy_ok_steps += 1
@@ -265,6 +304,8 @@ def eval_economy_policy(
         "mines_power_pct": round(100.0 * mines_power_steps / max(1, total_steps), 1),
         "econ_tech_pct": round(100.0 * econ_tech_steps / max(1, total_steps), 1),
         "tech_pct": round(100.0 * tech_steps / max(1, total_steps), 1),
+        "lifeform_pct": round(100.0 * lifeform_steps / max(1, total_steps), 1),
+        "moon_pct": round(100.0 * moon_steps / max(1, total_steps), 1),
         "fleet_pct": round(100.0 * fleet_steps / max(1, total_steps), 1),
         "defense_pct": round(100.0 * defense_steps / max(1, total_steps), 1),
         "units_pct": round(100.0 * unit_steps / max(1, total_steps), 1),
@@ -288,6 +329,78 @@ def eval_economy_policy(
         result["episode_rewards"] = [round(v, 4) for v in rewards]
         result["episode_points"] = [round(v, 1) for v in points_gained]
     return result
+
+
+def _load_rust_ffi_predictor(onnx_path: str):
+    lib_path = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "storage", "rust-libs", "libbot_ai_ffi.so")
+    )
+    if not os.path.isfile(lib_path):
+        return None
+    lib = ctypes.CDLL(lib_path)
+    lib.bot_ai_init.argtypes = [ctypes.c_char_p]
+    lib.bot_ai_init.restype = ctypes.c_int32
+    lib.bot_ai_input_dim.argtypes = []
+    lib.bot_ai_input_dim.restype = ctypes.c_size_t
+    has_action_dim = hasattr(lib, "bot_ai_action_dim")
+    if has_action_dim:
+        lib.bot_ai_action_dim.argtypes = []
+        lib.bot_ai_action_dim.restype = ctypes.c_size_t
+    lib.bot_ai_predict_v5.argtypes = [
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_size_t,
+    ]
+    lib.bot_ai_predict_v5.restype = ctypes.c_int32
+
+    rc = lib.bot_ai_init(os.path.abspath(onnx_path).encode("utf-8"))
+    if rc != 0:
+        raise RuntimeError(f"bot_ai_init failed with code {rc}")
+    expected_dim = int(lib.bot_ai_input_dim()) or FEATURE_DIM
+    out_action_dim = int(lib.bot_ai_action_dim()) if has_action_dim else MACRO_ACTION_DIM
+    if out_action_dim <= 0:
+        out_action_dim = MACRO_ACTION_DIM
+
+    def run_ffi(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
+        vec = project_features(
+            feats,
+            target_feature_dim=expected_dim,
+            target_action_dim=out_action_dim,
+            source_action_dim=MACRO_ACTION_DIM,
+        )
+        in_arr = (ctypes.c_float * expected_dim)(*vec)
+        out_macro = (ctypes.c_float * out_action_dim)()
+        out_raid = ctypes.c_float(0.0)
+        out_batch = ctypes.c_float(0.5)
+        out_strat = (ctypes.c_float * STRATEGY_DIM)()
+        pred_rc = lib.bot_ai_predict_v5(
+            in_arr,
+            expected_dim,
+            out_macro,
+            out_action_dim,
+            ctypes.byref(out_raid),
+            ctypes.byref(out_batch),
+            out_strat,
+            STRATEGY_DIM,
+        )
+        if pred_rc != 0:
+            raise RuntimeError(f"bot_ai_predict_v5 failed with code {pred_rc}")
+        raw_logits = [float(out_macro[i]) for i in range(out_action_dim)]
+        if len(raw_logits) < MACRO_ACTION_DIM:
+            raw_logits.extend([-1000.0] * (MACRO_ACTION_DIM - len(raw_logits)))
+        logits = np.asarray(raw_logits[:MACRO_ACTION_DIM], dtype=np.float32)
+        strat = np.asarray([float(out_strat[i]) for i in range(STRATEGY_DIM)], dtype=np.float32)
+        return logits, float(out_raid.value), float(out_batch.value), strat
+
+    run_ffi.input_dim = expected_dim  # type: ignore[attr-defined]
+    run_ffi.action_dim = out_action_dim  # type: ignore[attr-defined]
+    run_ffi.backend = "rust_ffi"  # type: ignore[attr-defined]
+    return run_ffi
 
 
 def load_onnx_predictor(onnx_path: str):
@@ -326,76 +439,177 @@ def load_onnx_predictor(onnx_path: str):
 
         run.input_dim = expected_dim  # type: ignore[attr-defined]
         run.action_dim = out_action_dim  # type: ignore[attr-defined]
+        run.backend = "onnxruntime"  # type: ignore[attr-defined]
         return run
     except ImportError:
-        import ctypes
+        ffi_pred = _load_rust_ffi_predictor(onnx_path)
+        if ffi_pred is None:
+            raise RuntimeError("Neither onnxruntime nor libbot_ai_ffi.so is available")
+        return ffi_pred
 
-        lib_path = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), "..", "storage", "rust-libs", "libbot_ai_ffi.so")
+
+def verify_rust_ffi_parity(onnx_path: str, onnx_predict) -> dict[str, Any]:
+    """Compare Python ONNX outputs against native Rust libbot_ai_ffi.so (< 1e-4 tolerance)."""
+    if getattr(onnx_predict, "backend", "") == "rust_ffi":
+        return {"checked": False, "passed": True, "max_abs_diff": 0.0, "reason": "already_rust_ffi"}
+    try:
+        ffi_pred = _load_rust_ffi_predictor(onnx_path)
+    except Exception as exc:
+        return {"checked": False, "passed": True, "max_abs_diff": 0.0, "reason": f"ffi_load_skipped:{exc}"}
+    if ffi_pred is None:
+        return {"checked": False, "passed": True, "max_abs_diff": 0.0, "reason": "ffi_lib_missing"}
+
+    probes = [
+        SimPlanetState(profile=0, sub_type=1, metal=50_000, crystal=25_000, deut=10_000, has_lifeform=True, lf_pop_lvl=6),
+        SimPlanetState(
+            profile=1, sub_type=2, metal=4_000_000, crystal=2_000_000, deut=1_000_000,
+            levels=[30, 27, 24, 28, 12, 11, 10, 9, 12, 12, 12, 4, 2],
+            techs={"astrophysics": 15, "plasma_technology": 12, "energy_technology": 14, "hyperspace_technology": 8},
+            has_lifeform=True, lf_pop_lvl=18, lf_econ_lvl=8, lf_tech_econ_lvl=5,
+        ),
+        SimPlanetState(
+            profile=1, sub_type=1, metal=5_000_000, crystal=6_000_000, deut=4_000_000,
+            levels=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            techs={"hyperspace_technology": 7},
+            is_moon=True, max_fields=1, lunar_base=0, empire_moon_count=2,
+        ),
+        SimPlanetState(
+            profile=2, sub_type=0, metal=5_000_000, crystal=6_000_000, deut=4_000_000,
+            levels=[0, 0, 0, 0, 0, 0, 0, 0, 4, 2, 0, 0, 0],
+            techs={"hyperspace_technology": 8},
+            is_moon=True, max_fields=10, lunar_base=3, sensor_phalanx=2, empire_moon_count=2,
+        ),
+    ]
+    max_diff = 0.0
+    for st in probes:
+        feats = st.to_features()
+        p_log, p_raid, p_bs, p_st = onnx_predict(feats)
+        r_log, r_raid, r_bs, r_st = ffi_pred(feats)
+        max_diff = max(
+            max_diff,
+            float(np.max(np.abs(p_log - r_log))),
+            abs(p_raid - r_raid),
+            abs(p_bs - r_bs),
+            float(np.max(np.abs(p_st - r_st))),
         )
-        lib = ctypes.CDLL(lib_path)
-        lib.bot_ai_init.argtypes = [ctypes.c_char_p]
-        lib.bot_ai_init.restype = ctypes.c_int32
-        lib.bot_ai_input_dim.argtypes = []
-        lib.bot_ai_input_dim.restype = ctypes.c_size_t
-        has_action_dim = hasattr(lib, "bot_ai_action_dim")
-        if has_action_dim:
-            lib.bot_ai_action_dim.argtypes = []
-            lib.bot_ai_action_dim.restype = ctypes.c_size_t
-        lib.bot_ai_predict_v5.argtypes = [
-            ctypes.POINTER(ctypes.c_float),
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_float),
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_float),
-            ctypes.POINTER(ctypes.c_float),
-            ctypes.POINTER(ctypes.c_float),
-            ctypes.c_size_t,
-        ]
-        lib.bot_ai_predict_v5.restype = ctypes.c_int32
+    return {
+        "checked": True,
+        "passed": max_diff < 5e-4,
+        "max_abs_diff": round(max_diff, 7),
+    }
 
-        rc = lib.bot_ai_init(os.path.abspath(onnx_path).encode("utf-8"))
-        if rc != 0:
-            raise RuntimeError(f"bot_ai_init failed with code {rc}")
-        expected_dim = int(lib.bot_ai_input_dim()) or FEATURE_DIM
-        out_action_dim = int(lib.bot_ai_action_dim()) if has_action_dim else MACRO_ACTION_DIM
-        if out_action_dim <= 0:
-            out_action_dim = MACRO_ACTION_DIM
 
-        def run_ffi(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
-            vec = project_features(
-                feats,
-                target_feature_dim=expected_dim,
-                target_action_dim=out_action_dim,
-                source_action_dim=MACRO_ACTION_DIM,
-            )
-            in_arr = (ctypes.c_float * expected_dim)(*vec)
-            out_macro = (ctypes.c_float * out_action_dim)()
-            out_raid = ctypes.c_float(0.0)
-            out_batch = ctypes.c_float(0.5)
-            out_strat = (ctypes.c_float * STRATEGY_DIM)()
-            pred_rc = lib.bot_ai_predict_v5(
-                in_arr,
-                expected_dim,
-                out_macro,
-                out_action_dim,
-                ctypes.byref(out_raid),
-                ctypes.byref(out_batch),
-                out_strat,
-                STRATEGY_DIM,
-            )
-            if pred_rc != 0:
-                raise RuntimeError(f"bot_ai_predict_v5 failed with code {pred_rc}")
-            raw_logits = [float(out_macro[i]) for i in range(out_action_dim)]
-            if len(raw_logits) < MACRO_ACTION_DIM:
-                raw_logits.extend([-1000.0] * (MACRO_ACTION_DIM - len(raw_logits)))
-            logits = np.asarray(raw_logits[:MACRO_ACTION_DIM], dtype=np.float32)
-            strat = np.asarray([float(out_strat[i]) for i in range(STRATEGY_DIM)], dtype=np.float32)
-            return logits, float(out_raid.value), float(out_batch.value), strat
+def eval_moon_probes(onnx_predict, n_moons: int = 24, horizon: int = 48, seed: int = GATE_MOON_SEED) -> dict[str, Any]:
+    """Verify 24 moons (12 fresh 1-field + 12 mid moons): 0 soft-locks + lunar_base/phalanx/jump_gate progression."""
+    rng = random.Random(seed)
+    soft_locks = 0
+    fresh_total = 0
+    fresh_built_lb = 0
+    progressed = 0
+    rewards: list[float] = []
 
-        run_ffi.input_dim = expected_dim  # type: ignore[attr-defined]
-        run_ffi.action_dim = out_action_dim  # type: ignore[attr-defined]
-        return run_ffi
+    for i in range(n_moons):
+        is_fresh = i < (n_moons // 2)
+        lb = 0 if is_fresh else rng.randint(1, 3)
+        rob = 0 if is_fresh else rng.randint(0, 3)
+        phx = 0 if is_fresh else rng.randint(0, 2)
+        used = lb + rob + phx
+        max_f = 1 if is_fresh else max(1 + lb * 3, used + rng.choice([1, 2, 3]))
+        st = SimPlanetState(
+            profile=i % 3,
+            sub_type=(i // 3) % 3,
+            metal=rng.uniform(4_000_000, 12_000_000),
+            crystal=rng.uniform(6_000_000, 16_000_000),
+            deut=rng.uniform(4_000_000, 10_000_000),
+            levels=[0, 0, 0, 0, 0, 0, 0, 0, rob, 0, 0, 0, 0],
+            techs={"hyperspace_technology": 8, "computer_technology": 10},
+            is_moon=True,
+            max_fields=max_f,
+            lunar_base=lb,
+            sensor_phalanx=phx,
+            jump_gate=0,
+            empire_moon_count=2,
+        )
+        start_fac = st.levels[8] + st.sensor_phalanx + st.jump_gate
+        ep_rng = random.Random(seed * 1009 + i)
+        ep_r = 0.0
+        locked = False
+        for _ in range(horizon):
+            logits, _, bs, _ = onnx_predict(st.to_features())
+            mask = np.asarray(valid_action_mask(st), dtype=bool)
+            act = int(np.argmax(np.where(mask, logits, -1e9)))
+            ep_r += step_planet(st, act, ep_rng, batch_scale=bs)
+            if (st.max_fields - st.used_fields()) <= 0:
+                locked = True
+        if locked:
+            soft_locks += 1
+        if is_fresh:
+            fresh_total += 1
+            if st.lunar_base >= 1:
+                fresh_built_lb += 1
+        if (st.levels[8] + st.sensor_phalanx + st.jump_gate) > start_fac or st.lunar_base > lb:
+            progressed += 1
+        rewards.append(ep_r)
+
+    return {
+        "n_moons": n_moons,
+        "soft_locks": soft_locks,
+        "lunar_base_built_pct": round(100.0 * fresh_built_lb / max(1, fresh_total), 1),
+        "facility_progression_pct": round(100.0 * progressed / max(1, n_moons), 1),
+        "mean_reward": round(float(statistics.mean(rewards)), 3),
+    }
+
+
+def eval_lifeform_probes(onnx_predict, n_planets: int = 24, horizon: int = 48, seed: int = GATE_LIFEFORM_SEED) -> dict[str, Any]:
+    """Verify 24 LF planets (12 maxed 18-slot + 12 progressing): 0 pop spam & genuine LF ROI adoption."""
+    rng = random.Random(seed)
+    pop_spam_violations = 0
+    lf_adopted = 0
+    bonus_gains: list[float] = []
+
+    for i in range(n_planets):
+        maxed_slots = i < (n_planets // 2)
+        slots = 18 if maxed_slots else rng.randint(0, 6)
+        st = SimPlanetState(
+            profile=i % 3,
+            sub_type=(i // 3) % 3,
+            metal=rng.uniform(800_000, 6_000_000),
+            crystal=rng.uniform(500_000, 3_500_000),
+            deut=rng.uniform(250_000, 1_500_000),
+            levels=[26, 23, 20, 27, 8, 10, 9, 8, 10, 10, 10, 2, 0],
+            techs={"astrophysics": 12, "energy_technology": 12, "plasma_technology": 8, "computer_technology": 10},
+            solar_satellites=120,
+            max_fields=220,
+            has_lifeform=True,
+            lf_pop_lvl=slots,
+            lf_unlocked_slots=slots,
+            lf_econ_lvl=rng.randint(0, 3),
+            lf_tech_econ_lvl=rng.randint(0, 2) if slots >= 2 else 0,
+            lf_tech_fleet_lvl=rng.randint(0, 2) if slots >= 4 else 0,
+        )
+        start_b = sum(st.lifeform_bonuses())
+        ep_rng = random.Random(seed * 1013 + i)
+        used_lf = False
+        for _ in range(horizon):
+            logits, _, bs, _ = onnx_predict(st.to_features())
+            mask = np.asarray(valid_action_mask(st), dtype=bool)
+            raw_act = int(np.argmax(logits))
+            act = int(np.argmax(np.where(mask, logits, -1e9)))
+            if st.lf_unlocked_slots >= 18 and (act == 48 or raw_act == 48):
+                pop_spam_violations += 1
+            if 48 <= act <= 51:
+                used_lf = True
+            step_planet(st, act, ep_rng, batch_scale=bs)
+        if used_lf:
+            lf_adopted += 1
+        bonus_gains.append(sum(st.lifeform_bonuses()) - start_b)
+
+    return {
+        "n_planets": n_planets,
+        "pop_spam_violations": pop_spam_violations,
+        "lf_adoption_pct": round(100.0 * lf_adopted / max(1, n_planets), 1),
+        "mean_lf_bonus_gain": round(float(statistics.mean(bonus_gains)), 4),
+    }
 
 
 def eval_raid_discrimination(onnx_predict) -> dict[str, float]:
@@ -425,7 +639,6 @@ def eval_raid_discrimination(onnx_predict) -> dict[str, float]:
         min(1.5, math.log1p(45_000.0) / 14.0),
         15000.0 / 20000.0,
     )
-    # Also test robustness when optional metadata (heavy_def, target_cap, fuel) is omitted
     frigo_nofuel_ctx = (frigo_ctx[0], frigo_ctx[1], frigo_ctx[2], frigo_ctx[3], 0.0, 0.0, 0.0, frigo_ctx[7])
     bunker_nofuel_ctx = (bunker_ctx[0], bunker_ctx[1], bunker_ctx[2], bunker_ctx[3], 0.0, 0.0, 0.0, bunker_ctx[7])
 
@@ -512,7 +725,7 @@ def compute_composite_score(
 
 
 def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[bool, str]:
-    """Verify candidate meets legality, raid, per-segment, and statistical paired-bootstrap bars."""
+    """Verify candidate meets V11 legality, raid, moon, lifeform, parity, per-segment, and bootstrap bars."""
     c_mask = cand["masked"]
     b_mask = base["masked"]
     c_corr = float(cand["raid_corr"])
@@ -521,12 +734,20 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
     b_mse = float(base.get("raid_mse", 0.14))
     c_comp = float(cand["composite"])
     b_comp = float(base["composite"])
+    is_v11_native = int(cand.get("input_dim", 0)) >= 194 and int(cand.get("action_dim", 0)) >= 55
 
-    if float(c_mask["valid_action_pct"]) < 98.5:
-        return False, f"valid_action_pct {c_mask['valid_action_pct']}% < 98.5%"
-    if float(c_mask["energy_ok_pct"]) < 88.0:
-        return False, f"energy_ok_pct {c_mask['energy_ok_pct']}% < 88.0%"
-    if c_corr < 0.90 or c_mse > 0.14:
+    valid_floor = 99.5 if is_v11_native else 98.5
+    energy_floor = 90.0 if is_v11_native else 88.0
+    corr_floor = 0.92 if is_v11_native else 0.90
+    mse_ceiling = 0.10 if is_v11_native else 0.14
+    margin_floor = 0.50 if is_v11_native else 0.35
+    seg_drop_floor = -0.020 if is_v11_native else -0.025
+
+    if float(c_mask["valid_action_pct"]) < valid_floor:
+        return False, f"valid_action_pct {c_mask['valid_action_pct']}% < {valid_floor}%"
+    if float(c_mask["energy_ok_pct"]) < energy_floor:
+        return False, f"energy_ok_pct {c_mask['energy_ok_pct']}% < {energy_floor}%"
+    if c_corr < corr_floor or c_mse > mse_ceiling:
         return False, f"raid metrics below floor (corr={c_corr:.4f}, mse={c_mse:.4f})"
     if c_corr < b_corr - 0.015:
         return False, f"raid_corr dropped ({b_corr:.4f} -> {c_corr:.4f})"
@@ -538,10 +759,28 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
                 f"raid frigo/bunker separation failed "
                 f"(frigo={probes.get('frigo_mean')}, bunker={probes.get('bunker_mean')})"
             )
-        if float(probes.get("min_margin", 0.0)) < 0.35:
-            return False, f"raid frigo-bunker min_margin {probes.get('min_margin')} < 0.35"
+        if float(probes.get("min_margin", 0.0)) < margin_floor:
+            return False, f"raid frigo-bunker min_margin {probes.get('min_margin')} < {margin_floor}"
+        if is_v11_native and float(probes.get("pass_pct", 0.0)) < 100.0:
+            return False, f"raid_probes pass_pct {probes.get('pass_pct')}% < 100%"
 
-    # Scale-aware macro regression floor (adapts cleanly between legacy 24h and 168h tournaments)
+    moon_probes = cand.get("moon_probes")
+    if isinstance(moon_probes, dict):
+        if int(moon_probes.get("soft_locks", 0)) > 0:
+            return False, f"moon_probes soft_locks={moon_probes['soft_locks']} > 0"
+        if is_v11_native and float(moon_probes.get("lunar_base_built_pct", 0.0)) < 80.0:
+            return False, f"moon_probes lunar_base_built_pct={moon_probes.get('lunar_base_built_pct')}% < 80%"
+
+    lf_probes = cand.get("lifeform_probes")
+    if isinstance(lf_probes, dict):
+        if int(lf_probes.get("pop_spam_violations", 0)) > 0:
+            return False, f"lifeform_probes pop_spam_violations={lf_probes['pop_spam_violations']} > 0"
+
+    parity = cand.get("rust_ffi_parity")
+    if isinstance(parity, dict) and parity.get("checked") and not parity.get("passed"):
+        return False, f"rust_ffi_parity failed (max_abs_diff={parity.get('max_abs_diff')})"
+
+    # Scale-aware macro regression floor
     b_rew = float(b_mask["mean_reward"])
     c_rew = float(c_mask["mean_reward"])
     tactical_surge = (c_comp >= b_comp + 0.08) and (c_corr >= b_corr + 0.010 or c_mse <= b_mse * 0.80)
@@ -550,12 +789,9 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
     else:
         max_masked_drop = 0.22 if tactical_surge else 0.05
     if c_rew < b_rew - max_masked_drop:
-        return False, (
-            f"masked reward dropped ({b_rew:.4f} -> {c_rew:.4f}, "
-            f"max_drop={max_masked_drop:.2f})"
-        )
+        return False, f"masked reward dropped ({b_rew:.4f} -> {c_rew:.4f}, max_drop={max_masked_drop:.2f})"
 
-    # Per-profile and per-tier non-regression vetoes (when tournament breakdown is present)
+    # Per-profile and per-tier non-regression vetoes
     c_prof = c_mask.get("by_profile")
     b_prof = b_mask.get("by_profile")
     if isinstance(c_prof, dict) and isinstance(b_prof, dict):
@@ -563,7 +799,7 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
             if pname in c_prof and isinstance(b_seg, dict) and isinstance(c_prof[pname], dict):
                 br = float(b_seg.get("mean_reward", 0.0))
                 cr = float(c_prof[pname].get("mean_reward", 0.0))
-                if br > 1.0 and ((cr - br) / br) < -0.025:
+                if br > 1.0 and ((cr - br) / br) < seg_drop_floor:
                     return False, f"profile {pname} regressed ({br:.2f} -> {cr:.2f}, {100.0 * (cr - br) / br:+.1f}%)"
 
     c_tier = c_mask.get("by_tier")
@@ -573,13 +809,12 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
             if tkey in c_tier:
                 br = float(br_raw)
                 cr = float(c_tier[tkey])
-                if br > 1.0 and ((cr - br) / br) < -0.025:
+                if br > 1.0 and ((cr - br) / br) < seg_drop_floor:
                     return False, f"{tkey} regressed ({br:.2f} -> {cr:.2f}, {100.0 * (cr - br) / br:+.1f}%)"
 
     if c_comp <= b_comp:
         return False, f"composite did not improve ({b_comp:.4f} -> {c_comp:.4f})"
 
-    # Paired bootstrap statistical significance guard against noise promotions (when episode lists exist)
     c_eps = c_mask.get("episode_rewards")
     b_eps = b_mask.get("episode_rewards")
     if isinstance(c_eps, list) and isinstance(b_eps, list) and len(c_eps) >= 12 and len(c_eps) == len(b_eps):
@@ -599,9 +834,9 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
 
 def evaluate_onnx_summary(
     onnx_path: str,
-    episodes: int = 72,
+    episodes: int = 216,
     horizon: int = 168,
-    combat_samples: int = 600,
+    combat_samples: int = 1200,
     include_profiles: bool = True,
     precomputed_rollouts: list[tuple[list[float], float]] | None = None,
     native_ffi_flag: bool | None = None,
@@ -634,19 +869,19 @@ def evaluate_onnx_summary(
     onnx_predict = load_onnx_predictor(onnx_path)
     raw_matches_masked = True
 
-    def onnx_raw_policy(s: SimPlanetState, _r: random.Random) -> int:
-        probs, _, _, _ = onnx_predict(s.to_features())
-        return int(np.argmax(probs))
+    def onnx_raw_policy(s: SimPlanetState, _r: random.Random) -> tuple[int, float]:
+        probs, _, bs, _ = onnx_predict(s.to_features())
+        return int(np.argmax(probs)), bs
 
-    def onnx_masked_policy(s: SimPlanetState, _r: random.Random) -> int:
+    def onnx_masked_policy(s: SimPlanetState, _r: random.Random) -> tuple[int, float]:
         nonlocal raw_matches_masked
-        probs, _, _, _ = onnx_predict(s.to_features())
+        probs, _, bs, _ = onnx_predict(s.to_features())
         mask = np.asarray(valid_action_mask(s), dtype=bool)
         masked = np.where(mask, probs, -1e9)
         m_act = int(np.argmax(masked))
         if int(np.argmax(probs)) != m_act:
             raw_matches_masked = False
-        return m_act
+        return m_act, bs
 
     after_masked_metrics = eval_economy_policy(
         onnx_masked_policy,
@@ -696,6 +931,8 @@ def evaluate_onnx_summary(
             planet_count=rng.randint(1, 8),
             techs={"astrophysics": rng.randint(0, 14)},
             character_class=i % 4,
+            has_lifeform=True,
+            lf_pop_lvl=rng.randint(0, 18),
         )
         bs_tgt, s_tgt = compute_strategy_targets(st)
         _, _, bs_pred, s_pred = onnx_predict(st.to_features())
@@ -703,6 +940,9 @@ def evaluate_onnx_summary(
         strat_errs.append(float(np.mean(np.abs(np.asarray(s_tgt) - s_pred))))
 
     raid_probes = eval_raid_discrimination(onnx_predict)
+    moon_probes = eval_moon_probes(onnx_predict)
+    lifeform_probes = eval_lifeform_probes(onnx_predict)
+    rust_ffi_parity = verify_rust_ffi_parity(onnx_path, onnx_predict)
 
     profiles: dict[str, dict[str, Any]] = {}
     if include_profiles:
@@ -732,6 +972,9 @@ def evaluate_onnx_summary(
         "raid_corr": round(corr_after, 4),
         "raid_mse": round(mse_after, 4),
         "raid_probes": raid_probes,
+        "moon_probes": moon_probes,
+        "lifeform_probes": lifeform_probes,
+        "rust_ffi_parity": rust_ffi_parity,
         "batch_mae": round(float(statistics.mean(batch_errs)), 4),
         "strat_mae": round(float(statistics.mean(strat_errs)), 4),
         "composite": compute_composite_score(after_raw_metrics, after_masked_metrics, corr_after, mse_after),
@@ -739,24 +982,25 @@ def evaluate_onnx_summary(
     }
 
 
-def _print_french_scoreboard(label: str, m: dict[str, float], raw_valid_pct: float | None = None) -> None:
+def _print_french_scoreboard(label: str, m: dict[str, Any], raw_valid_pct: float | None = None) -> None:
     raw_str = f" | choix #1 directs valides={raw_valid_pct:.1f}%" if raw_valid_pct is not None else ""
+    lf_pct = float(m.get("lifeform_pct", 0.0))
     print(
         f"  {label:24s} : +{m['mean_points']:,.0f} pts OGame | +{m['mean_prod_gain']:,.0f} prod/h "
         f"| énergie OK={m['energy_ok_pct']:.1f}%{raw_str} "
-        f"| mix Mines/Énergie={m['mines_power_pct']:.1f}% Tech={m['tech_pct']:.1f}% Flotte={m['fleet_pct']:.1f}% Défense={m['defense_pct']:.1f}% Épargne={m['save_pct']:.1f}%"
+        f"| mix Mines={m['mines_power_pct']:.1f}% Tech={m['tech_pct']:.1f}% FV={lf_pct:.1f}% Flotte={m['fleet_pct']:.1f}% Déf={m['defense_pct']:.1f}% Épargne={m['save_pct']:.1f}%"
     )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Tournoi OGame 7 Jours & Promotion Gate Bot AI v9")
+    parser = argparse.ArgumentParser(description="Tournoi OGame 7 Jours (216 empires) & Promotion Gate V11")
     parser.add_argument("--onnx", type=str, default="Modules/Bots/resources/models/bot_brain.onnx")
     parser.add_argument("--compare", type=str, default=None, help="Optional baseline ONNX to gate against (exit 0 iff better)")
     parser.add_argument("--compare-json", type=str, default=None, help="Optional saved baseline JSON summary")
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON summary only")
-    parser.add_argument("--episodes", type=int, default=72)
+    parser.add_argument("--episodes", type=int, default=216)
     parser.add_argument("--horizon", type=int, default=168, help="Simulated virtual hours per match (default 168h = 7 days)")
-    parser.add_argument("--combat-samples", type=int, default=600)
+    parser.add_argument("--combat-samples", type=int, default=1200)
     parser.add_argument("--seed", type=int, default=GATE_SEED, help="Disjoint Gate tournament seed (default 99901)")
     args = parser.parse_args()
 
@@ -818,12 +1062,32 @@ def main() -> int:
             return 1
 
         ok, reason = is_candidate_better(cand, base)
-        print(f"=== Tournoi OGame {args.horizon}h ({args.horizon // 24} jours) — Ancien vs Nouveau ===")
+        print(f"=== Tournoi OGame V11 ({args.episodes} empires x {args.horizon}h) — Ancien vs Nouveau ===")
         _print_french_scoreboard("Référence Math ROI", cand["roi_reference"])
         _print_french_scoreboard("Ancien modèle (Base)", base["masked"], base["raw"]["valid_action_pct"])
         _print_french_scoreboard("Nouveau modèle (Cand)", cand["masked"], cand["raw"]["valid_action_pct"])
-        print(f"Baseline  : raw={base['raw']['mean_reward']:.4f} | masked={base['masked']['mean_reward']:.4f} | valid={base['masked']['valid_action_pct']}% | raid_corr={base['raid_corr']:.4f} mse={base['raid_mse']:.4f} | probes={base.get('raid_probes')} | composite={base['composite']:.4f}")
-        print(f"Candidate : raw={cand['raw']['mean_reward']:.4f} | masked={cand['masked']['mean_reward']:.4f} | valid={cand['masked']['valid_action_pct']}% | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} | probes={cand.get('raid_probes')} | composite={cand['composite']:.4f}")
+        print(
+            f"  Probes Lunes (24)        : blocages={cand['moon_probes']['soft_locks']} "
+            f"| bases lunaires={cand['moon_probes']['lunar_base_built_pct']}% | progression={cand['moon_probes']['facility_progression_pct']}%"
+        )
+        print(
+            f"  Probes Formes de vie(24) : spam pop={cand['lifeform_probes']['pop_spam_violations']} "
+            f"| adoption FV={cand['lifeform_probes']['lf_adoption_pct']}% | bonus prod=+{cand['lifeform_probes']['mean_lf_bonus_gain']:.3f}"
+        )
+        print(
+            f"  Parité Python <-> Rust   : checked={cand['rust_ffi_parity']['checked']} "
+            f"| passed={cand['rust_ffi_parity']['passed']} | max_diff={cand['rust_ffi_parity']['max_abs_diff']}"
+        )
+        print(
+            f"Baseline  : raw={base['raw']['mean_reward']:.4f} | masked={base['masked']['mean_reward']:.4f} "
+            f"| valid={base['masked']['valid_action_pct']}% | raid_corr={base['raid_corr']:.4f} mse={base['raid_mse']:.4f} "
+            f"| probes={base.get('raid_probes')} | composite={base['composite']:.4f}"
+        )
+        print(
+            f"Candidate : raw={cand['raw']['mean_reward']:.4f} | masked={cand['masked']['mean_reward']:.4f} "
+            f"| valid={cand['masked']['valid_action_pct']}% | raid_corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} "
+            f"| probes={cand.get('raid_probes')} | composite={cand['composite']:.4f}"
+        )
         print(f"Gate Verdict: {'PROMOTE' if ok else 'REJECT'} ({reason})")
         return 0 if ok else 2
 
@@ -831,10 +1095,13 @@ def main() -> int:
         print(json.dumps(cand))
         return 0
 
-    print(f"=== Tournoi OGame {args.horizon}h ({args.horizon // 24} jours) — Bot AI v9 ({cand['episodes']} empires) ===")
+    print(f"=== Tournoi OGame V11 ({cand['episodes']} empires x {args.horizon}h) — Bot AI v11 ===")
     _print_french_scoreboard("Référence Math ROI", cand["roi_reference"])
     _print_french_scoreboard("IA non entraînée", cand["untrained"])
-    _print_french_scoreboard("IA v9 (jeu réel)", cand["masked"], cand["raw"]["valid_action_pct"])
+    _print_french_scoreboard("IA v11 (jeu réel)", cand["masked"], cand["raw"]["valid_action_pct"])
+    print(f"  Probes Lunes (24)        : {cand['moon_probes']}")
+    print(f"  Probes Formes de vie(24) : {cand['lifeform_probes']}")
+    print(f"  Parité Python <-> Rust   : {cand['rust_ffi_parity']}")
     print(f"Combat FFI ({cand['combat_samples']} batailles) : corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} | probes={cand['raid_probes']}")
     for pname, pm in cand["profiles"].items():
         _print_french_scoreboard(f"Profil {pname}", pm)

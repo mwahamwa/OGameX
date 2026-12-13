@@ -1,9 +1,9 @@
 {
-  "schema_version": 9,
-  "model_version": "v9",
-  "base_feature_dim": 72,
-  "macro_action_dim": 48,
-  "feature_dim": 168,
+  "schema_version": 11,
+  "model_version": "v11",
+  "base_feature_dim": 84,
+  "macro_action_dim": 55,
+  "feature_dim": 194,
   "strategy_dim": 4,
   "tactical_indices": [18, 27, 28, 29, 30, 31, 43, 44, 45, 47, 58, 59, 60, 67, 68, 69, 70, 71],
   "layouts": [
@@ -84,7 +84,19 @@
     {"idx": 68, "name": "raid_heavy_def_ratio", "min": 0.0, "max": 1.0},
     {"idx": 69, "name": "raid_target_cap_ratio", "min": 0.0, "max": 1.0},
     {"idx": 70, "name": "raid_fuel_cost_log", "min": 0.0, "max": 1.5},
-    {"idx": 71, "name": "raid_distance_norm", "min": 0.0, "max": 1.5}
+    {"idx": 71, "name": "raid_distance_norm", "min": 0.0, "max": 1.5},
+    {"idx": 72, "name": "has_lifeform", "min": 0.0, "max": 1.0},
+    {"idx": 73, "name": "lf_unlocked_slots_norm", "min": 0.0, "max": 1.0},
+    {"idx": 74, "name": "lf_pop_bottleneck", "min": 0.0, "max": 1.0},
+    {"idx": 75, "name": "lf_metal_bonus", "min": 0.0, "max": 2.0},
+    {"idx": 76, "name": "lf_crystal_bonus", "min": 0.0, "max": 2.0},
+    {"idx": 77, "name": "lf_deut_bonus", "min": 0.0, "max": 2.0},
+    {"idx": 78, "name": "lf_combat_exp_bonus", "min": 0.0, "max": 2.0},
+    {"idx": 79, "name": "lf_best_roi_vs_mine_norm", "min": 0.0, "max": 1.5},
+    {"idx": 80, "name": "lunar_base_norm", "min": 0.0, "max": 1.5},
+    {"idx": 81, "name": "sensor_phalanx_norm", "min": 0.0, "max": 1.5},
+    {"idx": 82, "name": "jump_gate_norm", "min": 0.0, "max": 1.5},
+    {"idx": 83, "name": "empire_moon_count_norm", "min": 0.0, "max": 1.5}
   ],
   "macro_actions": [
     "build_building:metal_mine",
@@ -134,6 +146,13 @@
     "build_unit:gauss_cannon",
     "build_unit:plasma_turret",
     "build_unit:colony_ship",
-    "strategic:save_resources"
+    "strategic:save_resources",
+    "lifeform:unlock_pop",
+    "lifeform:econ_building",
+    "lifeform:tech_econ",
+    "lifeform:tech_fleet",
+    "build_building:lunar_base",
+    "build_building:sensor_phalanx",
+    "build_building:jump_gate"
   ]
 }
