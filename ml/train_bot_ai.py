@@ -372,10 +372,10 @@ def export_onnx(model: BotBrainNetV4, output_path: str) -> None:
 
 
 def infer_bc_legal_mask(feats: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-    """Use exact embedded 48D legal_mask when present (v9 168D), falling back to base-feature mask otherwise."""
+    """Use exact embedded legal_mask when present (168/184/194D), falling back to base-feature mask without CPU sync."""
     legal_in = feats[:, BASE_FEATURE_DIM : BASE_FEATURE_DIM + MACRO_ACTION_DIM]
     has_embedded = legal_in.sum(dim=1) > 0.5
-    if bool(has_embedded.all().item()):
+    if feats.device.type == "cpu" and bool(has_embedded.all().item()):
         mask = legal_in > 0.5
         mask.scatter_(1, targets.unsqueeze(1), True)
         return mask
@@ -485,14 +485,17 @@ def compute_masked_bc_loss(
     b_aux: torch.Tensor,
     b_w: torch.Tensor,
     use_bf16: bool = False,
+    precomputed_mask: torch.Tensor | None = None,
+    forward_fn: Any = None,
 ) -> torch.Tensor:
-    """Compute v9 Action-Aware Masked-Logit Cross-Entropy + AWR weighting (regularizing legal logits only)."""
+    """Compute Action-Aware Masked-Logit Cross-Entropy + AWR weighting (regularizing legal logits only)."""
+    fwd = forward_fn if forward_fn is not None else model
     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-        logits_raw, _, pred_bs_raw, pred_st_raw = model(bx)
+        logits_raw, _, pred_bs_raw, pred_st_raw = fwd(bx)
     logits = logits_raw.float()
     pred_bs = pred_bs_raw.float()
     pred_st = pred_st_raw.float()
-    bc_mask = infer_bc_legal_mask(bx, by)
+    bc_mask = precomputed_mask if precomputed_mask is not None else infer_bc_legal_mask(bx, by)
     masked_logits = logits.masked_fill(~bc_mask, -1e9)
     ce_per = F.cross_entropy(masked_logits, by, reduction="none")
     ce_loss = (ce_per * b_w).sum() / b_w.sum().clamp(min=1.0)
@@ -586,15 +589,35 @@ def _configure_cuda_perf(device: torch.device) -> None:
             torch.set_float32_matmul_precision("high")
 
 
-def _try_compile_forward_with_value(model: BotBrainNetV4, device: torch.device) -> Any:
-    """Compile only `model.forward_with_value` for PPO without mutating `model` for ONNX export."""
+def _try_compile_fn(fn: Any, device: torch.device) -> Any:
+    """Compile a forward callable on CUDA without mutating `nn.Module` state for clean ONNX export."""
     if device.type != "cuda" or not hasattr(torch, "compile"):
-        return model.forward_with_value
+        return fn
     try:
-        return torch.compile(model.forward_with_value, mode="default")
+        return torch.compile(fn, mode="default")
     except Exception as exc:
         print(f"[BotAI] torch.compile fallback to eager ({exc})")
-        return model.forward_with_value
+        return fn
+
+
+def _try_compile_forward_with_value(model: BotBrainNetV4, device: torch.device) -> Any:
+    """Compile only `model.forward_with_value` for PPO without mutating `model` for ONNX export."""
+    return _try_compile_fn(model.forward_with_value, device)
+
+
+def _make_adamw(
+    params: Any,
+    lr: float,
+    weight_decay: float,
+    device: torch.device,
+) -> torch.optim.AdamW:
+    """Use fused CUDA AdamW when available to eliminate per-parameter optimizer kernel launch overhead."""
+    if device.type == "cuda":
+        try:
+            return torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay, fused=True)
+        except (TypeError, RuntimeError):
+            pass
+    return torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
 
 
 def _eval_ema_macro_score(
@@ -805,11 +828,15 @@ def warmup_critic(
     vec_env = TorchOGameVecEnv.random_curriculum(min(8192, batch_envs), device=device, generator=gen)
     obs_buf: list[torch.Tensor] = []
     rew_buf: list[torch.Tensor] = []
+    use_bf16 = _supports_bf16_autocast(device)
     model.eval()
     with torch.no_grad():
         for _ in range(horizon):
             feats_t, masks_t, _, _, step_ctx = vec_env.observe_step(include_strategy_targets=False)
-            logits, _, pred_bs, _ = model(feats_t)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                logits_r, _, pred_bs_r, _ = model(feats_t)
+            logits = logits_r.float()
+            pred_bs = pred_bs_r.float()
             acts = torch.distributions.Categorical(
                 logits=logits.masked_fill(~masks_t, -1e9), validate_args=False
             ).sample()
@@ -818,9 +845,9 @@ def warmup_critic(
         term_obs = vec_env.to_features()
 
     w_obs = torch.cat(obs_buf, dim=0)
-    critic_opt = torch.optim.AdamW(list(model.value_head.parameters()), lr=lr, weight_decay=1e-4)
+    critic_opt = _make_adamw(list(model.value_head.parameters()), lr=lr, weight_decay=1e-4, device=device)
     n_w = w_obs.size(0)
-    mb = min(16384, n_w)
+    mb = min(32768 if device.type == "cuda" else 16384, n_w)
 
     # 2-stage iterative bootstrap so value_head converges to true infinite-horizon gamma=0.985 returns
     stage_epochs = [max(1, epochs // 2), max(1, epochs - epochs // 2)]
@@ -975,11 +1002,14 @@ def collect_expert_iteration_data(
     st_steps: list[torch.Tensor] = []
     total_rew = torch.zeros(b_env.batch_size, dtype=torch.float32, device=device)
 
+    use_bf16 = _supports_bf16_autocast(device)
     for step_idx in range(horizon):
         feats_t, masks_t, bs_tgt_t, st_tgt_t, step_ctx = b_env.observe_step(include_strategy_targets=True)
         assert bs_tgt_t is not None and st_tgt_t is not None
 
-        logits, _, _, _ = model(feats_t)
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+            logits_r, _, _, _ = model(feats_t)
+        logits = logits_r.float()
         masked_logits = logits.masked_fill(~masks_t, -1e9)
         greedy_acts = masked_logits.argmax(dim=1)
         sampled_acts = torch.distributions.Categorical(
@@ -1124,18 +1154,24 @@ def resolve_gpu_schedule(
 
     if device.type == "cuda":
         vram_gb = torch.cuda.get_device_properties(device).total_memory / (1024 ** 3)
+        bf16_ok = _supports_bf16_autocast(device)
         if vram_gb >= 38.0:
             batch = 65536
             eff_eps = max(48, round(req_eps * 4096 / batch * 2.4))
             return batch, eff_eps, 131072, 8192, 4096
         if vram_gb >= 20.0:
-            batch = 32768
-            eff_eps = max(48, round(req_eps * 4096 / batch * 1.9))
-            return batch, eff_eps, 65536, 4096, 2048
+            batch = 49152 if bf16_ok else 32768
+            mb = 98304 if bf16_ok else 65536
+            eff_eps = max(48, round(req_eps * 4096 / batch * (2.6 if bf16_ok else 1.9)))
+            return batch, eff_eps, mb, 8192 if bf16_ok else 4096, 4096 if bf16_ok else 2048
         if vram_gb >= 14.0:
-            batch = 16384
-            eff_eps = max(48, round(req_eps * 4096 / batch * 1.9))
-            return batch, eff_eps, 32768, 4096, 2048
+            if bf16_ok:
+                batch = 49152
+                eff_eps = max(48, round(req_eps * 4096 / batch * 2.6))
+                return batch, eff_eps, 98304, 8192, 4096
+            batch = 32768
+            eff_eps = max(48, round(req_eps * 4096 / batch * 2.1))
+            return batch, eff_eps, 65536, 4096, 2048
         if vram_gb >= 8.0:
             batch = 16384
             eff_eps = max(35, round(req_eps * 4096 / batch * 1.15))
@@ -1219,13 +1255,16 @@ def train_and_export(args: argparse.Namespace) -> None:
         except Exception as exc:
             print(f"[BotAI {ver}] Warm-start skipped ({exc}); using fresh random initialization.")
     ref_model: BotBrainNetV4 | None = None
+    ref_forward: Any = None
     if warm_started:
         ref_model = BotBrainNetV4(hidden_dim=args.hidden_dim, num_blocks=args.num_blocks).to(device)
         ref_model.load_state_dict(model.state_dict(), strict=True)
         ref_model.eval()
         for p in ref_model.parameters():
             p.requires_grad_(False)
+        ref_forward = _try_compile_fn(ref_model.forward, device)
     ppo_forward_with_value = _try_compile_forward_with_value(model, device)
+    compiled_macro_forward = _try_compile_fn(model.forward, device)
     total_params = sum(p.numel() for p in model.parameters())
     print(
         f"[BotAI {ver}] Model params: {total_params:,} (hidden={args.hidden_dim}, blocks={args.num_blocks}, "
@@ -1327,11 +1366,12 @@ def train_and_export(args: argparse.Namespace) -> None:
             macro_data: list[tuple[Any, ...]] = (real_macro * 3) + base_synth_rows
             bc_epochs_pass = args.bc_epochs
             mx, my, m_bs, m_st, m_aux, m_w = _pack_macro_tensors(macro_data, device)
+            m_mask = infer_bc_legal_mask(mx, my)
             n_bc = mx.shape[0]
             bc_steps = max(1, (n_bc + bc_batch - 1) // bc_batch)
             bc_lr = pass_lr * (1.8 if bc_batch >= 4096 else 1.0)
 
-            macro_opt = torch.optim.AdamW(macro_params, lr=bc_lr, weight_decay=1e-4)
+            macro_opt = _make_adamw(macro_params, lr=bc_lr, weight_decay=1e-4, device=device)
             bc_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
                 macro_opt, T_max=max(1, bc_epochs_pass), eta_min=bc_lr * 0.1
             )
@@ -1341,22 +1381,31 @@ def train_and_export(args: argparse.Namespace) -> None:
                     print(f"[BotAI {ver}] Budget cap reached during Stage A1 (Pass {pass_idx}), stopping early.")
                     break
                 model.train()
-                total_loss = 0.0
+                total_loss_t = torch.zeros((), dtype=torch.float32, device=device)
                 perm_bc = torch.randperm(n_bc, device=device)
                 for start in range(0, n_bc, bc_batch):
                     idx = perm_bc[start : start + bc_batch]
                     loss = compute_masked_bc_loss(
-                        model, mx[idx], my[idx], m_bs[idx], m_st[idx], m_aux[idx], m_w[idx], use_bf16=use_bf16
+                        model,
+                        mx[idx],
+                        my[idx],
+                        m_bs[idx],
+                        m_st[idx],
+                        m_aux[idx],
+                        m_w[idx],
+                        use_bf16=use_bf16,
+                        precomputed_mask=m_mask[idx],
+                        forward_fn=compiled_macro_forward,
                     )
                     macro_opt.zero_grad(set_to_none=True)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(macro_params, 2.0)
                     macro_opt.step()
-                    total_loss += float(loss.item())
+                    total_loss_t += loss.detach()
                 bc_sched.step()
                 if (epoch + 1) % max(1, bc_epochs_pass // 4) == 0:
-                    print(f"  [Pass {pass_idx} BC {epoch + 1}/{bc_epochs_pass}] loss={total_loss / bc_steps:.4f}")
-            del mx, my, m_bs, m_st, m_aux, m_w
+                    print(f"  [Pass {pass_idx} BC {epoch + 1}/{bc_epochs_pass}] loss={float(total_loss_t.item()) / bc_steps:.4f}")
+            del mx, my, m_bs, m_st, m_aux, m_w, m_mask
 
             ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
             bc_val_r, bc_tech = evaluate_vec_rollout_score(model, device)
@@ -1437,6 +1486,7 @@ def train_and_export(args: argparse.Namespace) -> None:
 
         rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w = replay_tensors
         n_rep = rep_x.shape[0]
+        rep_mask = infer_bc_legal_mask(rep_x, rep_y) if n_rep > 0 else torch.empty((0, MACRO_ACTION_DIM), dtype=torch.bool, device=device)
 
         # Stage A2: Tactical Raid ResNet Tower (+ fresh FFI rollouts per pass & holdout validation)
         if pass_idx == 1:
@@ -1463,7 +1513,7 @@ def train_and_export(args: argparse.Namespace) -> None:
         n_raid = rx.shape[0]
         raid_steps = max(1, (n_raid + raid_batch - 1) // raid_batch)
         raid_lr = pass_lr * (0.45 if raid_warm_started else (1.5 if raid_batch >= 2048 else 1.0))
-        raid_opt = torch.optim.AdamW(raid_params, lr=raid_lr, weight_decay=1e-4)
+        raid_opt = _make_adamw(raid_params, lr=raid_lr, weight_decay=1e-4, device=device)
         raid_sched = torch.optim.lr_scheduler.CosineAnnealingLR(raid_opt, T_max=max(1, raid_epochs_pass), eta_min=raid_lr * 0.1)
 
         for epoch in range(raid_epochs_pass):
@@ -1471,21 +1521,21 @@ def train_and_export(args: argparse.Namespace) -> None:
                 print(f"[BotAI {ver}] Budget cap reached during Stage A2 (Pass {pass_idx}), stopping early.")
                 break
             model.train()
-            total_loss = 0.0
+            total_loss_t = torch.zeros((), dtype=torch.float32, device=device)
             perm_r = torch.randperm(n_raid, device=device)
             for start in range(0, n_raid, raid_batch):
                 idx = perm_r[start : start + raid_batch]
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    _, r_pred_raw, _, _ = model(rx[idx])
+                    _, r_pred_raw, _, _ = compiled_macro_forward(rx[idx])
                 loss = _compute_raid_loss(r_pred_raw.float(), ry[idx])
                 raid_opt.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(raid_params, 2.0)
                 raid_opt.step()
-                total_loss += float(loss.item())
+                total_loss_t += loss.detach()
             raid_sched.step()
             if (epoch + 1) % max(1, raid_epochs_pass // 4) == 0:
-                print(f"  [Pass {pass_idx} Raid {epoch + 1}/{raid_epochs_pass}] mse={total_loss / raid_steps:.4f}")
+                print(f"  [Pass {pass_idx} Raid {epoch + 1}/{raid_epochs_pass}] mse={float(total_loss_t.item()) / raid_steps:.4f}")
         del rx, ry
 
         raid_val_mse = eval_raid_mse(model, raid_val, device)
@@ -1498,26 +1548,23 @@ def train_and_export(args: argparse.Namespace) -> None:
             }
         print(f"  [Pass {pass_idx} Raid Holdout] val_mse={raid_val_mse:.4f} | best_val_mse={best_raid_mse:.4f}")
 
-        # Stage B: GPU-Vectorized Masked PPO-clip + GAE optimization (decoupled Actor & Critic optimizers)
+        # Stage B: GPU-Vectorized Masked PPO-clip + GAE optimization (single fused AdamW with decoupled LR param groups)
         ppo_batch_scale = min(1.8 if warm_started else 2.8, math.sqrt(max(1.0, rl_mb_size / 8192.0)))
         ppo_lr = args.lr * (0.18 if pass_idx == 1 else (0.11 if pass_idx == 2 else (0.06 if pass_idx == 3 else 0.035))) * ppo_batch_scale
-        ppo_opt = torch.optim.AdamW(macro_core_params, lr=ppo_lr, weight_decay=1e-4)
-        ppo_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+        ppo_opt = _make_adamw(
+            [
+                {"params": macro_core_params, "lr": ppo_lr},
+                {"params": critic_params, "lr": ppo_lr * 3.0},
+                {"params": strat_params, "lr": ppo_lr},
+            ],
+            lr=ppo_lr,
+            weight_decay=1e-4,
+            device=device,
+        )
+        t_max_ep = max(1, rl_episodes_pass)
+        ppo_sched = torch.optim.lr_scheduler.LambdaLR(
             ppo_opt,
-            T_max=max(1, rl_episodes_pass),
-            eta_min=ppo_lr * 0.15,
-        )
-        critic_opt = torch.optim.AdamW(critic_params, lr=ppo_lr * 3.0, weight_decay=1e-4)
-        critic_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-            critic_opt,
-            T_max=max(1, rl_episodes_pass),
-            eta_min=ppo_lr * 0.45,
-        )
-        strat_opt = torch.optim.AdamW(strat_params, lr=ppo_lr, weight_decay=1e-4)
-        strat_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-            strat_opt,
-            T_max=max(1, rl_episodes_pass),
-            eta_min=ppo_lr * 0.15,
+            lr_lambda=lambda ep, tm=t_max_ep: 0.15 + 0.85 * 0.5 * (1.0 + math.cos(math.pi * min(ep, tm) / tm)),
         )
         vec_gen = torch.Generator(device=device)
         vec_gen.manual_seed(args.seed + pass_idx * 10007)
@@ -1658,7 +1705,7 @@ def train_and_export(args: argparse.Namespace) -> None:
                     if ref_model is not None and kl_coef > 0.0:
                         with torch.no_grad():
                             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                                ref_logits_mb, _, _, _ = ref_model(b_obs[idx])
+                                ref_logits_mb, _, _, _ = ref_forward(b_obs[idx])
                             ref_lp = F.log_softmax(ref_logits_mb.float().masked_fill(inv_mask, -1e9), dim=-1)
                             ref_p = ref_lp.exp()
                         kl_loss = (ref_p * torch.where(ref_p > 0.0, ref_lp - log_probs, 0.0)).sum(dim=-1).mean()
@@ -1682,22 +1729,18 @@ def train_and_export(args: argparse.Namespace) -> None:
                             rep_aux[r_idx],
                             rep_w[r_idx],
                             use_bf16=use_bf16,
+                            precomputed_mask=rep_mask[r_idx],
+                            forward_fn=compiled_macro_forward,
                         )
 
                     ppo_opt.zero_grad(set_to_none=True)
-                    critic_opt.zero_grad(set_to_none=True)
-                    strat_opt.zero_grad(set_to_none=True)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(macro_core_params, 1.0)
                     torch.nn.utils.clip_grad_norm_(critic_params, 1.0)
                     torch.nn.utils.clip_grad_norm_(strat_params, 1.0)
                     ppo_opt.step()
-                    critic_opt.step()
-                    strat_opt.step()
 
             ppo_sched.step()
-            critic_sched.step()
-            strat_sched.step()
             _update_ema_state(ema_macro_state, model, decay=0.88)
 
             evaluated_last = ((rl_ep + 1) % eval_interval == 0) or (rl_ep == rl_episodes_pass - 1)
@@ -1760,11 +1803,12 @@ def train_and_export(args: argparse.Namespace) -> None:
                     ref_model.eval()
                     for p in ref_model.parameters():
                         p.requires_grad_(False)
+                    ref_forward = _try_compile_fn(ref_model.forward, device)
                 ref_model.load_state_dict(best_gate_macro_state, strict=False)
                 gate_tag = f" [BEST GATE: {pick_name}]"
             scores_str = " | ".join(f"{n}={sc:.4f}" for n, _, sc in scored)
             print(f"[Pass {pass_idx} Gate-{gate_eps}] {scores_str}{gate_tag}")
-        del rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w
+        del rep_x, rep_y, rep_bs, rep_st, rep_aux, rep_w, rep_mask
 
     final_macro_state = best_gate_macro_state if best_gate_macro_state is not None else best_macro_state
     model.load_state_dict({**final_macro_state, **best_raid_state})

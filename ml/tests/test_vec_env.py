@@ -301,8 +301,8 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
             auto_cuda = resolve_gpu_schedule(torch.device("cuda"), 0, 200)
             self.assertGreaterEqual(auto_cuda[0], 16384)
             self.assertGreaterEqual(auto_cuda[2], 32768)
-            self.assertEqual(auto_cuda[3], 4096)
-            self.assertEqual(auto_cuda[4], 2048)
+            self.assertGreaterEqual(auto_cuda[3], 4096)
+            self.assertGreaterEqual(auto_cuda[4], 2048)
 
     def test_tactical_21_features_and_storage_shaping_penalize_early_storage(self) -> None:
         from ogame_sim import FEATURE_DIM
@@ -626,16 +626,29 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         self.assertEqual(dag_tensors[0].device.type, device.type)
         self.assertLessEqual(dag_tensors[0].shape[0], 128)
 
-        # 3. 16GB T4 vs 24GB L4 vs 40GB+ A100/H100 schedule tier split
+        # 3. 16GB FP32 T4 vs 16GB BF16 RTX 5060 Ti vs 24GB L4 vs 40GB+ A100/H100 schedule tier split
         if torch.cuda.is_available():
-            with patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=15 * 1024**3)):
+            with (
+                patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=15 * 1024**3)),
+                patch("train_bot_ai._supports_bf16_autocast", return_value=False),
+            ):
                 t4 = resolve_gpu_schedule(torch.device("cuda"), 0, 280)
-            self.assertEqual(t4[0], 16384)
-            self.assertEqual(t4[2], 32768)
-            with patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=23 * 1024**3)):
+            self.assertEqual(t4[0], 32768)
+            self.assertEqual(t4[2], 65536)
+            with (
+                patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=16 * 1024**3)),
+                patch("train_bot_ai._supports_bf16_autocast", return_value=True),
+            ):
+                rtx16 = resolve_gpu_schedule(torch.device("cuda"), 0, 280)
+            self.assertEqual(rtx16[0], 49152)
+            self.assertEqual(rtx16[2], 98304)
+            with (
+                patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=23 * 1024**3)),
+                patch("train_bot_ai._supports_bf16_autocast", return_value=True),
+            ):
                 l4 = resolve_gpu_schedule(torch.device("cuda"), 0, 280)
-            self.assertEqual(l4[0], 32768)
-            self.assertEqual(l4[2], 65536)
+            self.assertEqual(l4[0], 49152)
+            self.assertEqual(l4[2], 98304)
             with patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=40 * 1024**3)):
                 a100 = resolve_gpu_schedule(torch.device("cuda"), 0, 280)
             self.assertEqual(a100[0], 65536)
