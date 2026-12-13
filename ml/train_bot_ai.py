@@ -27,6 +27,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from battle_ffi import BattleEngineFfi
+from bot_ai_schema import (
+    SCHEMA_TACTICAL_INDICES,
+    SUPPORTED_FEATURE_DIMS,
+    project_features,
+    resolve_layout,
+)
 from ogame_sim import (
     BASE_FEATURE_DIM,
     FEATURE_DIM,
@@ -39,6 +45,10 @@ from ogame_sim import (
     valid_action_mask,
 )
 from ogame_vec_env import TorchOGameVecEnv
+
+# Disjoint internal validation seeds (NEVER reuse benchmark_ai.py GATE_SEED=99901)
+VAL_SEED = 20261
+VAL_SLICE_SEED = 20269
 
 
 class ResBlock(nn.Module):
@@ -72,10 +82,19 @@ class ZeroInitResBlock(nn.Module):
 class BotBrainNetV5(nn.Module):
     """Action-Aware 168D Multi-Head Empire Brain (v9) exporting 4 pure tract-onnx-safe ONNX outputs."""
 
-    def __init__(self, hidden_dim: int = 256, num_blocks: int = 3) -> None:
+    def __init__(
+        self,
+        hidden_dim: int = 256,
+        num_blocks: int = 3,
+        base_feature_dim: int = BASE_FEATURE_DIM,
+        macro_action_dim: int = MACRO_ACTION_DIM,
+    ) -> None:
         super().__init__()
+        self.base_feature_dim = int(base_feature_dim)
+        self.macro_action_dim = int(macro_action_dim)
+        self.feature_dim = self.base_feature_dim + 2 * self.macro_action_dim
         self.macro_stem = nn.Sequential(
-            nn.Linear(FEATURE_DIM, hidden_dim),
+            nn.Linear(self.feature_dim, hidden_dim),
             nn.SiLU(),
         )
         self.macro_blocks = nn.Sequential(*[ResBlock(hidden_dim) for _ in range(num_blocks)])
@@ -84,18 +103,18 @@ class BotBrainNetV5(nn.Module):
         self.macro_head = nn.Sequential(
             nn.Linear(hidden_dim, head_hid),
             nn.SiLU(),
-            nn.Linear(head_hid, MACRO_ACTION_DIM),
+            nn.Linear(head_hid, self.macro_action_dim),
         )
         # Bilinear per-action gates: state-conditioned valuation of each action's readiness & legality
         self.readiness_gate_head = nn.Sequential(
             nn.Linear(hidden_dim, head_hid),
             nn.SiLU(),
-            nn.Linear(head_hid, MACRO_ACTION_DIM),
+            nn.Linear(head_hid, self.macro_action_dim),
         )
         self.legal_gate_head = nn.Sequential(
             nn.Linear(hidden_dim, head_hid),
             nn.SiLU(),
-            nn.Linear(head_hid, MACRO_ACTION_DIM),
+            nn.Linear(head_hid, self.macro_action_dim),
         )
         self.batch_scale_head = nn.Sequential(
             nn.Linear(hidden_dim, 64),
@@ -112,7 +131,7 @@ class BotBrainNetV5(nn.Module):
         # Decoupled Action-Aware Value Critic used only during PPO training (never exported to ONNX)
         critic_dim = min(256, max(64, hidden_dim))
         self.value_head = nn.Sequential(
-            nn.Linear(FEATURE_DIM, critic_dim),
+            nn.Linear(self.feature_dim, critic_dim),
             nn.SiLU(),
             ResBlock(critic_dim),
             ResBlock(critic_dim),
@@ -142,8 +161,8 @@ class BotBrainNetV5(nn.Module):
         )
 
     def _score_actions(self, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
-        legal = x[:, BASE_FEATURE_DIM : BASE_FEATURE_DIM + MACRO_ACTION_DIM]
-        readiness = x[:, BASE_FEATURE_DIM + MACRO_ACTION_DIM : FEATURE_DIM]
+        legal = x[:, self.base_feature_dim : self.base_feature_dim + self.macro_action_dim]
+        readiness = x[:, self.base_feature_dim + self.macro_action_dim : self.feature_dim]
         raw_logits = (
             self.macro_head(h)
             + self.readiness_gate_head(h) * readiness
@@ -205,7 +224,7 @@ def _resolve_bot_ai_version() -> str:
                     return match.group(1)
         except OSError:
             pass
-    return "v8"
+    return "v9"
 
 
 BOT_AI_VERSION = _resolve_bot_ai_version()
@@ -234,13 +253,16 @@ def load_exported_dataset(
             feats = [float(v) for v in row.get("features", [])]
             kind = row.get("kind")
             if len(feats) == 64:
-                feats.extend([0.5] + [0.0] * (BASE_FEATURE_DIM - 65))
+                feats = project_features(feats, 72)
             if kind == "raid":
-                if len(feats) == BASE_FEATURE_DIM:
-                    feats.extend([0.0] * (FEATURE_DIM - BASE_FEATURE_DIM))
+                if len(feats) in SUPPORTED_FEATURE_DIMS:
+                    feats = project_features(feats, FEATURE_DIM)
             elif len(feats) == BASE_FEATURE_DIM:
-                # Skip legacy 72D macro rows that lack live legal_mask & action_readiness (avoids poisoning 168D v9)
+                # Skip legacy 72D macro rows that lack live legal_mask & action_readiness (avoids poisoning action-aware models)
                 continue
+            elif len(feats) in SUPPORTED_FEATURE_DIMS and len(feats) != FEATURE_DIM:
+                # Losslessly project older action-aware vectors (e.g., 168D -> 184D/194D) across schema upgrades
+                feats = project_features(feats, FEATURE_DIM, target_action_dim=MACRO_ACTION_DIM)
             if len(feats) != FEATURE_DIM:
                 continue
             if kind == "macro":
@@ -578,12 +600,86 @@ def _load_compatible_state_dict(
     model: BotBrainNetV4,
     loaded_sd: dict[str, torch.Tensor],
 ) -> tuple[int, int]:
-    """Load all shape-compatible weights (enables seamless v7 -> v8 warm-start with zero-init extensions)."""
+    """Load all shape-compatible weights (enables seamless warm-start with zero-init extensions)."""
     cur_sd = model.state_dict()
     matched: dict[str, torch.Tensor] = {}
     for k, v in loaded_sd.items():
         if k in cur_sd and cur_sd[k].shape == v.shape:
             matched[k] = v
+    model.load_state_dict(matched, strict=False)
+    return len(matched), len(cur_sd)
+
+
+def expand_state_dict_for_schema(
+    model: BotBrainNetV4,
+    loaded_sd: dict[str, torch.Tensor],
+) -> tuple[int, int]:
+    """Losslessly transfer an older action-aware checkpoint (e.g. 168D/48 -> 184D/52 or 194D/55).
+
+    Copies all shared ResBlocks/Raid weights verbatim and slice-copies base, legal_mask, and readiness
+    columns/rows into zero-initialized expanded stem, value critic, and action heads.
+    """
+    cur_sd = model.state_dict()
+    src_stem = loaded_sd.get("macro_stem.0.weight")
+    src_head = loaded_sd.get("macro_head.2.weight")
+    if src_stem is None or src_head is None:
+        return _load_compatible_state_dict(model, loaded_sd)
+
+    src_in_dim = int(src_stem.shape[1])
+    src_act_dim = int(src_head.shape[0])
+    dst_in_dim = int(cur_sd["macro_stem.0.weight"].shape[1])
+    dst_act_dim = int(cur_sd["macro_head.2.weight"].shape[0])
+
+    try:
+        src_layout = resolve_layout(src_in_dim, action_dim=src_act_dim)
+        dst_layout = resolve_layout(dst_in_dim, action_dim=dst_act_dim)
+    except ValueError:
+        return _load_compatible_state_dict(model, loaded_sd)
+
+    if not src_layout.has_action_signals or not dst_layout.has_action_signals:
+        return _load_compatible_state_dict(model, loaded_sd)
+
+    matched: dict[str, torch.Tensor] = {}
+    copy_base = min(src_layout.base_feature_dim, dst_layout.base_feature_dim)
+    copy_act = min(src_layout.macro_action_dim, dst_layout.macro_action_dim)
+
+    for k, dst_t in cur_sd.items():
+        if k not in loaded_sd:
+            continue
+        src_t = loaded_sd[k].to(device=dst_t.device, dtype=dst_t.dtype)
+        if src_t.shape == dst_t.shape:
+            matched[k] = src_t
+            continue
+        # Input-expanded linear weights: [hidden, feature_dim]
+        if k in ("macro_stem.0.weight", "value_head.0.weight") and src_t.ndim == 2 and src_t.shape[0] == dst_t.shape[0]:
+            expanded = torch.zeros_like(dst_t)
+            expanded[:, :copy_base] = src_t[:, :copy_base]
+            expanded[:, dst_layout.base_feature_dim : dst_layout.base_feature_dim + copy_act] = src_t[
+                :, src_layout.base_feature_dim : src_layout.base_feature_dim + copy_act
+            ]
+            s_rdy = src_layout.base_feature_dim + src_layout.macro_action_dim
+            d_rdy = dst_layout.base_feature_dim + dst_layout.macro_action_dim
+            expanded[:, d_rdy : d_rdy + copy_act] = src_t[:, s_rdy : s_rdy + copy_act]
+            matched[k] = expanded
+            continue
+        # Output-expanded action heads: [action_dim, head_hid] or [action_dim]
+        if k in (
+            "macro_head.2.weight",
+            "macro_head.2.bias",
+            "readiness_gate_head.2.weight",
+            "readiness_gate_head.2.bias",
+            "legal_gate_head.2.weight",
+            "legal_gate_head.2.bias",
+        ):
+            if src_t.ndim == 2 and src_t.shape[1] == dst_t.shape[1]:
+                expanded = torch.zeros_like(dst_t)
+                expanded[:copy_act, :] = src_t[:copy_act, :]
+                matched[k] = expanded
+            elif src_t.ndim == 1:
+                expanded = torch.zeros_like(dst_t)
+                expanded[:copy_act] = src_t[:copy_act]
+                matched[k] = expanded
+
     model.load_state_dict(matched, strict=False)
     return len(matched), len(cur_sd)
 
@@ -640,10 +736,10 @@ def _eval_gate_slice_score(
     raid_prefixes: tuple[str, ...],
     device: torch.device,
     episodes: int = 108,
-    seed: int = 123,
+    seed: int = VAL_SLICE_SEED,
     horizon: int = 168,
 ) -> float:
-    """Evaluate a macro state on the fixed 7-day (168h) 4-tier Promotion Gate slice via GPU VecEnv."""
+    """Evaluate a macro state on an internal 7-day validation slice strictly disjoint from final Gate (seed=99901)."""
     from benchmark_ai import build_gate_states
 
     gate_states = build_gate_states(episodes=episodes, seed=seed)
@@ -865,7 +961,9 @@ def collect_expert_iteration_data(
         acts_steps.append(acts)
         bs_steps.append(bs_tgt_t)
         st_steps.append(st_tgt_t)
-        total_rew += b_env.step(acts, generator=gen, precomputed=step_ctx)
+        # Common Random Numbers (CRN): all K branches of each world share the exact same enemy threat roll
+        shared_threat = (torch.rand(n_worlds, device=device, generator=gen) < 0.08).repeat_interleave(k)
+        total_rew += b_env.step(acts, next_threat=shared_threat, generator=gen, precomputed=step_ctx)
 
     em, ec, ed = b_env.hourly_prod()
     end_prod = em + 1.5 * ec + 2.5 * ed
@@ -1046,18 +1144,28 @@ def train_and_export(args: argparse.Namespace) -> None:
                     warm_started = True
                     raid_warm_started = True
                     print(
-                        f"[BotAI {ver}] Warm-started full 168D model weights from checkpoint: {init_ckpt} "
+                        f"[BotAI {ver}] Warm-started full {FEATURE_DIM}D model weights from checkpoint: {init_ckpt} "
                         f"({matched_n}/{total_n} tensors matched)"
                     )
             else:
-                # Seamless v8 (72D) -> v9 (168D) migration: transfer Raid Tower losslessly, train 168D Macro fresh!
-                raid_only = {k: v for k, v in loaded_sd.items() if k.startswith(("raid_stem.", "raid_block", "raid_out."))}
-                matched_r, _ = _load_compatible_state_dict(model, raid_only)
-                raid_warm_started = matched_r >= 6
-                print(
-                    f"[BotAI {ver}] Migrating legacy 72D checkpoint -> 168D v9: transferred {matched_r} Raid Tower tensors "
-                    f"(raid_warm_start={raid_warm_started}), training 168D Action-Aware Macro fresh."
-                )
+                src_in = int(loaded_sd["macro_stem.0.weight"].shape[1]) if "macro_stem.0.weight" in loaded_sd else 0
+                if src_in >= 168:
+                    matched_n, total_n = expand_state_dict_for_schema(model, loaded_sd)
+                    warm_started = matched_n >= 16
+                    raid_warm_started = matched_n >= 16
+                    print(
+                        f"[BotAI {ver}] Lossless schema expansion {src_in}D -> {FEATURE_DIM}D ({MACRO_ACTION_DIM} actions): "
+                        f"transferred {matched_n}/{total_n} tensors (warm_start={warm_started})."
+                    )
+                else:
+                    # Seamless legacy 72D -> action-aware migration: transfer Raid Tower losslessly, train Macro fresh
+                    raid_only = {k: v for k, v in loaded_sd.items() if k.startswith(("raid_stem.", "raid_block", "raid_out."))}
+                    matched_r, _ = _load_compatible_state_dict(model, raid_only)
+                    raid_warm_started = matched_r >= 6
+                    print(
+                        f"[BotAI {ver}] Migrating legacy {src_in}D checkpoint -> {FEATURE_DIM}D {ver}: transferred {matched_r} Raid Tower tensors "
+                        f"(raid_warm_start={raid_warm_started}), training {FEATURE_DIM}D Action-Aware Macro fresh."
+                    )
         except Exception as exc:
             print(f"[BotAI {ver}] Warm-start skipped ({exc}); using fresh random initialization.")
     ref_model: BotBrainNetV4 | None = None
@@ -1113,7 +1221,7 @@ def train_and_export(args: argparse.Namespace) -> None:
 
     from benchmark_ai import build_gate_states
 
-    val_gate_states = build_gate_states(episodes=360 if rl_episodes_pass >= 10 else 72, seed=777)
+    val_gate_states = build_gate_states(episodes=360 if rl_episodes_pass >= 10 else 72, seed=VAL_SEED)
     best_score = -1e9
     best_val_gate_score = -1e9
     best_gate_score = -1e9
@@ -1148,8 +1256,8 @@ def train_and_export(args: argparse.Namespace) -> None:
         best_gate_macro_state = {k: v.detach().cpu().clone() for k, v in best_macro_state.items()}
         best_raid_mse = init_raid_mse
         print(
-            f"[BotAI {ver}] Warm-start baseline floor: 24-step_reward={init_val_r:.4f} "
-            f"(tech={init_tech:.1f}%) | val_gate={init_val_gate_r:.4f} | gate_slice={init_gate_r:.4f} "
+            f"[BotAI {ver}] Warm-start baseline floor: 48h_reward={init_val_r:.4f} "
+            f"(tech={init_tech:.1f}%) | val_holdout={init_val_gate_r:.4f} | val_slice={init_gate_r:.4f} "
             f"| raid_val_mse={init_raid_mse:.4f}"
         )
     cumulative_ppo_steps = 0
@@ -1202,7 +1310,7 @@ def train_and_export(args: argparse.Namespace) -> None:
 
             ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
             bc_val_r, bc_tech = evaluate_vec_rollout_score(model, device)
-            print(f"  [Pass 1 BC Baseline Eval] 24-step_reward={bc_val_r:.4f} | tech_share={bc_tech:.1f}%")
+            print(f"  [Pass 1 BC Baseline Eval] 48h_reward={bc_val_r:.4f} | tech_share={bc_tech:.1f}%")
             best_score = bc_val_r
             best_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=True)
             warmup_critic(model, device, seed=args.seed + 1049, batch_envs=rl_batch_envs, horizon=32, epochs=12, lr=3e-3)
@@ -1280,6 +1388,8 @@ def train_and_export(args: argparse.Namespace) -> None:
             sim_rollouts = base_sim_rollouts
             raid_epochs_pass = args.raid_epochs
         else:
+            # Always continue Raid fine-tuning monotonically from the best holdout Raid weights
+            model.load_state_dict(best_raid_state, strict=False)
             sim_rollouts = generate_combat_rollouts(
                 battle_ffi,
                 n_samples=args.sim_battles,
@@ -1570,7 +1680,7 @@ def train_and_export(args: argparse.Namespace) -> None:
                     tag += " [PEAK VAL-GATE]"
                 print(
                     f"  [Pass {pass_idx} PPO {rl_ep + 1}/{rl_episodes_pass}] step_r={mean_r:.4f} "
-                    f"| ema_24r={ema_r:.4f} val_gate={val_gate_r:.4f} tech={ema_tech:.1f}%{tag} cum={cumulative_ppo_steps:,}"
+                    f"| ema_48h={ema_r:.4f} val_holdout={val_gate_r:.4f} tech={ema_tech:.1f}%{tag} cum={cumulative_ppo_steps:,}"
                 )
 
         if device.type == "cuda":
@@ -1584,8 +1694,8 @@ def train_and_export(args: argparse.Namespace) -> None:
                 val_reward, val_tech_pct = _eval_ema_macro_score(model, ema_macro_state, raid_prefixes, device, seed=7777)
                 val_gate_r = _eval_gate_vec_score(model, ema_macro_state, raid_prefixes, val_gate_states, device)
                 print(
-                    f"[Pass {pass_idx} Eval] ema_24-step_reward={val_reward:.4f} "
-                    f"| val_gate={val_gate_r:.4f} | tech_share={val_tech_pct:.1f}%"
+                    f"[Pass {pass_idx} Eval] ema_48h_reward={val_reward:.4f} "
+                    f"| val_holdout={val_gate_r:.4f} | tech_share={val_tech_pct:.1f}%"
                 )
                 if val_reward >= best_score:
                     best_score = val_reward

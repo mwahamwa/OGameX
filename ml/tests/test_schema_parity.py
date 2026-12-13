@@ -1,0 +1,252 @@
+"""Schema manifest, cross-version feature projection, and PHP/Python golden parity tests."""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from bot_ai_schema import (  # noqa: E402
+    SCHEMA,
+    SCHEMA_BASE_FEATURE_DIM,
+    SCHEMA_FEATURE_DIM,
+    SCHEMA_MACRO_ACTION_DIM,
+    SCHEMA_MACRO_ACTIONS,
+    SCHEMA_STRATEGY_DIM,
+    SCHEMA_TACTICAL_INDICES,
+    project_features,
+)
+from ogame_sim import SimPlanetState  # noqa: E402
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PHP_FFI_SERVICE = os.path.join(REPO_ROOT, "Modules", "Bots", "app", "Services", "BotAiFfiService.php")
+
+
+class TestBotAiSchemaParity(unittest.TestCase):
+    def test_schema_matches_php_constants_and_action_buckets(self) -> None:
+        with open(PHP_FFI_SERVICE, "r", encoding="utf-8") as fh:
+            php_src = fh.read()
+
+        for const_name, expected in [
+            ("BASE_FEATURE_DIM", SCHEMA_BASE_FEATURE_DIM),
+            ("FEATURE_DIM", SCHEMA_FEATURE_DIM),
+            ("MACRO_ACTION_DIM", SCHEMA_MACRO_ACTION_DIM),
+            ("STRATEGY_DIM", SCHEMA_STRATEGY_DIM),
+        ]:
+            m = re.search(rf"public const int {const_name}\s*=\s*(\d+);", php_src)
+            self.assertIsNotNone(m, f"Missing PHP constant {const_name}")
+            self.assertEqual(int(m.group(1)), expected, f"Mismatch on PHP {const_name}")
+
+        # Verify every numbered bucket 0..47 in PHP MACRO_ACTIONS matches bot_ai_schema.json 1:1
+        php_buckets = {
+            int(idx): name
+            for idx, name in re.findall(r"(\d+)\s*=>\s*'([a-z_]+:[a-z_]+)'", php_src)
+        }
+        self.assertEqual(len(php_buckets), len(SCHEMA_MACRO_ACTIONS))
+        for idx, expected_name in enumerate(SCHEMA_MACRO_ACTIONS):
+            self.assertEqual(php_buckets.get(idx), expected_name, f"Bucket {idx} mismatch")
+
+        self.assertEqual(len(SCHEMA["base_features"]), SCHEMA_BASE_FEATURE_DIM)
+        self.assertEqual(len(SCHEMA_TACTICAL_INDICES), 18)
+
+    def test_project_features_194_to_168_preserves_legal_and_readiness_alignment(self) -> None:
+        # Simulate a future 194D (84 base + 55 legal + 55 readiness) vector projected down to v9 168D (72 + 48 + 48)
+        base_84 = [float(i) / 100.0 for i in range(84)]
+        legal_55 = [1.0 if i % 2 == 0 else 0.0 for i in range(55)]
+        ready_55 = [round(0.01 * i, 2) for i in range(55)]
+        vec_194 = base_84 + legal_55 + ready_55
+
+        proj_168 = project_features(vec_194, target_feature_dim=168, target_action_dim=48, source_action_dim=55)
+        self.assertEqual(len(proj_168), 168)
+        self.assertEqual(proj_168[:72], base_84[:72])
+        self.assertEqual(proj_168[72:120], legal_55[:48])
+        self.assertEqual(proj_168[120:168], ready_55[:48])
+
+        # Projecting 168D up to 194D inserts zero-padded new base/legal/readiness slots cleanly
+        up_194 = project_features(proj_168, target_feature_dim=194, target_action_dim=55, source_action_dim=48)
+        self.assertEqual(len(up_194), 194)
+        self.assertEqual(up_194[:72], base_84[:72])
+        self.assertEqual(up_194[72:84], [0.0] * 12)
+        self.assertEqual(up_194[84:132], legal_55[:48])
+        self.assertEqual(up_194[132:139], [0.0] * 7)
+        self.assertEqual(up_194[139:187], ready_55[:48])
+        self.assertEqual(up_194[187:194], [0.0] * 7)
+
+    def test_project_features_64_and_72_legacy(self) -> None:
+        vec_64 = [0.25] * 64
+        vec_72 = project_features(vec_64, target_feature_dim=72)
+        self.assertEqual(len(vec_72), 72)
+        self.assertEqual(vec_72[64], 0.5)
+        self.assertEqual(vec_72[65:], [0.0] * 7)
+
+        st = SimPlanetState(profile=0, sub_type=1, metal=50_000.0, crystal=25_000.0, deut=10_000.0)
+        vec_168 = st.to_features()
+        down_72 = project_features(vec_168, target_feature_dim=72)
+        self.assertEqual(len(down_72), 72)
+        self.assertEqual(down_72, vec_168[:72])
+
+    def test_golden_vector_bounds_and_canonical_planet(self) -> None:
+        st = SimPlanetState(
+            profile=0,
+            sub_type=1,
+            metal=100_000.0,
+            crystal=50_000.0,
+            deut=20_000.0,
+            levels=[15, 13, 10, 16, 0, 5, 4, 3, 6, 6, 6, 0, 0],
+            techs={
+                "astrophysics": 5,
+                "energy_technology": 6,
+                "plasma_technology": 2,
+                "computer_technology": 6,
+                "weapon_technology": 6,
+                "shielding_technology": 5,
+                "armor_technology": 5,
+                "combustion_drive": 6,
+                "impulse_drive": 4,
+                "hyperspace_drive": 2,
+                "intergalactic_research_network": 0,
+            },
+            cargos=25,
+            combat_ships=40,
+            defenses=100,
+            max_temp=40,
+            planet_count=3,
+            max_fields=180,
+            character_class=1,
+            incoming_threat=True,
+        )
+        feats = st.to_features()
+        self.assertEqual(len(feats), SCHEMA_FEATURE_DIM)
+        for spec in SCHEMA["base_features"]:
+            idx = int(spec["idx"])
+            v = feats[idx]
+            self.assertGreaterEqual(v, float(spec["min"]) - 1e-6, f"Feature {idx} ({spec['name']}) below min")
+            self.assertLessEqual(v, float(spec["max"]) + 1e-6, f"Feature {idx} ({spec['name']}) above max")
+        self.assertEqual(feats[27], 1.0)
+        self.assertAlmostEqual(feats[37], 3.0 / 15.0, places=5)
+        self.assertAlmostEqual(feats[38], (4.0 - 3.0) / 5.0, places=5)
+        self.assertAlmostEqual(feats[66], 1.0 / 4.0, places=5)
+        self.assertGreater(sum(feats[72:120]), 0.0)
+
+    def test_gate_and_training_validation_seeds_are_strictly_disjoint(self) -> None:
+        from benchmark_ai import GATE_COMBAT_SEED, GATE_SEED
+        from train_bot_ai import VAL_SEED, VAL_SLICE_SEED
+
+        self.assertNotEqual(VAL_SEED, GATE_SEED)
+        self.assertNotEqual(VAL_SLICE_SEED, GATE_SEED)
+        self.assertNotEqual(VAL_SEED, GATE_COMBAT_SEED)
+
+    def test_gate_paired_bootstrap_and_per_segment_regression_vetoes(self) -> None:
+        from benchmark_ai import is_candidate_better, paired_bootstrap_ci
+
+        base = {
+            "raw": {"mean_reward": 100.0},
+            "masked": {
+                "mean_reward": 100.0,
+                "valid_action_pct": 100.0,
+                "energy_ok_pct": 95.0,
+                "by_profile": {
+                    "MINEUR": {"mean_reward": 100.0},
+                    "RAIDEUR": {"mean_reward": 100.0},
+                    "SCIENTIFIQUE": {"mean_reward": 100.0},
+                },
+                "by_tier": {"tier_0": 100.0, "tier_1": 100.0, "tier_2": 100.0, "tier_3": 100.0},
+                "episode_rewards": [100.0] * 36,
+            },
+            "raid_corr": 0.96,
+            "raid_mse": 0.04,
+            "raid_probes": {"frigo_mean": 0.95, "bunker_mean": -0.95, "min_margin": 1.80, "pass_pct": 100.0},
+            "composite": 104.8,
+        }
+
+        # Noise gain (half +1.0, half -0.9 -> mean +0.05, CI spans 0) must be rejected
+        noisy = {
+            **base,
+            "masked": {
+                **base["masked"],
+                "mean_reward": 100.05,
+                "episode_rewards": [101.0, 99.1] * 18,
+            },
+            "composite": 104.85,
+        }
+        mean_d, ci_lo, _ = paired_bootstrap_ci(noisy["masked"]["episode_rewards"], base["masked"]["episode_rewards"])
+        self.assertGreater(mean_d, 0.0)
+        self.assertLessEqual(ci_lo, 0.0)
+        ok_noise, reason_noise = is_candidate_better(noisy, base)
+        self.assertFalse(ok_noise)
+        self.assertIn("not statistically significant", reason_noise)
+
+        # Profile regression (RAIDEUR drops -5% despite overall gain) must be rejected
+        regressed_prof = {
+            **base,
+            "masked": {
+                **base["masked"],
+                "mean_reward": 104.0,
+                "by_profile": {
+                    "MINEUR": {"mean_reward": 110.0},
+                    "RAIDEUR": {"mean_reward": 95.0},
+                    "SCIENTIFIQUE": {"mean_reward": 107.0},
+                },
+                "episode_rewards": [104.0] * 36,
+            },
+            "composite": 108.8,
+        }
+        ok_prof, reason_prof = is_candidate_better(regressed_prof, base)
+        self.assertFalse(ok_prof)
+        self.assertIn("RAIDEUR regressed", reason_prof)
+
+        # Consistent positive gain across all profiles & tiers must be promoted
+        solid = {
+            **base,
+            "masked": {
+                **base["masked"],
+                "mean_reward": 103.5,
+                "by_profile": {
+                    "MINEUR": {"mean_reward": 103.0},
+                    "RAIDEUR": {"mean_reward": 104.0},
+                    "SCIENTIFIQUE": {"mean_reward": 103.5},
+                },
+                "by_tier": {"tier_0": 103.0, "tier_1": 104.0, "tier_2": 103.5, "tier_3": 103.5},
+                "episode_rewards": [103.5] * 36,
+            },
+            "composite": 108.3,
+        }
+        ok_solid, reason_solid = is_candidate_better(solid, base)
+        self.assertTrue(ok_solid, reason_solid)
+
+    def test_expand_state_dict_for_schema_lossless_168_to_194(self) -> None:
+        import torch
+        import torch.nn as nn
+        from train_bot_ai import BotBrainNetV5, expand_state_dict_for_schema
+
+        torch.manual_seed(11)
+        src_model = BotBrainNetV5(hidden_dim=64, num_blocks=2).eval()
+        src_sd = {k: v.clone() for k, v in src_model.state_dict().items()}
+
+        # Build a native 194D / 55-action target model with matching hidden_dim=64, num_blocks=2
+        dst_model = BotBrainNetV5(hidden_dim=64, num_blocks=2, base_feature_dim=84, macro_action_dim=55).eval()
+
+        matched, total = expand_state_dict_for_schema(dst_model, src_sd)
+        self.assertEqual(matched, total)
+
+        # Feed the exact same v9 168D state projected to 194D -> ALL 48 original logits, Raid, Batch & Strategy match!
+        st = SimPlanetState(profile=1, sub_type=2, metal=40_000.0, crystal=20_000.0, deut=10_000.0)
+        v168 = st.to_features()
+        v194 = project_features(v168, target_feature_dim=194, target_action_dim=55, source_action_dim=48)
+        with torch.no_grad():
+            x168 = torch.tensor([v168], dtype=torch.float32)
+            x194 = torch.tensor([v194], dtype=torch.float32)
+            logits_src, raid_src, bs_src, st_src = src_model(x168)
+            logits_dst, raid_dst, bs_dst, st_dst = dst_model(x194)
+            self.assertEqual(logits_dst.shape, (1, 55))
+            self.assertTrue(torch.allclose(logits_src, logits_dst[:, :48], atol=1e-5))
+            self.assertTrue(torch.allclose(raid_src, raid_dst, atol=1e-5))
+            self.assertTrue(torch.allclose(bs_src, bs_dst, atol=1e-5))
+            self.assertTrue(torch.allclose(st_src, st_dst, atol=1e-5))
+
+
+if __name__ == "__main__":
+    unittest.main()

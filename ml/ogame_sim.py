@@ -7,68 +7,22 @@ import random
 from dataclasses import dataclass, field
 
 from battle_ffi import BattleEngineFfi
+from bot_ai_schema import (
+    SCHEMA_BASE_FEATURE_DIM,
+    SCHEMA_FEATURE_DIM,
+    SCHEMA_MACRO_ACTION_DIM,
+    SCHEMA_MACRO_ACTIONS,
+    SCHEMA_STRATEGY_DIM,
+)
 
-BASE_FEATURE_DIM = 72
-FEATURE_DIM = 168
-MACRO_ACTION_DIM = 48
-STRATEGY_DIM = 4
+BASE_FEATURE_DIM = SCHEMA_BASE_FEATURE_DIM
+FEATURE_DIM = SCHEMA_FEATURE_DIM
+MACRO_ACTION_DIM = SCHEMA_MACRO_ACTION_DIM
+STRATEGY_DIM = SCHEMA_STRATEGY_DIM
 SIM_SPEED = 20.0
 SIM_DT_H = 1.0
 
-MACRO_ACTIONS: list[str] = [
-    # 0..12: Buildings
-    "build_building:metal_mine",
-    "build_building:crystal_mine",
-    "build_building:deuterium_synthesizer",
-    "build_building:solar_plant",
-    "build_building:fusion_plant",
-    "build_building:metal_store",
-    "build_building:crystal_store",
-    "build_building:deuterium_store",
-    "build_building:robot_factory",
-    "build_building:shipyard",
-    "build_building:research_lab",
-    "build_building:nano_factory",
-    "build_building:terraformer",
-    # 13..27: Granular Researches
-    "launch_research:astrophysics",
-    "launch_research:energy_technology",
-    "launch_research:plasma_technology",
-    "launch_research:computer_technology",
-    "launch_research:espionage_technology",
-    "launch_research:weapon_technology",
-    "launch_research:shielding_technology",
-    "launch_research:armor_technology",
-    "launch_research:combustion_drive",
-    "launch_research:impulse_drive",
-    "launch_research:hyperspace_drive",
-    "launch_research:laser_technology",
-    "launch_research:ion_technology",
-    "launch_research:hyperspace_technology",
-    "launch_research:intergalactic_research_network",
-    # 28..46: Granular Ships & Defenses
-    "build_unit:small_cargo",
-    "build_unit:large_cargo",
-    "build_unit:light_fighter",
-    "build_unit:heavy_fighter",
-    "build_unit:cruiser",
-    "build_unit:battle_ship",
-    "build_unit:battlecruiser",
-    "build_unit:destroyer",
-    "build_unit:bomber",
-    "build_unit:recycler",
-    "build_unit:espionage_probe",
-    "build_unit:solar_satellite",
-    "build_unit:pathfinder",
-    "build_unit:rocket_launcher",
-    "build_unit:light_laser",
-    "build_unit:heavy_laser",
-    "build_unit:gauss_cannon",
-    "build_unit:plasma_turret",
-    "build_unit:colony_ship",
-    # 47: Explicit resource saving
-    "strategic:save_resources",
-]
+MACRO_ACTIONS: list[str] = list(SCHEMA_MACRO_ACTIONS)
 
 TECH_NAMES: list[str] = [
     "astrophysics",

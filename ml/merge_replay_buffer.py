@@ -6,8 +6,18 @@ import argparse
 import gzip
 import json
 import os
+import sys
 import time
 from collections import Counter, defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bot_ai_schema import (  # noqa: E402
+    SCHEMA_FEATURE_DIM,
+    SCHEMA_MACRO_ACTION_DIM,
+    SCHEMA_VERSION,
+    SUPPORTED_FEATURE_DIMS,
+    project_features,
+)
 
 
 def merge_replay_sources(
@@ -53,13 +63,17 @@ def merge_replay_sources(
                     row["seen_at"] = seen_at
                     kind = row.get("kind")
                     feats = row.get("features", [])
-                    if not isinstance(feats, list) or len(feats) not in (64, 72, 168):
+                    valid_dims = (64, *SUPPORTED_FEATURE_DIMS)
+                    if not isinstance(feats, list) or len(feats) not in valid_dims:
                         continue
                     if len(feats) == 64:
-                        feats = list(feats) + [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                        feats = project_features([float(v) for v in feats], 72)
                     if len(feats) == 72 and kind == "raid":
-                        feats = list(feats) + [0.0] * 96
+                        feats = project_features([float(v) for v in feats], SCHEMA_FEATURE_DIM)
                     row["features"] = feats
+                    row.setdefault("schema_version", SCHEMA_VERSION if len(feats) == SCHEMA_FEATURE_DIM else 8)
+                    row["feature_dim"] = len(feats)
+                    row.setdefault("action_dim", SCHEMA_MACRO_ACTION_DIM)
 
                     if kind == "macro":
                         bucket = int(row.get("action_bucket", -1))
@@ -123,7 +137,7 @@ def merge_replay_sources(
         targets.append(out_path)
     for target in targets:
         os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
-        tmp = f"{target}.tmp"
+        tmp = f"{target}.{os.getpid()}.tmp"
         with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as out:
             for row in kept:
                 out.write(json.dumps(row, separators=(",", ":")) + "\n")

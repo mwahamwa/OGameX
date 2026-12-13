@@ -17,6 +17,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from battle_ffi import BattleEngineFfi  # noqa: E402
+from bot_ai_schema import project_features  # noqa: E402
 from ogame_sim import (  # noqa: E402
     BASE_FEATURE_DIM,
     FEATURE_DIM,
@@ -31,6 +32,11 @@ from ogame_sim import (  # noqa: E402
     valid_action_mask,
 )
 from train_bot_ai import BotBrainNetV4  # noqa: E402
+
+# Strictly disjoint from train_bot_ai.py VAL_SEED (20261) and training seeds (42, ...)
+GATE_SEED = 99901
+GATE_COMBAT_SEED = 99991
+PROFILE_NAMES: dict[int, str] = {0: "MINEUR", 1: "RAIDEUR", 2: "SCIENTIFIQUE"}
 
 
 def _sample_gate_episode_state(
@@ -167,7 +173,7 @@ def _sample_gate_episode_state(
 
 def build_gate_states(
     episodes: int = 360,
-    seed: int = 777,
+    seed: int = 20261,
     profile_filter: int | None = None,
 ) -> list[SimPlanetState]:
     """Generate deterministic 4-tier validation planet states for fast GPU-vectorized evaluation."""
@@ -179,16 +185,22 @@ def eval_economy_policy(
     policy_fn,
     episodes: int = 90,
     horizon: int = 168,
-    seed: int = 123,
+    seed: int = GATE_SEED,
     profile_filter: int | None = None,
-) -> dict[str, float]:
-    """Run a realistic 7-day (168h) OGame tournament across 4 tiers and return concrete OGame metrics."""
-    rng = random.Random(seed)
+    include_episodes: bool = False,
+) -> dict[str, Any]:
+    """Run a realistic 7-day (168h) OGame tournament across 4 tiers with isolated per-episode RNG."""
+    state_rng = random.Random(seed)
+    initial_states = [_sample_gate_episode_state(ep, state_rng, profile_filter) for ep in range(episodes)]
     rewards: list[float] = []
     prod_gains: list[float] = []
     points_gained: list[float] = []
     overflow_wastes: list[float] = []
     net_raids: list[float] = []
+    profile_rewards: dict[str, list[float]] = {name: [] for name in PROFILE_NAMES.values()}
+    profile_points: dict[str, list[float]] = {name: [] for name in PROFILE_NAMES.values()}
+    profile_prod: dict[str, list[float]] = {name: [] for name in PROFILE_NAMES.values()}
+    tier_rewards: dict[str, list[float]] = {f"tier_{t}": [] for t in range(4)}
     energy_ok_steps = 0
     valid_steps = 0
     mines_power_steps = 0
@@ -200,13 +212,15 @@ def eval_economy_policy(
     unit_steps = 0
     total_steps = 0
 
-    for ep in range(episodes):
-        state = _sample_gate_episode_state(ep, rng, profile_filter)
+    for ep, state in enumerate(initial_states):
+        ep_rng = random.Random(seed * 100003 + ep)
+        tier_key = f"tier_{(ep // 9) % 4}"
+        prof_key = PROFILE_NAMES.get(state.profile, "MINEUR")
         start_prod = state.weighted_prod_h(SIM_SPEED)
         ep_reward = 0.0
         for _ in range(horizon):
             mask_pre = valid_action_mask(state)
-            action = policy_fn(state, rng)
+            action = policy_fn(state, ep_rng)
             total_steps += 1
             if 0 <= action < MACRO_ACTION_DIM and mask_pre[action]:
                 valid_steps += 1
@@ -224,18 +238,23 @@ def eval_economy_policy(
                 unit_steps += 1
             else:
                 save_steps += 1
-            r = step_planet(state, action, rng)
+            r = step_planet(state, action, ep_rng)
             ep_reward += r
             if state.energy_balance() >= 0:
                 energy_ok_steps += 1
         end_prod = state.weighted_prod_h(SIM_SPEED)
+        prod_delta = end_prod - start_prod
         rewards.append(ep_reward)
-        prod_gains.append(end_prod - start_prod)
+        prod_gains.append(prod_delta)
         points_gained.append(state.account_points)
         overflow_wastes.append(state.overflow_waste_eq)
         net_raids.append(state.raid_loot_eq - state.raid_loss_eq)
+        profile_rewards[prof_key].append(ep_reward)
+        profile_points[prof_key].append(state.account_points)
+        profile_prod[prof_key].append(prod_delta)
+        tier_rewards[tier_key].append(ep_reward)
 
-    return {
+    result: dict[str, Any] = {
         "mean_reward": round(float(statistics.mean(rewards)), 4),
         "mean_points": round(float(statistics.mean(points_gained)), 1),
         "mean_prod_gain": round(float(statistics.mean(prod_gains)), 1),
@@ -250,29 +269,63 @@ def eval_economy_policy(
         "defense_pct": round(100.0 * defense_steps / max(1, total_steps), 1),
         "units_pct": round(100.0 * unit_steps / max(1, total_steps), 1),
         "save_pct": round(100.0 * save_steps / max(1, total_steps), 1),
+        "by_profile": {
+            pname: {
+                "mean_reward": round(float(statistics.mean(vals)), 4),
+                "mean_points": round(float(statistics.mean(profile_points[pname])), 1),
+                "mean_prod_gain": round(float(statistics.mean(profile_prod[pname])), 1),
+            }
+            for pname, vals in profile_rewards.items()
+            if vals
+        },
+        "by_tier": {
+            tkey: round(float(statistics.mean(vals)), 4)
+            for tkey, vals in tier_rewards.items()
+            if vals
+        },
     }
+    if include_episodes:
+        result["episode_rewards"] = [round(v, 4) for v in rewards]
+        result["episode_points"] = [round(v, 1) for v in points_gained]
+    return result
 
 
 def load_onnx_predictor(onnx_path: str):
-    """Evaluate exported ONNX weights (72D legacy v6..v8 OR 168D v9) via onnxruntime or Rust libbot_ai_ffi.so."""
+    """Evaluate exported ONNX weights (72/168/184/194D -> 48/52/55 actions) with lossless schema projection."""
     try:
         import onnxruntime as ort  # type: ignore
 
         sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
         in_shape = sess.get_inputs()[0].shape
+        out_shape = sess.get_outputs()[0].shape
         expected_dim = int(in_shape[1]) if (len(in_shape) > 1 and isinstance(in_shape[1], int)) else FEATURE_DIM
+        out_action_dim = int(out_shape[1]) if (len(out_shape) > 1 and isinstance(out_shape[1], int)) else MACRO_ACTION_DIM
 
         def run(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
-            vec = feats[:expected_dim] if len(feats) >= expected_dim else (feats + [0.0] * (expected_dim - len(feats)))
+            vec = project_features(
+                feats,
+                target_feature_dim=expected_dim,
+                target_action_dim=out_action_dim,
+                source_action_dim=MACRO_ACTION_DIM,
+            )
             arr = np.asarray([vec], dtype=np.float32)
             macro_logits, raid_score, batch_scale, strategy = sess.run(None, {"features": arr})
+            logits = macro_logits[0]
+            if logits.shape[0] < MACRO_ACTION_DIM:
+                padded = np.full((MACRO_ACTION_DIM,), -1000.0, dtype=np.float32)
+                padded[: logits.shape[0]] = logits
+                logits = padded
+            elif logits.shape[0] > MACRO_ACTION_DIM:
+                logits = logits[:MACRO_ACTION_DIM]
             return (
-                macro_logits[0],
+                logits,
                 float(raid_score[0, 0]),
                 float(batch_scale[0, 0]),
                 strategy[0],
             )
 
+        run.input_dim = expected_dim  # type: ignore[attr-defined]
+        run.action_dim = out_action_dim  # type: ignore[attr-defined]
         return run
     except ImportError:
         import ctypes
@@ -285,6 +338,10 @@ def load_onnx_predictor(onnx_path: str):
         lib.bot_ai_init.restype = ctypes.c_int32
         lib.bot_ai_input_dim.argtypes = []
         lib.bot_ai_input_dim.restype = ctypes.c_size_t
+        has_action_dim = hasattr(lib, "bot_ai_action_dim")
+        if has_action_dim:
+            lib.bot_ai_action_dim.argtypes = []
+            lib.bot_ai_action_dim.restype = ctypes.c_size_t
         lib.bot_ai_predict_v5.argtypes = [
             ctypes.POINTER(ctypes.c_float),
             ctypes.c_size_t,
@@ -301,11 +358,19 @@ def load_onnx_predictor(onnx_path: str):
         if rc != 0:
             raise RuntimeError(f"bot_ai_init failed with code {rc}")
         expected_dim = int(lib.bot_ai_input_dim()) or FEATURE_DIM
+        out_action_dim = int(lib.bot_ai_action_dim()) if has_action_dim else MACRO_ACTION_DIM
+        if out_action_dim <= 0:
+            out_action_dim = MACRO_ACTION_DIM
 
         def run_ffi(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
-            vec = feats[:expected_dim] if len(feats) >= expected_dim else (feats + [0.0] * (expected_dim - len(feats)))
+            vec = project_features(
+                feats,
+                target_feature_dim=expected_dim,
+                target_action_dim=out_action_dim,
+                source_action_dim=MACRO_ACTION_DIM,
+            )
             in_arr = (ctypes.c_float * expected_dim)(*vec)
-            out_macro = (ctypes.c_float * MACRO_ACTION_DIM)()
+            out_macro = (ctypes.c_float * out_action_dim)()
             out_raid = ctypes.c_float(0.0)
             out_batch = ctypes.c_float(0.5)
             out_strat = (ctypes.c_float * STRATEGY_DIM)()
@@ -313,7 +378,7 @@ def load_onnx_predictor(onnx_path: str):
                 in_arr,
                 expected_dim,
                 out_macro,
-                MACRO_ACTION_DIM,
+                out_action_dim,
                 ctypes.byref(out_raid),
                 ctypes.byref(out_batch),
                 out_strat,
@@ -321,10 +386,15 @@ def load_onnx_predictor(onnx_path: str):
             )
             if pred_rc != 0:
                 raise RuntimeError(f"bot_ai_predict_v5 failed with code {pred_rc}")
-            logits = np.asarray([float(out_macro[i]) for i in range(MACRO_ACTION_DIM)], dtype=np.float32)
+            raw_logits = [float(out_macro[i]) for i in range(out_action_dim)]
+            if len(raw_logits) < MACRO_ACTION_DIM:
+                raw_logits.extend([-1000.0] * (MACRO_ACTION_DIM - len(raw_logits)))
+            logits = np.asarray(raw_logits[:MACRO_ACTION_DIM], dtype=np.float32)
             strat = np.asarray([float(out_strat[i]) for i in range(STRATEGY_DIM)], dtype=np.float32)
             return logits, float(out_raid.value), float(out_batch.value), strat
 
+        run_ffi.input_dim = expected_dim  # type: ignore[attr-defined]
+        run_ffi.action_dim = out_action_dim  # type: ignore[attr-defined]
         return run_ffi
 
 
@@ -405,6 +475,27 @@ def eval_raid_discrimination(onnx_predict) -> dict[str, float]:
     }
 
 
+def paired_bootstrap_ci(
+    cand_vals: list[float],
+    base_vals: list[float],
+    n_boot: int = 2000,
+    seed: int = 1337,
+) -> tuple[float, float, float]:
+    """Return (mean_delta, ci95_low, ci95_high) using deterministic paired bootstrap resampling."""
+    n = min(len(cand_vals), len(base_vals))
+    if n == 0:
+        return 0.0, 0.0, 0.0
+    diffs = np.asarray([float(cand_vals[i]) - float(base_vals[i]) for i in range(n)], dtype=np.float64)
+    mean_delta = float(diffs.mean())
+    if n < 2:
+        return mean_delta, mean_delta, mean_delta
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(n_boot, n))
+    boot_means = diffs[idx].mean(axis=1)
+    lo, hi = np.percentile(boot_means, [2.5, 97.5])
+    return round(mean_delta, 4), round(float(lo), 4), round(float(hi), 4)
+
+
 def compute_composite_score(
     raw_metrics: dict[str, float],
     masked_metrics: dict[str, float],
@@ -421,7 +512,7 @@ def compute_composite_score(
 
 
 def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[bool, str]:
-    """Verify candidate meets multi-objective safety/legality floors and strictly beats baseline composite."""
+    """Verify candidate meets legality, raid, per-segment, and statistical paired-bootstrap bars."""
     c_mask = cand["masked"]
     b_mask = base["masked"]
     c_corr = float(cand["raid_corr"])
@@ -450,15 +541,59 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
         if float(probes.get("min_margin", 0.0)) < 0.35:
             return False, f"raid frigo-bunker min_margin {probes.get('min_margin')} < 0.35"
 
+    # Scale-aware macro regression floor (adapts cleanly between legacy 24h and 168h tournaments)
+    b_rew = float(b_mask["mean_reward"])
+    c_rew = float(c_mask["mean_reward"])
     tactical_surge = (c_comp >= b_comp + 0.08) and (c_corr >= b_corr + 0.010 or c_mse <= b_mse * 0.80)
-    max_masked_drop = 0.22 if tactical_surge else 0.05
-    if float(c_mask["mean_reward"]) < float(b_mask["mean_reward"]) - max_masked_drop:
+    if abs(b_rew) > 30.0:
+        max_masked_drop = max(0.22, abs(b_rew) * (0.015 if tactical_surge else 0.005))
+    else:
+        max_masked_drop = 0.22 if tactical_surge else 0.05
+    if c_rew < b_rew - max_masked_drop:
         return False, (
-            f"masked reward dropped ({b_mask['mean_reward']:.4f} -> {c_mask['mean_reward']:.4f}, "
+            f"masked reward dropped ({b_rew:.4f} -> {c_rew:.4f}, "
             f"max_drop={max_masked_drop:.2f})"
         )
+
+    # Per-profile and per-tier non-regression vetoes (when tournament breakdown is present)
+    c_prof = c_mask.get("by_profile")
+    b_prof = b_mask.get("by_profile")
+    if isinstance(c_prof, dict) and isinstance(b_prof, dict):
+        for pname, b_seg in b_prof.items():
+            if pname in c_prof and isinstance(b_seg, dict) and isinstance(c_prof[pname], dict):
+                br = float(b_seg.get("mean_reward", 0.0))
+                cr = float(c_prof[pname].get("mean_reward", 0.0))
+                if br > 1.0 and ((cr - br) / br) < -0.025:
+                    return False, f"profile {pname} regressed ({br:.2f} -> {cr:.2f}, {100.0 * (cr - br) / br:+.1f}%)"
+
+    c_tier = c_mask.get("by_tier")
+    b_tier = b_mask.get("by_tier")
+    if isinstance(c_tier, dict) and isinstance(b_tier, dict):
+        for tkey, br_raw in b_tier.items():
+            if tkey in c_tier:
+                br = float(br_raw)
+                cr = float(c_tier[tkey])
+                if br > 1.0 and ((cr - br) / br) < -0.025:
+                    return False, f"{tkey} regressed ({br:.2f} -> {cr:.2f}, {100.0 * (cr - br) / br:+.1f}%)"
+
     if c_comp <= b_comp:
         return False, f"composite did not improve ({b_comp:.4f} -> {c_comp:.4f})"
+
+    # Paired bootstrap statistical significance guard against noise promotions (when episode lists exist)
+    c_eps = c_mask.get("episode_rewards")
+    b_eps = b_mask.get("episode_rewards")
+    if isinstance(c_eps, list) and isinstance(b_eps, list) and len(c_eps) >= 12 and len(c_eps) == len(b_eps):
+        mean_d, ci_lo, ci_hi = paired_bootstrap_ci(c_eps, b_eps)
+        if not tactical_surge and ci_lo <= 0.0:
+            return False, (
+                f"gain not statistically significant (delta={mean_d:+.4f}, "
+                f"95% CI=[{ci_lo:+.4f}, {ci_hi:+.4f}])"
+            )
+        return True, (
+            f"composite +{c_comp - b_comp:.4f} ({b_comp:.4f} -> {c_comp:.4f}) "
+            f"| 95% CI=[{ci_lo:+.4f}, {ci_hi:+.4f}]"
+        )
+
     return True, f"composite +{c_comp - b_comp:.4f} ({b_comp:.4f} -> {c_comp:.4f})"
 
 
@@ -471,16 +606,20 @@ def evaluate_onnx_summary(
     precomputed_rollouts: list[tuple[list[float], float]] | None = None,
     native_ffi_flag: bool | None = None,
     include_untrained: bool = True,
-    precomputed_roi: dict[str, float] | None = None,
+    precomputed_roi: dict[str, Any] | None = None,
+    seed: int = GATE_SEED,
+    include_episodes: bool = False,
 ) -> dict[str, Any]:
     roi_metrics = (
         precomputed_roi
         if precomputed_roi is not None
-        else eval_economy_policy(lambda s, _r: roi_reference_action(s)[0], episodes=episodes, horizon=horizon)
+        else eval_economy_policy(
+            lambda s, _r: roi_reference_action(s)[0], episodes=episodes, horizon=horizon, seed=seed
+        )
     )
 
     untrained: BotBrainNetV4 | None = None
-    before_metrics: dict[str, float] = {}
+    before_metrics: dict[str, Any] = {}
     if include_untrained:
         torch.manual_seed(7)
         untrained = BotBrainNetV4().eval()
@@ -491,28 +630,42 @@ def evaluate_onnx_summary(
                 logits, _, _, _ = untrained(torch.tensor([s.to_features()], dtype=torch.float32))
                 return int(torch.argmax(logits[0]).item())
 
-        before_metrics = eval_economy_policy(untrained_policy, episodes=episodes, horizon=horizon)
+        before_metrics = eval_economy_policy(untrained_policy, episodes=episodes, horizon=horizon, seed=seed)
     onnx_predict = load_onnx_predictor(onnx_path)
+    raw_matches_masked = True
 
     def onnx_raw_policy(s: SimPlanetState, _r: random.Random) -> int:
         probs, _, _, _ = onnx_predict(s.to_features())
         return int(np.argmax(probs))
 
     def onnx_masked_policy(s: SimPlanetState, _r: random.Random) -> int:
+        nonlocal raw_matches_masked
         probs, _, _, _ = onnx_predict(s.to_features())
         mask = np.asarray(valid_action_mask(s), dtype=bool)
         masked = np.where(mask, probs, -1e9)
-        return int(np.argmax(masked))
+        m_act = int(np.argmax(masked))
+        if int(np.argmax(probs)) != m_act:
+            raw_matches_masked = False
+        return m_act
 
-    after_raw_metrics = eval_economy_policy(onnx_raw_policy, episodes=episodes, horizon=horizon)
-    after_masked_metrics = eval_economy_policy(onnx_masked_policy, episodes=episodes, horizon=horizon)
+    after_masked_metrics = eval_economy_policy(
+        onnx_masked_policy,
+        episodes=episodes,
+        horizon=horizon,
+        seed=seed,
+        include_episodes=include_episodes,
+    )
+    if raw_matches_masked and getattr(onnx_predict, "input_dim", FEATURE_DIM) >= 168:
+        after_raw_metrics = dict(after_masked_metrics)
+    else:
+        after_raw_metrics = eval_economy_policy(onnx_raw_policy, episodes=episodes, horizon=horizon, seed=seed)
 
     if precomputed_rollouts is not None:
         rollouts = precomputed_rollouts
         native_ffi = bool(native_ffi_flag)
     else:
         battle_ffi = BattleEngineFfi()
-        rollouts = generate_combat_rollouts(battle_ffi, n_samples=combat_samples, seed=99)
+        rollouts = generate_combat_rollouts(battle_ffi, n_samples=combat_samples, seed=GATE_COMBAT_SEED)
         native_ffi = battle_ffi.native_available
     y_true = np.asarray([t for _, t in rollouts], dtype=np.float32)
     y_before: list[float] = []
@@ -551,14 +704,21 @@ def evaluate_onnx_summary(
 
     raid_probes = eval_raid_discrimination(onnx_predict)
 
-    profiles: dict[str, dict[str, float]] = {}
+    profiles: dict[str, dict[str, Any]] = {}
     if include_profiles:
         for pid, pname in [(0, "MINEUR"), (1, "RAIDEUR"), (2, "SCIENTIFIQUE")]:
             profiles[pname] = eval_economy_policy(
-                onnx_masked_policy, episodes=max(12, episodes // 3), horizon=horizon, profile_filter=pid
+                onnx_masked_policy,
+                episodes=max(12, episodes // 3),
+                horizon=horizon,
+                seed=seed + 1000 + pid,
+                profile_filter=pid,
             )
 
     return {
+        "seed": seed,
+        "input_dim": int(getattr(onnx_predict, "input_dim", FEATURE_DIM)),
+        "action_dim": int(getattr(onnx_predict, "action_dim", MACRO_ACTION_DIM)),
         "episodes": episodes,
         "horizon_hours": horizon,
         "combat_samples": combat_samples,
@@ -597,6 +757,7 @@ def main() -> int:
     parser.add_argument("--episodes", type=int, default=72)
     parser.add_argument("--horizon", type=int, default=168, help="Simulated virtual hours per match (default 168h = 7 days)")
     parser.add_argument("--combat-samples", type=int, default=600)
+    parser.add_argument("--seed", type=int, default=GATE_SEED, help="Disjoint Gate tournament seed (default 99901)")
     args = parser.parse_args()
 
     if not os.path.isfile(args.onnx):
@@ -607,7 +768,7 @@ def main() -> int:
     shared_native_ffi: bool | None = None
     if args.compare or args.compare_json:
         battle_ffi = BattleEngineFfi()
-        shared_rollouts = generate_combat_rollouts(battle_ffi, n_samples=args.combat_samples, seed=99)
+        shared_rollouts = generate_combat_rollouts(battle_ffi, n_samples=args.combat_samples, seed=GATE_COMBAT_SEED)
         shared_native_ffi = battle_ffi.native_available
 
     is_compare = bool(args.compare or args.compare_json)
@@ -621,6 +782,8 @@ def main() -> int:
             precomputed_rollouts=shared_rollouts,
             native_ffi_flag=shared_native_ffi,
             include_untrained=not is_compare,
+            seed=args.seed,
+            include_episodes=is_compare,
         )
     except Exception as exc:
         print(f"Unable to run ONNX in Python ({exc}); inspect PHP bot:benchmark-ai.")
@@ -640,6 +803,8 @@ def main() -> int:
                     native_ffi_flag=shared_native_ffi,
                     include_untrained=False,
                     precomputed_roi=cand["roi_reference"],
+                    seed=args.seed,
+                    include_episodes=True,
                 )
             except Exception:
                 base = None
