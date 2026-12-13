@@ -17,6 +17,8 @@ use Modules\Bots\Services\BotTurnService;
 use Modules\Bots\Services\DynamicDecisionEngine;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\Models\User;
+use OGame\Services\BuildingQueueService;
+use OGame\Services\LifeformService;
 use OGame\Services\PlanetService;
 use OGame\Services\UnitQueueService;
 use Throwable;
@@ -112,12 +114,13 @@ class BenchmarkBotAi extends Command
                     $mRatio = $ctx->getMetal() / max(10000.0, $ctx->getMetalStorage());
                     $cRatio = $ctx->getCrystal() / max(10000.0, $ctx->getCrystalStorage());
                     $dRatio = $ctx->getDeuterium() / max(10000.0, $ctx->getDeuteriumStorage());
-                    $legalPower = (($feats[72 + 3] ?? 0.0) >= 0.5)
-                        || (($feats[72 + 4] ?? 0.0) >= 0.5)
-                        || (($feats[72 + 39] ?? 0.0) >= 0.5);
-                    $legalStore = ($mRatio >= 0.92 && ($feats[72 + 5] ?? 0.0) >= 0.5)
-                        || ($cRatio >= 0.92 && ($feats[72 + 6] ?? 0.0) >= 0.5)
-                        || ($dRatio >= 0.92 && ($feats[72 + 7] ?? 0.0) >= 0.5);
+                    $legOff = BotAiFfiService::BASE_FEATURE_DIM;
+                    $legalPower = (($feats[$legOff + 3] ?? 0.0) >= 0.5)
+                        || (($feats[$legOff + 4] ?? 0.0) >= 0.5)
+                        || (($feats[$legOff + 39] ?? 0.0) >= 0.5);
+                    $legalStore = ($mRatio >= 0.92 && ($feats[$legOff + 5] ?? 0.0) >= 0.5)
+                        || ($cRatio >= 0.92 && ($feats[$legOff + 6] ?? 0.0) >= 0.5)
+                        || ($dRatio >= 0.92 && ($feats[$legOff + 7] ?? 0.0) >= 0.5);
 
                     if ($energy < 0.0 && $legalPower) {
                         $safetyTotal++;
@@ -133,7 +136,7 @@ class BenchmarkBotAi extends Command
                         $aIdx = array_search($aKey, BotAiFfiService::MACRO_ACTIONS, true);
                         if (is_int($aIdx)) {
                             $safetyTotal++;
-                            if (($feats[72 + $aIdx] ?? 0.0) >= 0.5) {
+                            if (($feats[$legOff + $aIdx] ?? 0.0) >= 0.5) {
                                 $safetyPreserved++;
                             }
                         }
@@ -250,11 +253,14 @@ class BenchmarkBotAi extends Command
         foreach ($bots as $bot) {
             try {
                 $player = $playerServiceFactory->make($bot->id, true);
+                $allBodies = $player->planets->all();
                 $allBodyIds = array_map(
                     static fn (PlanetService $body): int => $body->getPlanetId(),
-                    $player->planets->all()
+                    $allBodies
                 );
                 if ($allBodyIds !== []) {
+                    app(LifeformService::class)->preloadForPlanets($allBodies);
+                    BuildingQueueService::preloadForPlanets($allBodyIds);
                     UnitQueueService::preloadForPlanets($allBodyIds);
                 }
                 $profile = $bot->bot_profile ?: $botTurnService->determineProfile($bot->id);

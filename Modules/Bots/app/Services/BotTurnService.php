@@ -1054,10 +1054,117 @@ class BotTurnService
                         $logger,
                         $turnActions,
                         $maxActionsPerTurn,
-                        $turnDeadline
+                        $turnDeadline,
+                        $isAutonomousAi && $this->botAiFfiService->supportsLifeformsActions()
                     );
                 } catch (Throwable $e) {
                     $this->logJson('LIFEFORM_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
+                }
+            }
+
+            $autonomousMoonsHandled = $isAutonomousAi && $this->botAiFfiService->supportsMoonActions();
+            if ($autonomousMoonsHandled) {
+                foreach ($playerService->planets->allMoons() as $moonService) {
+                    if ($turnActions >= $maxActionsPerTurn || microtime(true) >= $turnDeadline) {
+                        break;
+                    }
+                    $moonName = $moonService->getPlanetName();
+                    $moonId = $moonService->getPlanetId();
+                    try {
+                        $moonService->update();
+                    } catch (Throwable $e) {
+                        $this->logJson('MOON_REFRESH_ERROR', ['bot' => $bot->username, 'moon' => $moonName], $e);
+                    }
+                    $moonFleetsaved = false;
+                    try {
+                        $moonFleetsaved = $this->botFleetsaveService->processFleetsave($playerService, $moonService, $logger);
+                    } catch (Throwable $e) {
+                        $this->logJson('FLEET_SAVE_ERROR', ['bot' => $bot->username, 'planet' => $moonName], $e);
+                    }
+                    $moonIncomingThreat = $this->botFleetsaveService->hasIncomingThreat($moonId);
+                    $moonPasses = min(3, max(1, $maxActionsPerTurn - $turnActions));
+                    for ($mPass = 0; $mPass < $moonPasses && $turnActions < $maxActionsPerTurn && microtime(true) < $turnDeadline; $mPass++) {
+                        if ($mPass > 0) {
+                            BuildingQueueService::clearCache($moonId);
+                            UnitQueueService::clearCache($moonId);
+                            try {
+                                $moonService->update();
+                            } catch (Throwable) {
+                                break;
+                            }
+                        }
+                        $moonCtx = new BotContext(
+                            botId: $bot->id,
+                            botName: $bot->username,
+                            planetId: $moonId,
+                            planetName: $moonName,
+                            profile: $profile,
+                            playerService: $playerService,
+                            planetService: $moonService,
+                            researches: $researchesLevels,
+                            characterClass: $bot->character_class ?? 0,
+                            subType: $subType,
+                            incomingThreat: $moonIncomingThreat
+                        );
+                        $recordMoonTraj = $this->trajectoryLogger->isEnabled();
+                        $moonBeforeFeats = $recordMoonTraj ? $this->botAiFfiService->extractFeatures($moonCtx) : [];
+                        $rankedMoonActions = $this->decisionEngine->evaluateRankedActions($moonCtx);
+                        $moonPrimary = null;
+                        $moonSavedOnly = false;
+                        foreach ($rankedMoonActions as $mAct) {
+                            if ($moonFleetsaved && $mAct->type === 'build_unit') {
+                                continue;
+                            }
+                            if ($mAct->type === 'strategic' && $mAct->target === 'save_resources') {
+                                $moonPrimary = $mAct;
+                                $moonSavedOnly = true;
+                                $turnActions++;
+                                break;
+                            }
+                            if ($this->executeDecisionAction($moonCtx, $mAct, $logger)) {
+                                $moonPrimary = $mAct;
+                                $turnActions++;
+                                break;
+                            }
+                        }
+                        if ($moonPrimary === null) {
+                            break;
+                        }
+                        if (!$moonSavedOnly) {
+                            BuildingQueueService::clearCache($moonId);
+                            UnitQueueService::clearCache($moonId);
+                            try {
+                                $moonService->update();
+                            } catch (Throwable) {
+                                // Safe continuation
+                            }
+                        }
+                        if ($recordMoonTraj) {
+                            $mBucket = $this->botAiFfiService->mapActionToBucket($moonPrimary);
+                            if ($mBucket !== null) {
+                                $moonAfterFeats = $moonSavedOnly ? $moonBeforeFeats : $this->botAiFfiService->extractFeatures($moonCtx);
+                                $this->trajectoryLogger->recordMacroTransition(
+                                    $moonCtx,
+                                    $moonBeforeFeats,
+                                    $mBucket,
+                                    $moonPrimary->type . ':' . $moonPrimary->target,
+                                    true,
+                                    false,
+                                    false,
+                                    $moonAfterFeats,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    $this->botAiFfiService->getLastAux(),
+                                    $this->botAiFfiService->getMode(),
+                                    'onnx'
+                                );
+                            }
+                        }
+                        if ($moonSavedOnly) {
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -1142,7 +1249,7 @@ class BotTurnService
             }
 
             try {
-                $this->botMoonService->processBotMoons($playerService, $profile, $logger);
+                $this->botMoonService->processBotMoons($playerService, $profile, $logger, $autonomousMoonsHandled);
             } catch (Throwable $e) {
                 $this->logJson('MOON_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
             }
@@ -1226,6 +1333,17 @@ class BotTurnService
     {
         try {
             $planet = $context->planetService;
+
+            if ($decision->type === 'lifeform') {
+                return $this->botLifeformService->executeMacroAction(
+                    $context->playerService,
+                    $planet,
+                    $decision->target,
+                    $context->profile,
+                    $logger
+                );
+            }
+
             $object = $this->objectService->getObjectByMachineName($decision->target);
 
             switch ($decision->type) {
@@ -1247,6 +1365,15 @@ class BotTurnService
                     $maxQueueFill = max(1, min(5, (int) config('bots.max_build_queue_fill', 2)));
                     $queuedCount = $buildQueue->count();
                     if (!$buildQueue->isQueueFull() && $queuedCount < $maxQueueFill) {
+                        // Hard Moon Anti-Deadlock guard: never occupy the last free field on a moon with anything other than lunar_base
+                        if (
+                            $planet->isMoon()
+                            && $decision->target !== 'lunar_base'
+                            && ($planet->getPlanetFieldMax() - $planet->getBuildingCount() - $queuedCount) <= 1
+                        ) {
+                            break;
+                        }
+
                         $isMine = in_array($decision->target, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true);
                         if ($isMine && $queuedCount > 0 && $context->getEnergy() < 50) {
                             break;

@@ -718,6 +718,7 @@ class BotLifeformService
      *     best_tech_econ: array{slot_index: int, tech_id: int, cost: Resources, roi: float, affordable: bool}|null,
      *     best_tech_fleet: array{slot_index: int, tech_id: int, cost: Resources, roi: float, affordable: bool}|null,
      *     bonuses: array<string, float>,
+     *     combat_exp_bonus: float,
      *     best_lf_roi_vs_mine: float,
      * }
      */
@@ -820,6 +821,36 @@ class BotLifeformService
         }
 
         $bonuses = $this->lifeformService->getPlanetBonuses($planet);
+        $xpMultiplier = 1.0 + ($this->lifeformService->getRaceLevel($user, $lifeform->lifeform_type) * 0.001);
+        $combatExpBonus = (float) ($bonuses['expedition_boost'] ?? 0.0)
+            + (float) ($bonuses['debris_recovery'] ?? 0.0)
+            + (float) ($bonuses['shipyard_speed'] ?? 0.0);
+        foreach (($lifeform->techs ?? []) as $slotData) {
+            if (!is_array($slotData)) {
+                continue;
+            }
+            $techId = isset($slotData['tech_id']) ? (int) $slotData['tech_id'] : null;
+            $lvl = (int) ($slotData['level'] ?? 0);
+            if ($techId === null || $lvl <= 0) {
+                continue;
+            }
+            try {
+                $techObj = ObjectService::getObjectById($techId);
+            } catch (Throwable) {
+                continue;
+            }
+            if (!$techObj instanceof LifeformTechObject || $techObj->bonus_scope !== 'empire') {
+                continue;
+            }
+            if (!in_array($techObj->bonus_type, self::FLEET_BONUS_TYPES, true)) {
+                continue;
+            }
+            $perLvl = in_array($techObj->bonus_type, ['expedition_slots', 'class_bonus'], true)
+                ? ($techObj->bonus_per_level * 0.08)
+                : ($techObj->bonus_per_level * $xpMultiplier);
+            $combatExpBonus += max(0.0, $perLvl * $lvl);
+        }
+
         $bestLfRoi = max(
             $bestEconBld['roi'] ?? 0.0,
             $bestTechEcon['roi'] ?? 0.0,
@@ -838,6 +869,7 @@ class BotLifeformService
             'best_tech_econ' => $bestTechEcon,
             'best_tech_fleet' => $bestTechFleet,
             'bonuses' => $bonuses,
+            'combat_exp_bonus' => $combatExpBonus,
             'best_lf_roi_vs_mine' => $roiRatio,
         ];
     }
@@ -940,14 +972,38 @@ class BotLifeformService
         int &$turnActions = 0,
         int $maxActionsPerTurn = 15,
         float|null $turnDeadline = null,
+        bool $autonomousAiHandledUpgrades = false,
     ): void {
         $planet = $planetService->getPlanet();
         $user = $playerService->getUser();
 
         $lifeform = $this->ensureSpeciesSelection($planet, $user, $profile, $planetService->getPlanetName(), $logger);
 
-        // Protect saving decisions made by v9 AI so LF upgrades never siphon mine/Astro stockpiles.
-        if ($shouldSaveResources || $lifeform->lifeform_type === LifeformType::NONE) {
+        if ($lifeform->lifeform_type === LifeformType::NONE) {
+            return;
+        }
+
+        // In autonomous v10/v11 mode, the neural network handles building/tech upgrades directly via actions 48..51;
+        // keep only opportunistic artifact swaps and galactic lifeform discoveries here.
+        if ($autonomousAiHandledUpgrades) {
+            $discovered = $this->lifeformService->getDiscoveredSpecies($user);
+            $planetCount = max(1, $playerService->planets->planetCount());
+            if ((int) ($user->artifacts ?? 0) >= 200 && count($discovered) > 1) {
+                for ($slot = 1; $slot <= 18; $slot++) {
+                    if ($this->maybeSwapTechWithArtifacts($planet, $user, $slot, $profile, $discovered, $planetCount, $logger)) {
+                        break;
+                    }
+                }
+            }
+            if (!$shouldSaveResources) {
+                $this->processDiscoveries($planetService, $planet, $user, $logger);
+            }
+
+            return;
+        }
+
+        // Protect saving decisions made by AI so LF upgrades never siphon mine/Astro stockpiles.
+        if ($shouldSaveResources) {
             return;
         }
 
@@ -1526,6 +1582,7 @@ class BotLifeformService
      *     best_tech_econ: null,
      *     best_tech_fleet: null,
      *     bonuses: array<string, float>,
+     *     combat_exp_bonus: float,
      *     best_lf_roi_vs_mine: float,
      * }
      */
@@ -1550,6 +1607,7 @@ class BotLifeformService
             'best_tech_econ' => null,
             'best_tech_fleet' => null,
             'bonuses' => [],
+            'combat_exp_bonus' => 0.0,
             'best_lf_roi_vs_mine' => 0.0,
         ];
     }

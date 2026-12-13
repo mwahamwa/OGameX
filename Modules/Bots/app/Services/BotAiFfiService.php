@@ -19,7 +19,7 @@ use OGame\Services\UnitQueueService;
 use Throwable;
 
 /**
- * Pure-Rust tract-onnx FFI inference service for Bot AI v9 (168 action-aware features -> 48 actions + multi-head strategy).
+ * Pure-Rust tract-onnx FFI inference service for Bot AI v11 (194 action-aware features -> 55 actions + multi-head strategy).
  *
  * Uses process-wide OnceLock model caching inside libbot_ai_ffi.so and
  * gracefully degrades to deterministic PHP heuristics when the shared library
@@ -27,7 +27,7 @@ use Throwable;
  */
 class BotAiFfiService
 {
-    public const string MODEL_VERSION = 'v9';
+    public const string MODEL_VERSION = 'v11';
 
     public const string DECISION_SOURCE_PREFIX = 'onnx_autonomous_';
 
@@ -57,15 +57,27 @@ class BotAiFfiService
         return self::$modelBuildVersionCache[$cacheKey] = self::MODEL_VERSION;
     }
 
-    public const int SCHEMA_VERSION = 9;
+    public const int SCHEMA_VERSION = 11;
 
     public const int MIN_ABI_VERSION = 2;
 
-    public const int BASE_FEATURE_DIM = 72;
+    public const int BASE_FEATURE_DIM = 84;
 
-    public const int FEATURE_DIM = 168;
+    public const int FEATURE_DIM = 194;
 
-    public const int MACRO_ACTION_DIM = 48;
+    public const int MACRO_ACTION_DIM = 55;
+
+    public const int LEGACY_BASE_FEATURE_DIM = 72;
+
+    public const int LEGACY_FEATURE_DIM = 168;
+
+    public const int LEGACY_MACRO_ACTION_DIM = 48;
+
+    public const int V10_BASE_FEATURE_DIM = 80;
+
+    public const int V10_FEATURE_DIM = 184;
+
+    public const int V10_MACRO_ACTION_DIM = 52;
 
     public const int STRATEGY_DIM = 4;
 
@@ -111,10 +123,10 @@ class BotAiFfiService
     }
 
     /** @var array<int, int> */
-    private const array SAVE_TARGET_BUCKETS = [0, 1, 2, 4, 11, 13, 14, 15];
+    private const array SAVE_TARGET_BUCKETS = [0, 1, 2, 4, 11, 13, 14, 15, 52];
 
     /**
-     * Canonical 48 action buckets matching BotBrainNetV4 ONNX macro_logits output head.
+     * Canonical 55 action buckets matching BotBrainNetV5 ONNX macro_logits output head.
      *
      * @var array<int, string>
      */
@@ -171,6 +183,15 @@ class BotAiFfiService
         46 => 'build_unit:colony_ship',
         // 47: Explicit strategic wait/save resources
         47 => 'strategic:save_resources',
+        // 48..51: Lifeforms macro actions (v10/v11)
+        48 => 'lifeform:unlock_pop',
+        49 => 'lifeform:econ_building',
+        50 => 'lifeform:tech_econ',
+        51 => 'lifeform:tech_fleet',
+        // 52..54: Moon facilities (v10/v11)
+        52 => 'build_building:lunar_base',
+        53 => 'build_building:sensor_phalanx',
+        54 => 'build_building:jump_gate',
     ];
 
     /**
@@ -190,6 +211,19 @@ class BotAiFfiService
         10 => 'research_lab',
         11 => 'nano_factory',
         12 => 'terraformer',
+        52 => 'lunar_base',
+        53 => 'sensor_phalanx',
+        54 => 'jump_gate',
+    ];
+
+    /**
+     * @var array<int, string>
+     */
+    private const array LIFEFORM_BUCKETS = [
+        48 => 'unlock_pop',
+        49 => 'econ_building',
+        50 => 'tech_econ',
+        51 => 'tech_fleet',
     ];
 
     /**
@@ -414,6 +448,16 @@ class BotAiFfiService
         return self::$loadedAbiVersion;
     }
 
+    public function supportsLifeformsActions(): bool
+    {
+        return self::$loadedActionDim >= self::V10_MACRO_ACTION_DIM;
+    }
+
+    public function supportsMoonActions(): bool
+    {
+        return self::$loadedActionDim >= self::MACRO_ACTION_DIM;
+    }
+
     /**
      * @return array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float}
      */
@@ -592,7 +636,7 @@ class BotAiFfiService
         if (self::$actionMetaCache === null) {
             $meta = [];
             $allNames = [
-                ...self::BUILDING_BUCKETS,
+                ...array_values(self::BUILDING_BUCKETS),
                 ...array_values(self::RESEARCH_BUCKETS),
                 ...array_values(self::UNIT_BUCKETS),
             ];
@@ -959,6 +1003,12 @@ class BotAiFfiService
 
         $allPlanets = $player->planets->all();
         $planetCount = max(1, $player->planets->planetCount());
+        $moonCount = 0;
+        foreach ($allPlanets as $bodyItem) {
+            if ($bodyItem->isMoon()) {
+                $moonCount++;
+            }
+        }
         $maxPlanets = max(1, $player->getMaxPlanetAmount());
         $botId = $player->getId();
         if (!isset(self::$empireAvgEconCache[$botId])) {
@@ -1023,6 +1073,21 @@ class BotAiFfiService
         $energyUsed = max(1.0, (float) $planet->energyConsumption()->get());
 
         $labLevel = (int) ($planetModel->research_lab ?? 0);
+
+        $lifeformState = $snapshot !== null && isset($snapshot['lifeform']) && is_array($snapshot['lifeform'])
+            ? $snapshot['lifeform']
+            : (!$planet->isMoon() ? resolve(BotLifeformService::class)->evaluateLifeformState($context) : null);
+        $hasLifeform = !empty($lifeformState['has_lifeform']);
+        $lfUnlockedSlots = (int) ($lifeformState['unlocked_slots'] ?? 0);
+        $lfPopUnlock = is_array($lifeformState['pop_unlock'] ?? null) ? $lifeformState['pop_unlock'] : [];
+        $lfPopBottleneck = !empty($lfPopUnlock['needs_unlock']);
+        $lfBonuses = is_array($lifeformState['bonuses'] ?? null) ? $lifeformState['bonuses'] : [];
+        $lfAllProd = (float) ($lfBonuses['all_production'] ?? 0.0) + (float) ($lfBonuses['all_mine_production'] ?? 0.0);
+        $lfMetalBonus = (float) ($lfBonuses['metal_production'] ?? 0.0) + $lfAllProd;
+        $lfCrystalBonus = (float) ($lfBonuses['crystal_production'] ?? 0.0) + $lfAllProd;
+        $lfDeutBonus = (float) ($lfBonuses['deuterium_production'] ?? 0.0) + $lfAllProd;
+        $lfCombatExpBonus = (float) ($lifeformState['combat_exp_bonus'] ?? 0.0);
+        $lfBestRoiVsMine = (float) ($lifeformState['best_lf_roi_vs_mine'] ?? 0.0);
 
         return [
             // 0..31: Core v3 features
@@ -1100,11 +1165,25 @@ class BotAiFfiService
             69 => $targetShipUnits > 0.0 ? $this->clamp($capitalShipUnits / $targetShipUnits, 0.0, 1.0) : 0.0,
             70 => $this->clamp(log1p($fuelCost) / 14.0, 0.0, 1.5),
             71 => $this->clamp($distance / 20000.0, 0.0, 1.5),
+            // 72..79: Lifeforms telemetry (v10/v11)
+            72 => $hasLifeform ? 1.0 : 0.0,
+            73 => $this->clamp($lfUnlockedSlots / 18.0, 0.0, 1.0),
+            74 => $lfPopBottleneck ? 1.0 : 0.0,
+            75 => $this->clamp($lfMetalBonus, 0.0, 2.0),
+            76 => $this->clamp($lfCrystalBonus, 0.0, 2.0),
+            77 => $this->clamp($lfDeutBonus, 0.0, 2.0),
+            78 => $this->clamp($lfCombatExpBonus, 0.0, 2.0),
+            79 => $this->clamp($lfBestRoiVsMine / 2.0, 0.0, 1.5),
+            // 80..83: Moons telemetry (v10/v11)
+            80 => $this->clamp((int) ($planetModel->lunar_base ?? 0) / 15.0, 0.0, 1.5),
+            81 => $this->clamp((int) ($planetModel->sensor_phalanx ?? 0) / 12.0, 0.0, 1.5),
+            82 => $this->clamp((int) ($planetModel->jump_gate ?? 0) / 3.0, 0.0, 1.5),
+            83 => $this->clamp($moonCount / 10.0, 0.0, 1.5),
         ];
     }
 
     /**
-     * Extract full 168-float v9 feature vector: [0..71] base telemetry + [72..119] legal_mask + [120..167] action_readiness.
+     * Extract full 194-float v11 feature vector: [0..83] base telemetry + [84..138] legal_mask + [139..193] action_readiness.
      *
      * @param array<string, mixed> $raidContext
      * @return array<int, float>
@@ -1158,6 +1237,8 @@ class BotAiFfiService
      *     buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>,
      *     researches: array<int, array{name: string, targetLevel: int}>,
      *     units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>,
+     *     lifeforms: array<int, array{target: string, roi: float}>,
+     *     lifeform: array<string, mixed>,
      *     metal: float,
      *     crystal: float,
      *     deut: float,
@@ -1252,6 +1333,27 @@ class BotAiFfiService
             + ($queuedByObjectId[202] ?? 0)
             + ($queuedByObjectId[203] ?? 0);
         $researchInProgress = resolve(ResearchQueueService::class)->retrieveQueueItemsForPlayer($player)->isNotEmpty();
+        $moonCount = 0;
+        foreach ($player->planets->all() as $bodyItem) {
+            if ($bodyItem->isMoon()) {
+                $moonCount++;
+            }
+        }
+        $lifeformState = !$isMoon
+            ? resolve(BotLifeformService::class)->evaluateLifeformState($context)
+            : [
+                'has_lifeform' => false,
+                'species' => 0,
+                'unlocked_slots' => 0,
+                'pop_unlock' => ['needs_unlock' => false, 'bottleneck' => 'none'],
+                'best_unlock_building' => null,
+                'best_econ_building' => null,
+                'best_tech_econ' => null,
+                'best_tech_fleet' => null,
+                'bonuses' => [],
+                'combat_exp_bonus' => 0.0,
+                'best_lf_roi_vs_mine' => 0.0,
+            ];
 
         $snapshotKey = $context->planetId
             . '|' . round($metalAmt)
@@ -1265,12 +1367,18 @@ class BotAiFfiService
             . '|' . $totalCombatShips
             . '|' . $currentCargos
             . '|' . (int) ($planetModel->espionage_probe ?? 0)
+            . '|' . (int) ($planetModel->lunar_base ?? 0)
+            . '|' . (int) ($planetModel->sensor_phalanx ?? 0)
+            . '|' . (int) ($planetModel->jump_gate ?? 0)
+            . '|' . $moonCount
+            . '|' . (!empty($lifeformState['has_lifeform']) ? 1 : 0)
+            . '|' . (int) ($lifeformState['unlocked_slots'] ?? 0)
             . '|' . $context->profile
             . '|' . $context->subType
             . '|' . sprintf('%.3f', $fleetAggression);
 
         if (self::$lastPlanetSnapshot !== null && self::$lastPlanetSnapshotKey === $snapshotKey) {
-            /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
+            /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, lifeforms: array<int, array{target: string, roi: float}>, lifeform: array<string, mixed>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
             $cached = self::$lastPlanetSnapshot;
 
             return $cached;
@@ -1339,6 +1447,7 @@ class BotAiFfiService
         $buildings = [];
         $researches = [];
         $units = [];
+        $lifeforms = [];
         $anyLegal = false;
 
         $computeReadiness = function (float $cm, float $cc, float $cd) use ($metalAmt, $crystalAmt, $deutAmt, $metalCap, $crystalCap, $deutCap): float {
@@ -1352,7 +1461,7 @@ class BotAiFfiService
             return $this->clamp(min($rm, $rc, $rd), 0.0, 1.0);
         };
 
-        // 0..12 Buildings
+        // 0..12 & 52..54 Buildings (planets + moon facilities)
         if (!$buildingQueueFull) {
             foreach (self::BUILDING_BUCKETS as $bIdx => $machineName) {
                 if (!$this->isBuildingCandidateAllowed(
@@ -1369,7 +1478,8 @@ class BotAiFfiService
                     $energy,
                     $metalRatio,
                     $crystalRatio,
-                    $deutRatio
+                    $deutRatio,
+                    $moonCount
                 )) {
                     continue;
                 }
@@ -1508,11 +1618,45 @@ class BotAiFfiService
             }
         }
 
-        // 47: save_resources
+        // 48..51: Lifeforms macro actions (planets only, non-energy emergency)
+        if (!$isMoon && !$hasEnergyEmergency && !empty($lifeformState['has_lifeform'])) {
+            $lfCandidateByTarget = [
+                'unlock_pop' => $lifeformState['best_unlock_building'] ?? null,
+                'econ_building' => $lifeformState['best_econ_building'] ?? null,
+                'tech_econ' => $lifeformState['best_tech_econ'] ?? null,
+                'tech_fleet' => $lifeformState['best_tech_fleet'] ?? null,
+            ];
+            foreach (self::LIFEFORM_BUCKETS as $lfIdx => $lfTarget) {
+                $cand = $lfCandidateByTarget[$lfTarget] ?? null;
+                if (!is_array($cand)) {
+                    continue;
+                }
+                $costObj = $cand['cost'] ?? null;
+                $cm = $costObj !== null ? (float) $costObj->metal->get() : 0.0;
+                $cc = $costObj !== null ? (float) $costObj->crystal->get() : 0.0;
+                $cd = $costObj !== null ? (float) $costObj->deuterium->get() : 0.0;
+                if (!empty($cand['affordable'])) {
+                    $legal[$lfIdx] = 1.0;
+                    $readiness[$lfIdx] = 1.0;
+                    $affordable[$lfIdx] = true;
+                    $anyLegal = true;
+                    $lifeforms[$lfIdx] = [
+                        'target' => $lfTarget,
+                        'roi' => (float) ($cand['roi'] ?? 0.0),
+                    ];
+                } else {
+                    $readiness[$lfIdx] = $computeReadiness($cm, $cc, $cd);
+                }
+            }
+        }
+
+        // 47: save_resources (block only when a real energy emergency or a legally buildable overflow store exists)
         $storeIds = $this->getStoreObjectIds();
-        $overflowWithoutQueuedStore = ($metalRatio >= 0.88 && !isset($queuedBuildingObjectIds[$storeIds['metal']]))
-            || ($crystalRatio >= 0.88 && !isset($queuedBuildingObjectIds[$storeIds['crystal']]))
-            || ($deutRatio >= 0.88 && !isset($queuedBuildingObjectIds[$storeIds['deut']]));
+        $overflowWithoutQueuedStore = !$isMoon && (
+            ($metalRatio >= 0.88 && !isset($queuedBuildingObjectIds[$storeIds['metal']]) && ($legal[5] ?? 0.0) >= 0.5)
+            || ($crystalRatio >= 0.88 && !isset($queuedBuildingObjectIds[$storeIds['crystal']]) && ($legal[6] ?? 0.0) >= 0.5)
+            || ($deutRatio >= 0.88 && !isset($queuedBuildingObjectIds[$storeIds['deut']]) && ($legal[7] ?? 0.0) >= 0.5)
+        );
         if ((!$hasEnergyEmergency && !$overflowWithoutQueuedStore) || !$anyLegal) {
             $legal[47] = 1.0;
         }
@@ -1534,6 +1678,8 @@ class BotAiFfiService
             'buildings' => $buildings,
             'researches' => $researches,
             'units' => $units,
+            'lifeforms' => $lifeforms,
+            'lifeform' => $lifeformState,
             'metal' => $metalAmt,
             'crystal' => $crystalAmt,
             'deut' => $deutAmt,
@@ -1622,17 +1768,18 @@ class BotAiFfiService
         try {
             $startNs = hrtime(true);
 
-            $effectiveDim = self::$loadedInputDim === self::BASE_FEATURE_DIM
-                ? self::BASE_FEATURE_DIM
-                : self::FEATURE_DIM;
+            $effectiveDim = self::$loadedInputDim > 0 ? self::$loadedInputDim : self::FEATURE_DIM;
+            $effectiveActionDim = self::$loadedActionDim > 0 ? self::$loadedActionDim : self::MACRO_ACTION_DIM;
+            $projected = $this->projectFeaturesForDim($features, $effectiveDim);
+
             $inBuf = $ffi->new('float[' . $effectiveDim . ']');
-            $outMacroBuf = $ffi->new('float[' . self::MACRO_ACTION_DIM . ']');
+            $outMacroBuf = $ffi->new('float[' . $effectiveActionDim . ']');
             $outRaidBuf = $ffi->new('float[1]');
             $outBatchBuf = $ffi->new('float[1]');
             $outStratBuf = $ffi->new('float[' . self::STRATEGY_DIM . ']');
 
             for ($i = 0; $i < $effectiveDim; $i++) {
-                $inBuf[$i] = $features[$i] ?? 0.0;
+                $inBuf[$i] = $projected[$i] ?? 0.0;
             }
 
             // @phpstan-ignore-next-line
@@ -1640,7 +1787,7 @@ class BotAiFfiService
                 $inBuf,
                 $effectiveDim,
                 $outMacroBuf,
-                self::MACRO_ACTION_DIM,
+                $effectiveActionDim,
                 $outRaidBuf,
                 $outBatchBuf,
                 $outStratBuf,
@@ -1649,7 +1796,7 @@ class BotAiFfiService
             if ($rc !== 0) {
                 if (!self::$unavailableLogged) {
                     self::$unavailableLogged = true;
-                    Log::channel('bots')->warning("BOT_AI_FFI_PREDICT_RC={$rc} (in_dim={$effectiveDim}, act_dim=" . self::$loadedActionDim . ')');
+                    Log::channel('bots')->warning("BOT_AI_FFI_PREDICT_RC={$rc} (in_dim={$effectiveDim}, act_dim={$effectiveActionDim})");
                 }
 
                 return null;
@@ -1662,9 +1809,9 @@ class BotAiFfiService
             $macroLogits = [];
             $maxLogit = -INF;
             for ($i = 0; $i < self::MACRO_ACTION_DIM; $i++) {
-                $logit = (float) $outMacroBuf[$i];
+                $logit = $i < $effectiveActionDim ? (float) $outMacroBuf[$i] : -1000.0;
                 if (!is_finite($logit)) {
-                    $logit = 0.0;
+                    $logit = $i < $effectiveActionDim ? 0.0 : -1000.0;
                 }
                 $macroLogits[$i] = $logit;
                 if ($logit > $maxLogit) {
@@ -1941,8 +2088,22 @@ class BotAiFfiService
                         'batch_scale' => $prediction['batch_scale'],
                     ], $extraPayload)
                 );
+            } elseif (isset($state['lifeforms'][$bucketIdx])) {
+                $lf = $state['lifeforms'][$bucketIdx];
+                $actions[] = new BotAction(
+                    'lifeform',
+                    $lf['target'],
+                    1,
+                    $prob <= 0.0001 ? 0.0004 : round($prob * 1000.0, 4),
+                    [
+                        'source' => self::DECISION_SOURCE,
+                        'ai_prob' => round($prob, 4),
+                        'ai_bucket' => $bucketName,
+                        'lf_roi' => round($lf['roi'], 4),
+                    ]
+                );
             } elseif ($bucketIdx === 47) {
-                if ($hasEnergyEmergency || ($state['overflowWithoutQueuedStore'] && !$savingForTopTarget)) {
+                if (($state['legal'][47] ?? 0.0) < 0.5) {
                     continue;
                 }
 
@@ -2109,22 +2270,25 @@ class BotAiFfiService
                 }
                 // @phpstan-ignore-next-line
                 $detectedDim = (int) self::$sharedFfi->bot_ai_input_dim();
-                if (!in_array($detectedDim, [self::BASE_FEATURE_DIM, self::FEATURE_DIM], true)) {
-                    if (!self::$unavailableLogged) {
-                        self::$unavailableLogged = true;
-                        Log::channel('bots')->warning("BOT_AI_FFI_INPUT_DIM_MISMATCH: detected={$detectedDim}, expected=" . self::FEATURE_DIM);
-                    }
-
-                    return false;
-                }
                 $detectedActionDim = self::$hasActionDimSymbol
                     // @phpstan-ignore-next-line
                     ? (int) self::$sharedFfi->bot_ai_action_dim()
-                    : self::MACRO_ACTION_DIM;
-                if ($detectedActionDim !== self::MACRO_ACTION_DIM) {
+                    : match ($detectedDim) {
+                        self::LEGACY_BASE_FEATURE_DIM, self::LEGACY_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
+                        self::V10_FEATURE_DIM => self::V10_MACRO_ACTION_DIM,
+                        default => self::MACRO_ACTION_DIM,
+                    };
+
+                $validLayouts = [
+                    self::LEGACY_BASE_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
+                    self::LEGACY_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
+                    self::V10_FEATURE_DIM => self::V10_MACRO_ACTION_DIM,
+                    self::FEATURE_DIM => self::MACRO_ACTION_DIM,
+                ];
+                if (!isset($validLayouts[$detectedDim]) || $validLayouts[$detectedDim] !== $detectedActionDim) {
                     if (!self::$unavailableLogged) {
                         self::$unavailableLogged = true;
-                        Log::channel('bots')->warning("BOT_AI_FFI_ACTION_DIM_MISMATCH: detected={$detectedActionDim}, expected=" . self::MACRO_ACTION_DIM);
+                        Log::channel('bots')->warning("BOT_AI_FFI_LAYOUT_MISMATCH: in_dim={$detectedDim}, act_dim={$detectedActionDim}");
                     }
 
                     return false;
@@ -2210,10 +2374,34 @@ class BotAiFfiService
         float $metalRatio,
         float $crystalRatio,
         float $deutRatio,
+        int $moonCount = 0,
     ): bool {
         $isMoon = $planet->isMoon();
-        if ($isMoon && !in_array($machineName, ['robot_factory', 'shipyard'], true)) {
+        $moonOnlyBuildings = ['lunar_base', 'sensor_phalanx', 'jump_gate'];
+        if (!$isMoon && in_array($machineName, $moonOnlyBuildings, true)) {
             return false;
+        }
+        if ($isMoon) {
+            if (!in_array($machineName, ['lunar_base', 'robot_factory', 'shipyard', 'sensor_phalanx', 'jump_gate'], true)) {
+                return false;
+            }
+            // Hard Moon Anti-Deadlock Invariant: when <= 1 field remains, ONLY lunar_base (+2 net fields) is legal.
+            if ($machineName !== 'lunar_base' && $remainingFields <= 1) {
+                return false;
+            }
+            $curLvl = (int) ($planetModel->{$machineName} ?? 0);
+            if ($machineName === 'lunar_base' && $curLvl >= 15) {
+                return false;
+            }
+            if ($machineName === 'sensor_phalanx' && $curLvl >= 12) {
+                return false;
+            }
+            if ($machineName === 'jump_gate' && ($moonCount < 2 || $curLvl >= 1)) {
+                return false;
+            }
+            if (in_array($machineName, ['robot_factory', 'shipyard'], true) && $curLvl >= 12) {
+                return false;
+            }
         }
 
         $meta = self::$actionMetaCache[$machineName] ?? null;
@@ -2287,6 +2475,38 @@ class BotAiFfiService
         }
 
         return $this->areRequirementsMetFast($machineName, $planetModel, $context, $planet);
+    }
+
+    /**
+     * Losslessly project a canonical 194D feature vector down to legacy/transitional ONNX input layouts (72/168/184/194).
+     *
+     * @param array<int, float> $features
+     * @return array<int, float>
+     */
+    private function projectFeaturesForDim(array $features, int $targetDim): array
+    {
+        if ($targetDim === self::FEATURE_DIM) {
+            return $features;
+        }
+        if ($targetDim === self::LEGACY_BASE_FEATURE_DIM) {
+            return array_slice($features, 0, self::LEGACY_BASE_FEATURE_DIM);
+        }
+        if ($targetDim === self::LEGACY_FEATURE_DIM) {
+            return [
+                ...array_slice($features, 0, self::LEGACY_BASE_FEATURE_DIM),
+                ...array_slice($features, self::BASE_FEATURE_DIM, self::LEGACY_MACRO_ACTION_DIM),
+                ...array_slice($features, self::BASE_FEATURE_DIM + self::MACRO_ACTION_DIM, self::LEGACY_MACRO_ACTION_DIM),
+            ];
+        }
+        if ($targetDim === self::V10_FEATURE_DIM) {
+            return [
+                ...array_slice($features, 0, self::V10_BASE_FEATURE_DIM),
+                ...array_slice($features, self::BASE_FEATURE_DIM, self::V10_MACRO_ACTION_DIM),
+                ...array_slice($features, self::BASE_FEATURE_DIM + self::MACRO_ACTION_DIM, self::V10_MACRO_ACTION_DIM),
+            ];
+        }
+
+        return array_slice($features, 0, $targetDim);
     }
 
     private function clamp(float $value, float $min, float $max): float

@@ -108,7 +108,7 @@ class ExportBotAiDataset extends Command
 
                 $threat = $threatAdaptationService->analyzeThreatProfile($bot->id);
 
-                foreach ($player->planets->allPlanets() as $planet) {
+                foreach ($player->planets->all() as $planet) {
                     $context = new BotContext(
                         botId: $bot->id,
                         botName: 'bot_' . $bot->id,
@@ -249,15 +249,21 @@ class ExportBotAiDataset extends Command
                         $rawNext = is_array($decoded['next_features'] ?? null) ? $decoded['next_features'] : [];
                         $featCount = count($rawFeats);
                         $nextCount = count($rawNext);
-                        // Require full action-aware feature vectors for macro transitions (never fake-pad legacy 64D/72D rows)
+                        $validTransitionDims = [
+                            BotAiFfiService::LEGACY_FEATURE_DIM => BotAiFfiService::LEGACY_MACRO_ACTION_DIM,
+                            BotAiFfiService::V10_FEATURE_DIM => BotAiFfiService::V10_MACRO_ACTION_DIM,
+                            BotAiFfiService::FEATURE_DIM => BotAiFfiService::MACRO_ACTION_DIM,
+                        ];
+                        // Require full action-aware feature vectors (168/184/194D; never fake-pad legacy 64D/72D rows)
                         if (
-                            $featCount !== BotAiFfiService::FEATURE_DIM
-                            || $nextCount !== BotAiFfiService::FEATURE_DIM
+                            !isset($validTransitionDims[$featCount])
+                            || $nextCount !== $featCount
                             || $bucket < 0
-                            || $bucket >= BotAiFfiService::MACRO_ACTION_DIM
+                            || $bucket >= $validTransitionDims[$featCount]
                         ) {
                             continue;
                         }
+                        $inferredActionDim = $validTransitionDims[$featCount];
                         $paddedFeats = array_map('floatval', $rawFeats);
                         $paddedNext = array_map('floatval', $rawNext);
                         if (array_key_exists('executed', $decoded) && !$decoded['executed']) {
@@ -292,9 +298,9 @@ class ExportBotAiDataset extends Command
                         $transitionBucketTotals[$bucket] = $seen;
                         $rowPayload = [
                             'kind' => 'macro_transition',
-                            'schema_version' => (int) ($decoded['schema_version'] ?? BotAiFfiService::SCHEMA_VERSION),
+                            'schema_version' => (int) ($decoded['schema_version'] ?? ($featCount === BotAiFfiService::LEGACY_FEATURE_DIM ? 9 : BotAiFfiService::SCHEMA_VERSION)),
                             'feature_dim' => count($paddedFeats),
-                            'action_dim' => (int) ($decoded['action_dim'] ?? BotAiFfiService::MACRO_ACTION_DIM),
+                            'action_dim' => (int) ($decoded['action_dim'] ?? $inferredActionDim),
                             'ai_mode' => (string) ($decoded['ai_mode'] ?? 'unknown'),
                             'decision_source' => (string) ($decoded['decision_source'] ?? 'unknown'),
                             'features' => $paddedFeats,
@@ -322,14 +328,22 @@ class ExportBotAiDataset extends Command
                     } elseif ($kind === 'raid_dispatch' && !empty($decoded['bot_id']) && !empty($decoded['target']) && is_array($decoded['features'] ?? null)) {
                         $key = ((int) $decoded['bot_id']) . ':' . ((string) $decoded['target']);
                         $rfCount = count($decoded['features']);
-                        if (in_array($rfCount, [64, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::FEATURE_DIM], true)) {
+                        if (in_array($rfCount, [
+                            64,
+                            BotAiFfiService::LEGACY_BASE_FEATURE_DIM,
+                            BotAiFfiService::BASE_FEATURE_DIM,
+                            BotAiFfiService::LEGACY_FEATURE_DIM,
+                            BotAiFfiService::V10_FEATURE_DIM,
+                            BotAiFfiService::FEATURE_DIM,
+                        ], true)) {
+                            $baseSlice = array_slice(
+                                array_map(static fn (mixed $v): float => round((float) $v, 5), $decoded['features']),
+                                0,
+                                min($rfCount, BotAiFfiService::LEGACY_BASE_FEATURE_DIM)
+                            );
                             $raidDispatchIndex[$key][] = [
                                 'ts' => (int) ($decoded['ts'] ?? 0),
-                                'features' => array_pad(
-                                    array_map(static fn (mixed $v): float => round((float) $v, 5), $decoded['features']),
-                                    BotAiFfiService::FEATURE_DIM,
-                                    0.0
-                                ),
+                                'features' => array_pad($baseSlice, BotAiFfiService::FEATURE_DIM, 0.0),
                             ];
                         }
                     }

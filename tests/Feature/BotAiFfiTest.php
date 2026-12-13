@@ -20,6 +20,8 @@ use Modules\Bots\Services\CriticalStateEvaluator;
 use Modules\Bots\Services\DynamicDecisionEngine;
 use Modules\Bots\Services\ProfileStrategyEvaluator;
 use OGame\Enums\CharacterClass;
+use OGame\Enums\LifeformType;
+use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\BattleReport;
@@ -32,6 +34,7 @@ use OGame\Models\Resources;
 use OGame\Models\User;
 use OGame\Services\BuildingQueueService;
 use OGame\Services\ItemService;
+use OGame\Services\LifeformService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
@@ -244,7 +247,15 @@ class BotAiFfiTest extends IsolatedAccountTestCase
             $decoded = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
             $this->assertIsArray($decoded);
             $this->assertArrayHasKey('features', $decoded);
-            $this->assertCount(BotAiFfiService::FEATURE_DIM, $decoded['features']);
+            if (($decoded['kind'] ?? null) === 'macro_transition') {
+                $this->assertContains(count($decoded['features']), [
+                    BotAiFfiService::LEGACY_FEATURE_DIM,
+                    BotAiFfiService::V10_FEATURE_DIM,
+                    BotAiFfiService::FEATURE_DIM,
+                ]);
+            } else {
+                $this->assertCount(BotAiFfiService::FEATURE_DIM, $decoded['features']);
+            }
             if (($decoded['kind'] ?? null) === 'raid' && ($decoded['won'] ?? 0) === 1 && ($decoded['raid_target'] ?? 0.0) > 0.5) {
                 $foundWonRaid = true;
             }
@@ -1668,14 +1679,14 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         ]);
 
         $this->assertCount(BotAiFfiService::FEATURE_DIM, $feats);
-        $this->assertSame(72, BotAiFfiService::BASE_FEATURE_DIM);
-        $this->assertSame(168, BotAiFfiService::FEATURE_DIM);
-        // Raid-only queries zero-pad [72..167] fast path; macro queries populate 48D legal_mask + 48D readiness.
-        $this->assertSame(0.0, $feats[72]);
+        $this->assertSame(84, BotAiFfiService::BASE_FEATURE_DIM);
+        $this->assertSame(194, BotAiFfiService::FEATURE_DIM);
+        // Raid-only queries zero-pad [84..193] fast path; macro queries populate 55D legal_mask + 55D readiness.
+        $this->assertSame(0.0, $feats[BotAiFfiService::BASE_FEATURE_DIM]);
         $macroFeats = $ffiService->extractFeatures($context);
-        $this->assertCount(168, $macroFeats);
-        $legalSlice = array_slice($macroFeats, 72, 48);
-        $this->assertGreaterThanOrEqual(1.0, array_sum($legalSlice), 'Macro 168D feature vector must expose at least 1 legal action.');
+        $this->assertCount(BotAiFfiService::FEATURE_DIM, $macroFeats);
+        $legalSlice = array_slice($macroFeats, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::MACRO_ACTION_DIM);
+        $this->assertGreaterThanOrEqual(1.0, array_sum($legalSlice), 'Macro 194D feature vector must expose at least 1 legal action.');
         $this->assertGreaterThanOrEqual(0.45, $feats[64]);
         $this->assertLessThanOrEqual(1.0, $feats[64]);
         $this->assertGreaterThan(0.25, $feats[65]);
@@ -1712,8 +1723,8 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $legacyFeatures = array_fill(0, 64, 0.25);
         $legacyFeatures[6] = 0.25;
         $legacyFeatures[8] = 0.25;
-        $v9Features = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.25);
-        $v9Features[72] = 1.0;
+        $v11Features = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.25);
+        $v11Features[BotAiFfiService::BASE_FEATURE_DIM] = 1.0;
 
         file_put_contents(
             $tmpTraj,
@@ -1733,10 +1744,10 @@ class BotAiFfiTest extends IsolatedAccountTestCase
                 'bot_id' => 999889,
                 'planet_id' => 777668,
                 'ts' => 2001,
-                'features' => $v9Features,
+                'features' => $v11Features,
                 'action_bucket' => 0,
                 'reward' => 0.35,
-                'next_features' => $v9Features,
+                'next_features' => $v11Features,
                 'executed' => true,
             ], JSON_THROW_ON_ERROR) . "\n"
         );
@@ -1768,7 +1779,7 @@ class BotAiFfiTest extends IsolatedAccountTestCase
             $this->assertCount(BotAiFfiService::FEATURE_DIM, $transitionRows[0]['next_features']);
             $this->assertSame(BotAiFfiService::SCHEMA_VERSION, $transitionRows[0]['schema_version'] ?? null);
             $this->assertSame(BotAiFfiService::FEATURE_DIM, $transitionRows[0]['feature_dim'] ?? null);
-            $this->assertEqualsWithDelta(1.0, (float) $transitionRows[0]['features'][72], 1e-6);
+            $this->assertEqualsWithDelta(1.0, (float) $transitionRows[0]['features'][BotAiFfiService::BASE_FEATURE_DIM], 1e-6);
         } finally {
             @unlink($tmpTraj);
             @unlink($tmpOut);
@@ -2293,9 +2304,9 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $this->assertCount(BotAiFfiService::FEATURE_DIM, $featsCtx);
         $this->assertSame(1.0, $featsCtx[27]);
         $this->assertEqualsWithDelta($expectedPlanetCount / 15.0, $featsCtx[37], 1e-5);
-        $this->assertGreaterThan(0.0, array_sum(array_slice($featsCtx, 72, 48)));
+        $this->assertGreaterThan(0.0, array_sum(array_slice($featsCtx, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::MACRO_ACTION_DIM)));
 
-        // Legacy callers passing ['incoming_threat' => true] without raid keys must ALSO keep live [72..167]
+        // Legacy callers passing ['incoming_threat' => true] without raid keys must ALSO keep live legal_mask/readiness
         $contextPlain = new BotContext(
             botId: $this->currentUserId,
             botName: 'ThreatBot',
@@ -2308,7 +2319,7 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         );
         $featsFlag = $ffiService->extractFeatures($contextPlain, ['incoming_threat' => true]);
         $this->assertSame(1.0, $featsFlag[27]);
-        $this->assertGreaterThan(0.0, array_sum(array_slice($featsFlag, 72, 48)));
+        $this->assertGreaterThan(0.0, array_sum(array_slice($featsFlag, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::MACRO_ACTION_DIM)));
     }
 
     public function test_phase15_raid_predict_isolates_macro_strategy_and_exposes_abi_v3_and_schema_parity(): void
@@ -2361,8 +2372,20 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $macroPred = $ffiService->predict($context);
         $this->assertNotNull($macroPred);
         $this->assertGreaterThanOrEqual(3, $ffiService->getLoadedAbiVersion());
-        $this->assertSame(BotAiFfiService::FEATURE_DIM, $ffiService->getLoadedInputDim());
-        $this->assertSame(BotAiFfiService::MACRO_ACTION_DIM, $ffiService->getLoadedActionDim());
+        $this->assertContains($ffiService->getLoadedInputDim(), [
+            BotAiFfiService::LEGACY_BASE_FEATURE_DIM,
+            BotAiFfiService::LEGACY_FEATURE_DIM,
+            BotAiFfiService::V10_FEATURE_DIM,
+            BotAiFfiService::FEATURE_DIM,
+        ]);
+        $this->assertContains($ffiService->getLoadedActionDim(), [
+            BotAiFfiService::LEGACY_MACRO_ACTION_DIM,
+            BotAiFfiService::V10_MACRO_ACTION_DIM,
+            BotAiFfiService::MACRO_ACTION_DIM,
+        ]);
+        $this->assertCount(BotAiFfiService::MACRO_ACTION_DIM, $macroPred['macro_probs']);
+        $this->assertArrayHasKey('macro_logits', $macroPred);
+        $this->assertCount(BotAiFfiService::MACRO_ACTION_DIM, $macroPred['macro_logits'] ?? []);
 
         $savedStrategy = $ffiService->getLastStrategy();
         $savedAux = $ffiService->getLastAux();
@@ -2382,5 +2405,136 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $this->assertNotNull($raidPred);
         $this->assertSame($savedStrategy, $ffiService->getLastStrategy());
         $this->assertSame($savedAux, $ffiService->getLastAux());
+    }
+
+    public function test_v11_lifeforms_194d_features_legal_mask_and_autonomous_action(): void
+    {
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 6, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_store')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 10, false);
+        $planet->updateResourceStorageStats(true);
+        $planet->updateResourceProductionStats(true);
+        $planet->addResources(new Resources(500000, 500000, 200000, 0));
+
+        $lifeformService = resolve(LifeformService::class);
+        $lifeformService->chooseSpecies($planet->getPlanet(), LifeformType::HUMANS);
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'LfAiBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $ffiService = resolve(BotAiFfiService::class);
+        BotAiFfiService::clearCache();
+        $feats = $ffiService->extractFeatures($context);
+        $this->assertCount(194, $feats);
+        $this->assertSame(1.0, $feats[72], 'has_lifeform feature [72] must be 1.0 when species is active.');
+        $this->assertSame(1.0, $feats[74], 'lf_pop_bottleneck [74] must be 1.0 on a brand-new LF planet.');
+        // Legal mask for action 48 (lifeform:unlock_pop) at index 84 + 48 = 132 must be 1.0
+        $this->assertSame(1.0, $feats[BotAiFfiService::BASE_FEATURE_DIM + 48]);
+        // Moon actions 52..54 must be strictly masked off on a regular planet
+        $this->assertSame(0.0, $feats[BotAiFfiService::BASE_FEATURE_DIM + 52]);
+        $this->assertSame(0.0, $feats[BotAiFfiService::BASE_FEATURE_DIM + 53]);
+        $this->assertSame(0.0, $feats[BotAiFfiService::BASE_FEATURE_DIM + 54]);
+
+        // Fake prediction favoring bucket 48 (lifeform:unlock_pop) -> buildAutonomousActions emits BotAction('lifeform', 'unlock_pop')
+        $probs = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, 0.001);
+        $probs[48] = 0.85;
+        $logits = array_fill(0, BotAiFfiService::MACRO_ACTION_DIM, -6.0);
+        $logits[48] = 5.0;
+        $actions = $ffiService->buildAutonomousActions($context, [
+            'macro_probs' => $probs,
+            'macro_logits' => $logits,
+            'raid_score' => 0.0,
+            'batch_scale' => 0.5,
+            'strategy' => [
+                'expedition_appetite' => 0.5,
+                'merchant_urgency' => 0.5,
+                'colonize_priority' => 0.5,
+                'fleet_aggression' => 0.5,
+            ],
+            'top_bucket_index' => 48,
+            'top_bucket' => 'lifeform:unlock_pop',
+            'top_prob' => 0.85,
+            'latency_us' => 50.0,
+        ]);
+        $this->assertNotEmpty($actions);
+        $this->assertSame('lifeform', $actions[0]->type);
+        $this->assertSame('unlock_pop', $actions[0]->target);
+    }
+
+    public function test_v11_moon_194d_features_anti_deadlock_and_facility_progression(): void
+    {
+        $planetFactory = app(PlanetServiceFactory::class);
+
+        // Create two moons (one on home planet, one on second planet) so Jump Gate eligibility is tested realistically
+        $moonService1 = $planetFactory->createMoonForPlanet($this->planetService, 2000000, 20);
+        $this->assertNotNull($this->secondPlanetService);
+        $moonService2 = $planetFactory->createMoonForPlanet($this->secondPlanetService, 2000000, 20);
+        $this->assertNotNull($moonService2);
+
+        $moonModel1 = $moonService1->getPlanet();
+        $moonModel1->field_max = 1;
+        $moonModel1->metal = 10_000_000;
+        $moonModel1->crystal = 10_000_000;
+        $moonModel1->deuterium = 10_000_000;
+        $moonModel1->save();
+
+        $playerFactory = app(PlayerServiceFactory::class);
+        $playerFactory->clearInstances();
+        $playerService = $playerFactory->make($this->currentUserId, true);
+        $moonService = $playerService->planets->getById($moonModel1->id);
+
+        $moonCtx = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'MoonAiBot',
+            planetId: $moonService->getPlanetId(),
+            planetName: $moonService->getPlanetName(),
+            profile: BotTurnService::PROFILE_RAIDER,
+            playerService: $playerService,
+            planetService: $moonService,
+            researches: ['hyperspace_technology' => 7],
+        );
+
+        $ffiService = resolve(BotAiFfiService::class);
+        BotAiFfiService::clearCache();
+
+        // 1. Fresh moon (1 free field, 0 lunar_base): ONLY lunar_base (52) may be legal among buildings!
+        //    robot_factory (8), shipyard (9), sensor_phalanx (53), jump_gate (54) MUST be 0.0 (anti-deadlock invariant).
+        $featsFresh = $ffiService->extractFeatures($moonCtx);
+        $leg = BotAiFfiService::BASE_FEATURE_DIM;
+        $this->assertSame(1.0, $featsFresh[57], 'is_moon [57] must be 1.0');
+        $this->assertEqualsWithDelta(0.2, $featsFresh[83], 1e-5, 'empire_moon_count_norm [83] must be 2/10 = 0.2');
+        $this->assertSame(1.0, $featsFresh[$leg + 52], 'lunar_base (52) must be legal on 1-field fresh moon.');
+        $this->assertSame(0.0, $featsFresh[$leg + 8], 'robot_factory (8) MUST be blocked when moon has <= 1 free field.');
+        $this->assertSame(0.0, $featsFresh[$leg + 9], 'shipyard (9) MUST be blocked when moon has <= 1 free field.');
+        $this->assertSame(0.0, $featsFresh[$leg + 53], 'sensor_phalanx (53) MUST be blocked without lunar_base & free fields.');
+        $this->assertSame(0.0, $featsFresh[$leg + 54], 'jump_gate (54) MUST be blocked without lunar_base & free fields.');
+        $this->assertSame(0.0, $featsFresh[$leg + 0], 'metal_mine (0) must be blocked on moon.');
+        $this->assertSame(0.0, $featsFresh[$leg + 48], 'lifeform:unlock_pop (48) must be blocked on moon.');
+
+        // 2. Upgraded moon (lunar_base=2 -> field_max=7, used=2 -> 5 free fields, hyperspace=7, 2 moons):
+        //    lunar_base (52), robot_factory (8), sensor_phalanx (53), AND jump_gate (54) must ALL be legal!
+        $moonModel1->lunar_base = 2;
+        $moonModel1->field_max = 7;
+        $moonModel1->save();
+        $moonService->reloadPlanet();
+        BotAiFfiService::clearCache();
+
+        $featsUpgraded = $ffiService->extractFeatures($moonCtx);
+        $this->assertEqualsWithDelta(2.0 / 15.0, $featsUpgraded[80], 1e-5);
+        $this->assertSame(1.0, $featsUpgraded[$leg + 52]);
+        $this->assertSame(1.0, $featsUpgraded[$leg + 8]);
+        $this->assertSame(1.0, $featsUpgraded[$leg + 53]);
+        $this->assertSame(1.0, $featsUpgraded[$leg + 54]);
     }
 }

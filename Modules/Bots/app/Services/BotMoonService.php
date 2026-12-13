@@ -54,9 +54,15 @@ class BotMoonService
      * @param (callable(string): void)|null $logger
      * @return void
      */
-    public function processBotMoons(PlayerService $player, string $profile, callable|null $logger = null): void
-    {
-        $this->processMoonInfrastructure($player, $profile, $logger);
+    public function processBotMoons(
+        PlayerService $player,
+        string $profile,
+        callable|null $logger = null,
+        bool $skipInfrastructure = false,
+    ): void {
+        if (!$skipInfrastructure) {
+            $this->processMoonInfrastructure($player, $profile, $logger);
+        }
         $this->processBotJumpGateTransfers($player, $profile, $logger);
         $this->processBotPhalanxScans($player, $profile, $logger);
         $this->processMoonDestruction($player, $profile, $logger);
