@@ -1165,15 +1165,15 @@ class BotAiFfiService
             69 => $targetShipUnits > 0.0 ? $this->clamp($capitalShipUnits / $targetShipUnits, 0.0, 1.0) : 0.0,
             70 => $this->clamp(log1p($fuelCost) / 14.0, 0.0, 1.5),
             71 => $this->clamp($distance / 20000.0, 0.0, 1.5),
-            // 72..79: Lifeforms telemetry (v10/v11)
+            // 72..79: Lifeforms telemetry (v10/v11) — clamp [75..78] to trained sim domain [0, 0.5] so mature LF worlds stay in-distribution
             72 => $hasLifeform ? 1.0 : 0.0,
             73 => $this->clamp($lfUnlockedSlots / 18.0, 0.0, 1.0),
             74 => $lfPopBottleneck ? 1.0 : 0.0,
-            75 => $this->clamp($lfMetalBonus, 0.0, 2.0),
-            76 => $this->clamp($lfCrystalBonus, 0.0, 2.0),
-            77 => $this->clamp($lfDeutBonus, 0.0, 2.0),
-            78 => $this->clamp($lfCombatExpBonus, 0.0, 2.0),
-            79 => $this->clamp($lfBestRoiVsMine / 2.0, 0.0, 1.5),
+            75 => $this->clamp($lfMetalBonus, 0.0, 0.5),
+            76 => $this->clamp($lfCrystalBonus, 0.0, 0.5),
+            77 => $this->clamp($lfDeutBonus, 0.0, 0.5),
+            78 => $this->clamp($lfCombatExpBonus, 0.0, 0.5),
+            79 => $this->clamp($lfBestRoiVsMine / 2.0, 0.0, 1.0),
             // 80..83: Moons telemetry (v10/v11)
             80 => $this->clamp((int) ($planetModel->lunar_base ?? 0) / 15.0, 0.0, 1.5),
             81 => $this->clamp((int) ($planetModel->sensor_phalanx ?? 0) / 12.0, 0.0, 1.5),
@@ -1199,7 +1199,7 @@ class BotAiFfiService
             return $base;
         }
 
-        $snapshot = $this->evaluatePlanetActionState($context, (float) (self::$lastStrategy['fleet_aggression'] ?? 0.5));
+        $snapshot = $this->evaluatePlanetActionState($context, 0.5);
         $base = $this->extractBaseFeatures($context, $raidContext, $snapshot);
         foreach ($snapshot['legal'] as $v) {
             $base[] = $v;
@@ -1212,13 +1212,13 @@ class BotAiFfiService
     }
 
     /**
-     * Compute exact 48D live legality mask and 48D affordability readiness matching buildAutonomousActions() 1:1.
+     * Compute exact 55D live legality mask and 55D affordability readiness matching buildAutonomousActions() 1:1.
      *
      * @return array{legal: array<int, float>, readiness: array<int, float>}
      */
     public function computeActionSignals(BotContext $context): array
     {
-        $snapshot = $this->evaluatePlanetActionState($context, (float) (self::$lastStrategy['fleet_aggression'] ?? 0.5));
+        $snapshot = $this->evaluatePlanetActionState($context, 0.5);
 
         return [
             'legal' => $snapshot['legal'],
@@ -1599,18 +1599,16 @@ class BotAiFfiService
                 }
 
                 $maxBuild = $this->computeUnitMaxBuildFast($unitName, $metalAmt, $crystalAmt, $deutAmt, $energy);
-                if ($maxBuild > 0) {
+                if ($maxBuild > 0 && !$combatCappedNow) {
                     $units[$uIdx] = [
                         'name' => $unitName,
                         'unitTotal' => $unitTotal,
                         'maxBuild' => $maxBuild,
                         'isCombat' => $isCombat,
                     ];
-                    if (!$combatCappedNow) {
-                        $legal[$uIdx] = 1.0;
-                        $readiness[$uIdx] = 1.0;
-                        $anyLegal = true;
-                    }
+                    $legal[$uIdx] = 1.0;
+                    $readiness[$uIdx] = 1.0;
+                    $anyLegal = true;
                 } elseif (!$combatCappedNow) {
                     [$cm, $cc, $cd] = $this->computeActionPriceFast($unitName, 0);
                     $readiness[$uIdx] = $computeReadiness($cm, $cc, $cd);
@@ -1806,23 +1804,39 @@ class BotAiFfiService
             self::$turnInferenceCount++;
             self::$turnTotalLatencyUs += $latencyUs;
 
+            // Enforce hard PHP-side legal masking on live macro queries so out-of-distribution raw logits can never leak past -1000.
+            $hasLiveLegalMask = false;
+            if (!$isRaidQuery) {
+                for ($i = 0; $i < self::MACRO_ACTION_DIM; $i++) {
+                    if (($features[self::BASE_FEATURE_DIM + $i] ?? 0.0) >= 0.5) {
+                        $hasLiveLegalMask = true;
+                        break;
+                    }
+                }
+            }
+
             $macroLogits = [];
             $maxLogit = -INF;
             for ($i = 0; $i < self::MACRO_ACTION_DIM; $i++) {
-                $logit = $i < $effectiveActionDim ? (float) $outMacroBuf[$i] : -1000.0;
+                $isActionLegal = !$hasLiveLegalMask || (($features[self::BASE_FEATURE_DIM + $i] ?? 0.0) >= 0.5);
+                $logit = ($i < $effectiveActionDim && $isActionLegal) ? (float) $outMacroBuf[$i] : -1000.0;
                 if (!is_finite($logit)) {
-                    $logit = $i < $effectiveActionDim ? 0.0 : -1000.0;
+                    $logit = ($i < $effectiveActionDim && $isActionLegal) ? 0.0 : -1000.0;
                 }
                 $macroLogits[$i] = $logit;
-                if ($logit > $maxLogit) {
+                if ($isActionLegal && $logit > $maxLogit) {
                     $maxLogit = $logit;
                 }
+            }
+            if (!is_finite($maxLogit)) {
+                $maxLogit = 0.0;
             }
 
             $macroProbs = [];
             $sumExp = 0.0;
             for ($i = 0; $i < self::MACRO_ACTION_DIM; $i++) {
-                $expVal = exp($macroLogits[$i] - $maxLogit);
+                $isActionLegal = !$hasLiveLegalMask || (($features[self::BASE_FEATURE_DIM + $i] ?? 0.0) >= 0.5);
+                $expVal = $isActionLegal ? exp($macroLogits[$i] - $maxLogit) : 0.0;
                 $macroProbs[$i] = $expVal;
                 $sumExp += $expVal;
             }
@@ -1962,13 +1976,13 @@ class BotAiFfiService
         usort($orderedBuckets, static fn (int $a, int $b): int => ($probs[$b] ?? 0.0) <=> ($probs[$a] ?? 0.0));
 
         $planet = $context->planetService;
-        $fleetAggression = (float) ($prediction['strategy']['fleet_aggression'] ?? 0.5);
-        $state = $this->evaluatePlanetActionState($context, $fleetAggression);
+        // Keep exact 1:1 snapshot & combat cap parity with extractFeatures() (deterministic 0.5 baseline)
+        $state = $this->evaluatePlanetActionState($context, 0.5);
 
         $hasEnergyEmergency = $state['hasEnergyEmergency'];
         $energy = $state['energy'];
         $econLvl = $state['econLvl'];
-        $combatFleetCap = $this->computeCombatFleetCap($context, $econLvl, $fleetAggression);
+        $combatFleetCap = $this->computeCombatFleetCap($context, $econLvl, 0.5);
         $empireCombatCap = max(30, $combatFleetCap * min(5, max(2, $state['planetCount'])));
         $combatCapped = $state['totalCombatShips'] >= $combatFleetCap || $state['empireCombatShips'] >= $empireCombatCap;
         $probeCap = $state['probeCap'];

@@ -47,7 +47,8 @@ elif [ "$role" = "queue" ]; then
     default_workers="${QUEUE_WORKERS_DEFAULT:-1}"
     bot_workers="${QUEUE_WORKERS_BOTS:-1}"
     queue_sleep="${QUEUE_WORKER_SLEEP:-3}"
-    queue_rest="${QUEUE_WORKER_REST:-50}"
+    # Note: Laravel queue:work --rest is in SECONDS (not milliseconds); keep at 1s so workers never fall behind cron dispatch.
+    queue_rest="${QUEUE_WORKER_REST:-1}"
     echo "Starting tuned queue worker pools (fleet=${fleet_workers}, default=${default_workers}, bots=${bot_workers})..."
 
     # Fleet arrivals & combat simulations (database driver)

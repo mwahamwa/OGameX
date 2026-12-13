@@ -163,13 +163,15 @@ class BotBrainNetV5(nn.Module):
     def _score_actions(self, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
         legal = x[:, self.base_feature_dim : self.base_feature_dim + self.macro_action_dim]
         readiness = x[:, self.base_feature_dim + self.macro_action_dim : self.feature_dim]
-        raw_logits = (
+        raw_logits = torch.clamp(
             self.macro_head(h)
             + self.readiness_gate_head(h) * readiness
-            + self.legal_gate_head(h) * legal
+            + self.legal_gate_head(h) * legal,
+            -40.0,
+            40.0,
         )
         # In-graph pure tract-onnx-safe legal masking (no Where/If/LayerNorm):
-        # When legal_mask is non-empty, illegal/unaffordable actions get -1000.0 -> 100% legal top-1 guaranteed.
+        # Clamping raw_logits to [-40, 40] guarantees illegal/unaffordable actions (-1000.0) can NEVER leak past the mask.
         # When legal_mask is all zeros (e.g. raid-only queries), leaves raw_logits untouched.
         has_mask = torch.clamp(legal.sum(dim=1, keepdim=True), 0.0, 1.0)
         return raw_logits - (1.0 - legal) * has_mask * 1000.0

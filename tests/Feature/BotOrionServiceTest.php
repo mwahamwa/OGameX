@@ -54,7 +54,7 @@ class BotOrionServiceTest extends IsolatedAccountTestCase
         // 2. Must NOT queue IAS when planet has < MIN_FREE_FIELDS_FOR_IAS free fields
         $planetModel = $this->planetService->getPlanet();
         $origFieldMax = $planetModel->field_max;
-        $planetModel->field_max = $this->planetService->getBuildingCount() + 10;
+        $planetModel->field_max = $this->planetService->getBuildingCount() + 5;
         $planetModel->save();
         $this->planetService->reloadPlanet();
 

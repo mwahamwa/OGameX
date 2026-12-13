@@ -30,7 +30,7 @@ class BotOrionService
     public const int IAS_OBJECT_ID = 38;
 
     /** Minimum free planet fields required before queueing IAS so colonies never saturate. */
-    public const int MIN_FREE_FIELDS_FOR_IAS = 20;
+    public const int MIN_FREE_FIELDS_FOR_IAS = 10;
 
     /** Maximum fraction of planet resources spent on a single IAS level. */
     public const float IAS_MAX_STOCKPILE_RATIO = 0.25;
