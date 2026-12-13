@@ -109,8 +109,8 @@ class BotOrionServiceTest extends IsolatedAccountTestCase
         $this->assertNotNull($player);
 
         $this->planetService->setObjectLevel(BotOrionService::IAS_OBJECT_ID, 2);
-        // Push metal above 75% of storage cap (default 10,000)
-        $this->planetService->addResources(new Resources(9000, 1000, 500, 0), true);
+        // Push metal to ~78% of storage cap (default 10,000): active when not saving, pauses below 85% overflow when saving
+        $this->planetService->addResources(new Resources(7800, 1000, 500, 0), true);
         $this->planetService->reloadPlanet();
 
         $service = app(BotOrionService::class);

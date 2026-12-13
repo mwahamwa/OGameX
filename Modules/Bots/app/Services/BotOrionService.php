@@ -32,11 +32,17 @@ class BotOrionService
     /** Minimum free planet fields required before queueing IAS so colonies never saturate. */
     public const int MIN_FREE_FIELDS_FOR_IAS = 10;
 
-    /** Maximum fraction of planet resources spent on a single IAS level. */
+    /** Maximum fraction of planet resources spent on a single IAS level when not saving. */
     public const float IAS_MAX_STOCKPILE_RATIO = 0.25;
 
-    /** Maximum fraction of planet resources spent on a single Control Center upgrade. */
+    /** Trivial micro-budget allowed for IAS on wealthy worlds (>= 100k metal) even while saving for huge mines. */
+    public const float IAS_MICRO_BUDGET_WHILE_SAVING = 0.01;
+
+    /** Maximum fraction of planet resources spent on a single Control Center upgrade when not saving. */
     public const float CONTROL_CENTER_MAX_STOCKPILE_RATIO = 0.30;
+
+    /** Trivial micro-budget allowed for Control Center upgrades on wealthy worlds (>= 500k metal) while saving. */
+    public const float CONTROL_CENTER_MICRO_BUDGET_WHILE_SAVING = 0.02;
 
     /** Maximum Control Center building level bots target automatically. */
     public const int CONTROL_CENTER_MAX_BOT_LEVEL = 25;
@@ -162,9 +168,9 @@ class BotOrionService
             return;
         }
 
-        // 1. Guarded IAS construction (only when not saving, queue idle, fields ample, energy >= 0)
-        if (!$shouldSaveResources && $turnActions < $maxActionsPerTurn) {
-            if ($this->tryQueueIasUpgrade($player, $planet, $profile, $logger)) {
+        // 1. Guarded IAS construction (queue idle, fields >= 10, energy >= 0; strict save guard on early worlds, <= 1% micro-budget on wealthy worlds)
+        if ($turnActions < $maxActionsPerTurn) {
+            if ($this->tryQueueIasUpgrade($player, $planet, $profile, $shouldSaveResources, $logger)) {
                 $turnActions++;
             }
         }
@@ -198,8 +204,8 @@ class BotOrionService
             return;
         }
 
-        if (!$empireSavingResources && $turnActions < $maxActionsPerTurn) {
-            if ($this->tryStartControlCenterUpgrade($player, $controlCenter, $profile, $logger)) {
+        if ($turnActions < $maxActionsPerTurn) {
+            if ($this->tryStartControlCenterUpgrade($player, $controlCenter, $profile, $empireSavingResources, $logger)) {
                 $turnActions++;
             }
         }
@@ -216,8 +222,13 @@ class BotOrionService
         PlayerService $player,
         PlanetService $planet,
         string $profile,
+        bool $shouldSaveResources,
         callable|null $logger,
     ): bool {
+        if ($shouldSaveResources && $planet->metal()->get() < 100_000.0) {
+            return false;
+        }
+
         if ($planet->energy()->get() < 0) {
             return false;
         }
@@ -249,7 +260,8 @@ class BotOrionService
 
         $nextLevel = $currentLevel + 1;
         $cost = ObjectService::getObjectPrice('interstellar_anomaly_scanner', $planet);
-        if (!$this->fitsStockpileBudget($planet, $cost, self::IAS_MAX_STOCKPILE_RATIO)) {
+        $budgetRatio = $shouldSaveResources ? self::IAS_MICRO_BUDGET_WHILE_SAVING : self::IAS_MAX_STOCKPILE_RATIO;
+        if (!$this->fitsStockpileBudget($planet, $cost, $budgetRatio)) {
             return false;
         }
 
@@ -297,16 +309,17 @@ class BotOrionService
         $desiredResource = null;
         $desiredRate = 0;
 
-        if (!$shouldSaveResources && ($weeklyCap <= 0 || $balance < $weeklyCap * 0.90)) {
+        if ($weeklyCap <= 0 || $balance < $weeklyCap * 0.90) {
             $metalRatio = $planet->metal()->get() / max(10000.0, (float) $planet->metalStorage()->get());
             $crystalRatio = $planet->crystal()->get() / max(10000.0, (float) $planet->crystalStorage()->get());
             $deutRatio = $planet->deuterium()->get() / max(10000.0, (float) $planet->deuteriumStorage()->get());
 
+            $minTriggerRatio = $shouldSaveResources ? 0.85 : 0.45;
             $candidates = [
                 'metal' => $metalRatio,
                 'crystal' => $crystalRatio,
             ];
-            if ($deutRatio >= 0.70) {
+            if ($deutRatio >= ($shouldSaveResources ? 0.90 : 0.70)) {
                 $candidates['deuterium'] = $deutRatio;
             }
 
@@ -314,10 +327,10 @@ class BotOrionService
             $topResource = array_key_first($candidates);
             $topRatio = $topResource !== null ? $candidates[$topResource] : 0.0;
 
-            if ($topResource !== null && $topRatio >= 0.45) {
+            if ($topResource !== null && $topRatio >= $minTriggerRatio) {
                 $desiredResource = $topResource;
                 $desiredRate = $topRatio >= 0.75 ? 100 : ($topRatio >= 0.55 ? 50 : 25);
-            } else {
+            } elseif (!$shouldSaveResources) {
                 // Opportunistic food conversion when surplus Lifeform food exists
                 $lifeform = $this->lifeformService->getLifeform($planet->getPlanet());
                 if ($lifeform->lifeform_type !== LifeformType::NONE && (int) $lifeform->food >= 500_000) {
@@ -352,6 +365,7 @@ class BotOrionService
         PlayerService $player,
         ControlCenterService $controlCenter,
         string $profile,
+        bool $empireSavingResources,
         callable|null $logger,
     ): bool {
         $userId = $player->getId();
@@ -366,6 +380,13 @@ class BotOrionService
         if ($fundingPlanet === null) {
             return false;
         }
+        if ($empireSavingResources && $fundingPlanet->metal()->get() < 500_000.0) {
+            return false;
+        }
+
+        $budgetRatio = $empireSavingResources
+            ? self::CONTROL_CENTER_MICRO_BUDGET_WHILE_SAVING
+            : self::CONTROL_CENTER_MAX_STOCKPILE_RATIO;
 
         $totalIas = $controlCenter->getTotalIasLevel($player);
         $definitions = $controlCenter->getBuildingsDefinition();
@@ -387,7 +408,7 @@ class BotOrionService
             }
 
             $cost = $controlCenter->getUpgradeCost($key, $currentLevel + 1);
-            if (!$this->fitsStockpileBudget($fundingPlanet, $cost, self::CONTROL_CENTER_MAX_STOCKPILE_RATIO)) {
+            if (!$this->fitsStockpileBudget($fundingPlanet, $cost, $budgetRatio)) {
                 continue;
             }
 
