@@ -1705,24 +1705,41 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $this->assertSame(0, $raidUnits->getAmountByMachineName('bomber'));
         $this->assertGreaterThan(0, $raidUnits->getAmountByMachineName('cruiser'));
 
-        // 3. Verify ExportBotAiDataset zero-pads legacy 64-float records to 72 floats cleanly
+        // 3. Verify ExportBotAiDataset rejects legacy 64D macro transitions (never fake-pads to 168D)
+        //    while exporting native 168D macro transitions with schema metadata.
         $tmpTraj = tempnam(sys_get_temp_dir(), 'ogx_v6_64d_') . '.jsonl';
         $tmpOut = tempnam(sys_get_temp_dir(), 'ogx_v6_72d_') . '.jsonl';
         $legacyFeatures = array_fill(0, 64, 0.25);
         $legacyFeatures[6] = 0.25;
         $legacyFeatures[8] = 0.25;
+        $v9Features = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.25);
+        $v9Features[72] = 1.0;
 
-        file_put_contents($tmpTraj, json_encode([
-            'kind' => 'macro_transition',
-            'bot_id' => 999889,
-            'planet_id' => 777667,
-            'ts' => 2000,
-            'features' => $legacyFeatures,
-            'action_bucket' => 0,
-            'reward' => 0.35,
-            'next_features' => $legacyFeatures,
-            'executed' => true,
-        ], JSON_THROW_ON_ERROR) . "\n");
+        file_put_contents(
+            $tmpTraj,
+            json_encode([
+                'kind' => 'macro_transition',
+                'bot_id' => 999889,
+                'planet_id' => 777667,
+                'ts' => 2000,
+                'features' => $legacyFeatures,
+                'action_bucket' => 0,
+                'reward' => 0.35,
+                'next_features' => $legacyFeatures,
+                'executed' => true,
+            ], JSON_THROW_ON_ERROR) . "\n" .
+            json_encode([
+                'kind' => 'macro_transition',
+                'bot_id' => 999889,
+                'planet_id' => 777668,
+                'ts' => 2001,
+                'features' => $v9Features,
+                'action_bucket' => 0,
+                'reward' => 0.35,
+                'next_features' => $v9Features,
+                'executed' => true,
+            ], JSON_THROW_ON_ERROR) . "\n"
+        );
 
         Config::set('bots.trajectory_log_enabled', true);
         Config::set('bots.trajectory_log_path', $tmpTraj);
@@ -1739,17 +1756,19 @@ class BotAiFfiTest extends IsolatedAccountTestCase
 
             $lines = file($tmpOut, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
             $this->assertIsArray($lines);
-            $transitionRow = null;
+            $transitionRows = [];
             foreach ($lines as $raw) {
                 $d = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
                 if (($d['kind'] ?? null) === 'macro_transition') {
-                    $transitionRow = $d;
-                    break;
+                    $transitionRows[] = $d;
                 }
             }
-            $this->assertIsArray($transitionRow);
-            $this->assertCount(BotAiFfiService::FEATURE_DIM, $transitionRow['features']);
-            $this->assertCount(BotAiFfiService::FEATURE_DIM, $transitionRow['next_features']);
+            $this->assertCount(1, $transitionRows);
+            $this->assertCount(BotAiFfiService::FEATURE_DIM, $transitionRows[0]['features']);
+            $this->assertCount(BotAiFfiService::FEATURE_DIM, $transitionRows[0]['next_features']);
+            $this->assertSame(BotAiFfiService::SCHEMA_VERSION, $transitionRows[0]['schema_version'] ?? null);
+            $this->assertSame(BotAiFfiService::FEATURE_DIM, $transitionRows[0]['feature_dim'] ?? null);
+            $this->assertEqualsWithDelta(1.0, (float) $transitionRows[0]['features'][72], 1e-6);
         } finally {
             @unlink($tmpTraj);
             @unlink($tmpOut);
@@ -2218,5 +2237,150 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $job = new ExecuteBotTurnJob(987654);
         $job->handle($mockTurnService);
         $this->assertFalse(Cache::has('bot_turn_exec_987654'));
+    }
+
+    public function test_phase15_macro_incoming_threat_preserves_action_signals_and_excludes_moons_from_planet_count(): void
+    {
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 4, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 2, false);
+        $planet->updateResourceProductionStats(true);
+        $planet->addResources(new Resources(5000, 3000, 1000, 0));
+
+        // Give the player astrophysics=3 (maxPlanets = 3) and create a moon on the homeworld
+        $playerService->setResearchLevel('astrophysics', 3);
+        $homeModel = $planet->getPlanet();
+        $moon = new Planet();
+        $moon->name = 'Phase15TestMoon';
+        $moon->user_id = $this->currentUserId;
+        $moon->galaxy = $homeModel->galaxy;
+        $moon->system = $homeModel->system;
+        $moon->planet = $homeModel->planet;
+        $moon->planet_type = 3;
+        $moon->destroyed = 0;
+        $moon->diameter = 8000;
+        $moon->field_current = 0;
+        $moon->field_max = 1;
+        $moon->temp_min = -20;
+        $moon->temp_max = 20;
+        $moon->metal = 0;
+        $moon->crystal = 0;
+        $moon->deuterium = 0;
+        $moon->save();
+
+        resolve(PlayerServiceFactory::class)->clearInstances();
+        BotAiFfiService::clearCache();
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->allPlanets()[0];
+        $expectedPlanetCount = $playerService->planets->planetCount();
+        $this->assertGreaterThan($expectedPlanetCount, count($playerService->planets->all()));
+
+        $contextWithThreat = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'ThreatBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['astrophysics' => 3],
+            incomingThreat: true,
+        );
+
+        $ffiService = resolve(BotAiFfiService::class);
+        $featsCtx = $ffiService->extractFeatures($contextWithThreat);
+        $this->assertCount(BotAiFfiService::FEATURE_DIM, $featsCtx);
+        $this->assertSame(1.0, $featsCtx[27]);
+        $this->assertEqualsWithDelta($expectedPlanetCount / 15.0, $featsCtx[37], 1e-5);
+        $this->assertGreaterThan(0.0, array_sum(array_slice($featsCtx, 72, 48)));
+
+        // Legacy callers passing ['incoming_threat' => true] without raid keys must ALSO keep live [72..167]
+        $contextPlain = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'ThreatBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['astrophysics' => 3],
+        );
+        $featsFlag = $ffiService->extractFeatures($contextPlain, ['incoming_threat' => true]);
+        $this->assertSame(1.0, $featsFlag[27]);
+        $this->assertGreaterThan(0.0, array_sum(array_slice($featsFlag, 72, 48)));
+    }
+
+    public function test_phase15_raid_predict_isolates_macro_strategy_and_exposes_abi_v3_and_schema_parity(): void
+    {
+        // 1. Shared schema manifest parity (ml/bot_ai_schema.json <-> BotAiFfiService)
+        $schemaPath = base_path('ml/bot_ai_schema.json');
+        $this->assertFileExists($schemaPath);
+        $schema = json_decode((string) file_get_contents($schemaPath), true, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame(BotAiFfiService::SCHEMA_VERSION, $schema['schema_version']);
+        $this->assertSame(BotAiFfiService::BASE_FEATURE_DIM, $schema['base_feature_dim']);
+        $this->assertSame(BotAiFfiService::MACRO_ACTION_DIM, $schema['macro_action_dim']);
+        $this->assertSame(BotAiFfiService::FEATURE_DIM, $schema['feature_dim']);
+        $this->assertSame(BotAiFfiService::STRATEGY_DIM, $schema['strategy_dim']);
+        $this->assertSame(BotAiFfiService::MACRO_ACTIONS, $schema['macro_actions']);
+
+        // 2. Unified defense caps helper
+        $defCaps = BotAiFfiService::getDefenseCapsForSubType(BotTurnService::SUBTYPE_DEFENSIVE);
+        $balCaps = BotAiFfiService::getDefenseCapsForSubType(BotTurnService::SUBTYPE_BALANCED);
+        $offCaps = BotAiFfiService::getDefenseCapsForSubType(BotTurnService::SUBTYPE_OFFENSIVE);
+        $this->assertGreaterThan($balCaps['rocket_launcher'], $defCaps['rocket_launcher']);
+        $this->assertGreaterThan($offCaps['plasma_turret'], $balCaps['plasma_turret']);
+        $this->assertSame(1, $balCaps['small_shield_dome']);
+
+        // 3. Rust FFI v3 dynamic dims + raid strategy isolation
+        $ffiService = resolve(BotAiFfiService::class);
+        $modelPath = $ffiService->getDefaultModelPath();
+        if (!is_file($modelPath) || !is_file($ffiService->getLibraryPath())) {
+            $this->markTestSkipped('Live ONNX model or libbot_ai_ffi.so unavailable.');
+        }
+
+        BotAiFfiService::resetFfiForTests();
+        Config::set('bots.ai_mode', 'autonomous');
+
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 4, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 2, false);
+        $planet->updateResourceProductionStats(true);
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'AbiV3Bot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_RAIDER,
+            playerService: $playerService,
+            planetService: $planet,
+        );
+
+        $macroPred = $ffiService->predict($context);
+        $this->assertNotNull($macroPred);
+        $this->assertGreaterThanOrEqual(3, $ffiService->getLoadedAbiVersion());
+        $this->assertSame(BotAiFfiService::FEATURE_DIM, $ffiService->getLoadedInputDim());
+        $this->assertSame(BotAiFfiService::MACRO_ACTION_DIM, $ffiService->getLoadedActionDim());
+
+        $savedStrategy = $ffiService->getLastStrategy();
+        $savedAux = $ffiService->getLastAux();
+
+        // Running a raid query MUST NOT overwrite macro $lastStrategy or $lastAux
+        $raidPred = $ffiService->predict($context, [
+            'expected_loot' => 12000,
+            'expected_debris' => 4000,
+            'target_defense_units' => 900,
+            'target_ship_units' => 150,
+            'heavy_defense_units' => 120,
+            'capital_ship_units' => 20,
+            'fuel_cost' => 45000,
+            'is_inactive' => false,
+            'distance' => 15000,
+        ]);
+        $this->assertNotNull($raidPred);
+        $this->assertSame($savedStrategy, $ffiService->getLastStrategy());
+        $this->assertSame($savedAux, $ffiService->getLastAux());
     }
 }

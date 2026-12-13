@@ -57,6 +57,10 @@ class BotAiFfiService
         return self::$modelBuildVersionCache[$cacheKey] = self::MODEL_VERSION;
     }
 
+    public const int SCHEMA_VERSION = 9;
+
+    public const int MIN_ABI_VERSION = 2;
+
     public const int BASE_FEATURE_DIM = 72;
 
     public const int FEATURE_DIM = 168;
@@ -64,6 +68,47 @@ class BotAiFfiService
     public const int MACRO_ACTION_DIM = 48;
 
     public const int STRATEGY_DIM = 4;
+
+    /**
+     * Single source of truth for per-planet defense caps shared by BotAiFfiService & BotTurnService.
+     *
+     * @return array<string, int>
+     */
+    public static function getDefenseCapsForSubType(string $subType): array
+    {
+        return match ($subType) {
+            BotTurnService::SUBTYPE_DEFENSIVE => [
+                'rocket_launcher' => 15000,
+                'light_laser' => 8000,
+                'heavy_laser' => 2000,
+                'gauss_cannon' => 600,
+                'ion_cannon' => 400,
+                'plasma_turret' => 200,
+                'small_shield_dome' => 1,
+                'large_shield_dome' => 1,
+            ],
+            BotTurnService::SUBTYPE_OFFENSIVE => [
+                'rocket_launcher' => 2500,
+                'light_laser' => 1500,
+                'heavy_laser' => 300,
+                'gauss_cannon' => 100,
+                'ion_cannon' => 100,
+                'plasma_turret' => 40,
+                'small_shield_dome' => 1,
+                'large_shield_dome' => 1,
+            ],
+            default => [
+                'rocket_launcher' => 6000,
+                'light_laser' => 3500,
+                'heavy_laser' => 800,
+                'gauss_cannon' => 250,
+                'ion_cannon' => 200,
+                'plasma_turret' => 100,
+                'small_shield_dome' => 1,
+                'large_shield_dome' => 1,
+            ],
+        };
+    }
 
     /** @var array<int, int> */
     private const array SAVE_TARGET_BUCKETS = [0, 1, 2, 4, 11, 13, 14, 15];
@@ -197,7 +242,17 @@ class BotAiFfiService
 
     private static string|null $initializedModelPath = null;
 
+    private static int $initializedModelMtime = 0;
+
+    private static int $initializedModelSize = 0;
+
     private static int $loadedInputDim = 0;
+
+    private static int $loadedActionDim = self::MACRO_ACTION_DIM;
+
+    private static int $loadedAbiVersion = 0;
+
+    private static bool $hasActionDimSymbol = false;
 
     private static bool $unavailableLogged = false;
 
@@ -334,9 +389,29 @@ class BotAiFfiService
     {
         self::$sharedFfi = null;
         self::$initializedModelPath = null;
+        self::$initializedModelMtime = 0;
+        self::$initializedModelSize = 0;
         self::$loadedInputDim = 0;
+        self::$loadedActionDim = self::MACRO_ACTION_DIM;
+        self::$loadedAbiVersion = 0;
+        self::$hasActionDimSymbol = false;
         self::$unavailableLogged = false;
         self::clearCache();
+    }
+
+    public function getLoadedInputDim(): int
+    {
+        return self::$loadedInputDim;
+    }
+
+    public function getLoadedActionDim(): int
+    {
+        return self::$loadedActionDim;
+    }
+
+    public function getLoadedAbiVersion(): int
+    {
+        return self::$loadedAbiVersion;
     }
 
     /**
@@ -735,6 +810,39 @@ class BotAiFfiService
         return $this->getMode() !== 'off';
     }
 
+    public function isActiveOrAutonomous(): bool
+    {
+        return in_array($this->getMode(), ['active', 'autonomous'], true);
+    }
+
+    /**
+     * Determine whether $raidContext carries tactical combat target fields (vs macro-only flags like incoming_threat).
+     *
+     * @param array<string, mixed> $raidContext
+     */
+    private function isRaidContextQuery(array $raidContext): bool
+    {
+        foreach ([
+            'expected_loot',
+            'expected_debris',
+            'target_defense_units',
+            'target_ship_units',
+            'target_units',
+            'heavy_defense_units',
+            'capital_ship_units',
+            'fuel_cost',
+            'distance',
+            'is_inactive',
+            'is_war_target',
+        ] as $raidKey) {
+            if (array_key_exists($raidKey, $raidContext)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function getDefaultModelPath(): string
     {
         return (string) config('bots.ai_model_path', base_path('Modules/Bots/resources/models/bot_brain.onnx'));
@@ -850,7 +958,7 @@ class BotAiFfiService
         }
 
         $allPlanets = $player->planets->all();
-        $planetCount = count($allPlanets);
+        $planetCount = max(1, $player->planets->planetCount());
         $maxPlanets = max(1, $player->getMaxPlanetAmount());
         $botId = $player->getId();
         if (!isset(self::$empireAvgEconCache[$botId])) {
@@ -945,7 +1053,7 @@ class BotAiFfiService
             24 => $context->subType === BotTurnService::SUBTYPE_DEFENSIVE ? 1.0 : 0.0,
             25 => $context->subType === BotTurnService::SUBTYPE_BALANCED ? 1.0 : 0.0,
             26 => $context->subType === BotTurnService::SUBTYPE_OFFENSIVE ? 1.0 : 0.0,
-            27 => !empty($raidContext['incoming_threat']) ? 1.0 : 0.0,
+            27 => ($context->incomingThreat || !empty($raidContext['incoming_threat'])) ? 1.0 : 0.0,
             28 => $this->clamp(log1p($expectedLoot) / 20.0, 0.0, 1.5),
             29 => $this->clamp(log1p($expectedDebris) / 20.0, 0.0, 1.5),
             30 => $this->clamp(log1p($targetUnits) / 15.0, 0.0, 1.5),
@@ -1003,7 +1111,7 @@ class BotAiFfiService
      */
     public function extractFeatures(BotContext $context, array $raidContext = []): array
     {
-        if ($raidContext !== []) {
+        if ($this->isRaidContextQuery($raidContext)) {
             $base = $this->extractBaseFeatures($context, $raidContext);
             for ($i = 0; $i < self::MACRO_ACTION_DIM * 2; $i++) {
                 $base[] = 0.0;
@@ -1013,7 +1121,7 @@ class BotAiFfiService
         }
 
         $snapshot = $this->evaluatePlanetActionState($context, (float) (self::$lastStrategy['fleet_aggression'] ?? 0.5));
-        $base = $this->extractBaseFeatures($context, [], $snapshot);
+        $base = $this->extractBaseFeatures($context, $raidContext, $snapshot);
         foreach ($snapshot['legal'] as $v) {
             $base[] = $v;
         }
@@ -1158,7 +1266,8 @@ class BotAiFfiService
             . '|' . $currentCargos
             . '|' . (int) ($planetModel->espionage_probe ?? 0)
             . '|' . $context->profile
-            . '|' . $context->subType;
+            . '|' . $context->subType
+            . '|' . sprintf('%.3f', $fleetAggression);
 
         if (self::$lastPlanetSnapshot !== null && self::$lastPlanetSnapshotKey === $snapshotKey) {
             /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
@@ -1198,29 +1307,7 @@ class BotAiFfiService
         $slots = $this->getPlayerSlotsCached($player);
         $pathfinderCap = min(300, max(20, $slots['exp_max'] * 30));
 
-        $defenseCaps = match ($context->subType) {
-            BotTurnService::SUBTYPE_DEFENSIVE => [
-                'rocket_launcher' => 15000,
-                'light_laser' => 8000,
-                'heavy_laser' => 2000,
-                'gauss_cannon' => 600,
-                'plasma_turret' => 200,
-            ],
-            BotTurnService::SUBTYPE_OFFENSIVE => [
-                'rocket_launcher' => 2500,
-                'light_laser' => 1500,
-                'heavy_laser' => 300,
-                'gauss_cannon' => 100,
-                'plasma_turret' => 40,
-            ],
-            default => [
-                'rocket_launcher' => 6000,
-                'light_laser' => 3500,
-                'heavy_laser' => 800,
-                'gauss_cannon' => 250,
-                'plasma_turret' => 100,
-            ],
-        };
+        $defenseCaps = self::getDefenseCapsForSubType($context->subType);
 
         $planetCount = max(1, $player->planets->planetCount());
         $maxPlanets = $player->getMaxPlanetAmount();
@@ -1529,6 +1616,7 @@ class BotAiFfiService
             return null;
         }
 
+        $isRaidQuery = $this->isRaidContextQuery($raidContext);
         $features = $this->extractFeatures($context, $raidContext);
 
         try {
@@ -1559,6 +1647,11 @@ class BotAiFfiService
                 self::STRATEGY_DIM
             );
             if ($rc !== 0) {
+                if (!self::$unavailableLogged) {
+                    self::$unavailableLogged = true;
+                    Log::channel('bots')->warning("BOT_AI_FFI_PREDICT_RC={$rc} (in_dim={$effectiveDim}, act_dim=" . self::$loadedActionDim . ')');
+                }
+
                 return null;
             }
 
@@ -1605,11 +1698,14 @@ class BotAiFfiService
                 'fleet_aggression' => round($this->clamp((float) $outStratBuf[3], 0.0, 1.0), 4),
             ];
             $batchScaleVal = round($this->clamp((float) $outBatchBuf[0], 0.0, 1.0), 4);
-            self::$lastStrategy = $strategy;
-            self::$lastAux = [
-                'batch_scale' => $batchScaleVal,
-                'strategy' => $strategy,
-            ];
+            // Only macro queries update process-wide strategy/aux cache (raid queries zero [72..167] and would poison macro strategy)
+            if (!$isRaidQuery) {
+                self::$lastStrategy = $strategy;
+                self::$lastAux = [
+                    'batch_scale' => $batchScaleVal,
+                    'strategy' => $strategy,
+                ];
+            }
 
             return [
                 'macro_probs' => $macroProbs,
@@ -1969,30 +2065,76 @@ class BotAiFfiService
     {
         try {
             if (self::$sharedFfi === null) {
-                self::$sharedFfi = FFI::cdef(
-                    'uint32_t bot_ai_abi_version(void);
+                $baseCdef = 'uint32_t bot_ai_abi_version(void);
                     int32_t bot_ai_is_loaded(void);
                     size_t bot_ai_input_dim(void);
                     int32_t bot_ai_init(const char* model_path);
                     int32_t bot_ai_predict(const float* features, size_t features_len, float* out_macro, size_t macro_len, float* out_raid_score);
                     int32_t bot_ai_predict_v4(const float* features, size_t features_len, float* out_macro, size_t macro_len, float* out_raid_score, float* out_batch_scale, float* out_strategy, size_t strategy_len);
-                    int32_t bot_ai_predict_v5(const float* features, size_t features_len, float* out_macro_logits, size_t macro_len, float* out_raid_score, float* out_batch_scale, float* out_strategy, size_t strategy_len);',
-                    $libPath
-                );
+                    int32_t bot_ai_predict_v5(const float* features, size_t features_len, float* out_macro_logits, size_t macro_len, float* out_raid_score, float* out_batch_scale, float* out_strategy, size_t strategy_len);';
+                try {
+                    self::$sharedFfi = FFI::cdef("size_t bot_ai_action_dim(void);\n" . $baseCdef, $libPath);
+                    self::$hasActionDimSymbol = true;
+                } catch (Throwable) {
+                    self::$sharedFfi = FFI::cdef($baseCdef, $libPath);
+                    self::$hasActionDimSymbol = false;
+                }
+
+                // @phpstan-ignore-next-line
+                self::$loadedAbiVersion = (int) self::$sharedFfi->bot_ai_abi_version();
+                if (self::$loadedAbiVersion < self::MIN_ABI_VERSION) {
+                    Log::channel('bots')->warning('BOT_AI_FFI_ABI_UNSUPPORTED: ' . self::$loadedAbiVersion);
+                    self::$sharedFfi = null;
+
+                    return false;
+                }
             }
 
-            if (self::$initializedModelPath !== $modelPath) {
+            $mtime = (int) (@filemtime($modelPath) ?: 0);
+            $size = (int) (@filesize($modelPath) ?: 0);
+            $needsInit = self::$initializedModelPath !== $modelPath
+                || self::$initializedModelMtime !== $mtime
+                || self::$initializedModelSize !== $size;
+
+            if ($needsInit) {
                 // @phpstan-ignore-next-line
                 $rc = (int) self::$sharedFfi->bot_ai_init($modelPath);
                 if ($rc !== 0) {
+                    if (!self::$unavailableLogged) {
+                        self::$unavailableLogged = true;
+                        Log::channel('bots')->warning("BOT_AI_FFI_INIT_RC={$rc} path={$modelPath}");
+                    }
+
                     return false;
                 }
-                self::$initializedModelPath = $modelPath;
                 // @phpstan-ignore-next-line
                 $detectedDim = (int) self::$sharedFfi->bot_ai_input_dim();
-                self::$loadedInputDim = in_array($detectedDim, [self::BASE_FEATURE_DIM, self::FEATURE_DIM], true)
-                    ? $detectedDim
-                    : self::FEATURE_DIM;
+                if (!in_array($detectedDim, [self::BASE_FEATURE_DIM, self::FEATURE_DIM], true)) {
+                    if (!self::$unavailableLogged) {
+                        self::$unavailableLogged = true;
+                        Log::channel('bots')->warning("BOT_AI_FFI_INPUT_DIM_MISMATCH: detected={$detectedDim}, expected=" . self::FEATURE_DIM);
+                    }
+
+                    return false;
+                }
+                $detectedActionDim = self::$hasActionDimSymbol
+                    // @phpstan-ignore-next-line
+                    ? (int) self::$sharedFfi->bot_ai_action_dim()
+                    : self::MACRO_ACTION_DIM;
+                if ($detectedActionDim !== self::MACRO_ACTION_DIM) {
+                    if (!self::$unavailableLogged) {
+                        self::$unavailableLogged = true;
+                        Log::channel('bots')->warning("BOT_AI_FFI_ACTION_DIM_MISMATCH: detected={$detectedActionDim}, expected=" . self::MACRO_ACTION_DIM);
+                    }
+
+                    return false;
+                }
+
+                self::$initializedModelPath = $modelPath;
+                self::$initializedModelMtime = $mtime;
+                self::$initializedModelSize = $size;
+                self::$loadedInputDim = $detectedDim;
+                self::$loadedActionDim = $detectedActionDim;
             }
 
             return true;

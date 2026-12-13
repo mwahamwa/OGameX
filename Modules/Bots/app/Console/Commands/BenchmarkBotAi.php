@@ -25,9 +25,11 @@ use Throwable;
  * Benchmarks Bot AI v2 (PHP heuristics) vs Bot AI v3 (Colab ONNX + Rust FFI)
  * on live universe planet states without mutating DB state.
  */
-#[Description('Run a read-only Before/After AI intelligence & latency benchmark (PHP v2 off vs ONNX v3 active).')]
+#[Description('Run a read-only Before/After AI intelligence & latency benchmark (PHP heuristics vs live ONNX mode).')]
 #[Signature('bot:benchmark-ai
         {--bots=30 : Maximum number of bots to evaluate}
+        {--mode= : AI mode to benchmark (autonomous or active; defaults to configured bots.ai_mode)}
+        {--strict : Exit non-zero if FFI load, SQL=0, critical safety, or raid separation fails}
         {--save-report= : Optional JSON output file path}')]
 class BenchmarkBotAi extends Command
 {
@@ -39,6 +41,14 @@ class BenchmarkBotAi extends Command
         BotThreatAdaptationService $threatAdaptationService,
     ): int {
         $limitBots = max(1, (int) $this->option('bots'));
+        $strict = (bool) $this->option('strict');
+        $requestedMode = $this->option('mode');
+        $targetMode = is_string($requestedMode) && in_array($requestedMode, ['active', 'autonomous'], true)
+            ? $requestedMode
+            : (in_array((string) config('bots.ai_mode', 'autonomous'), ['active', 'autonomous'], true)
+                ? (string) config('bots.ai_mode', 'autonomous')
+                : 'autonomous');
+
         $bots = User::where('is_bot', true)
             ->orderBy('id')
             ->limit($limitBots)
@@ -47,20 +57,20 @@ class BenchmarkBotAi extends Command
         if ($bots->isEmpty()) {
             $this->warn('No bots found in database to benchmark.');
 
-            return self::SUCCESS;
+            return $strict ? self::FAILURE : self::SUCCESS;
         }
 
         $modelPath = $botAiFfiService->getDefaultModelPath();
         $hasModel = is_file($modelPath) && is_file($botAiFfiService->getLibraryPath());
         if (!$hasModel) {
-            $this->warn("ONNX model or Rust FFI library missing ({$modelPath}); active pass will measure fallback.");
+            $this->warn("ONNX model or Rust FFI library missing ({$modelPath}); after pass will measure fallback.");
         }
 
         $contexts = $this->collectContexts($bots, $playerServiceFactory, $botTurnService);
         if ($contexts === []) {
             $this->warn('No bot planets available to benchmark.');
 
-            return self::SUCCESS;
+            return $strict ? self::FAILURE : self::SUCCESS;
         }
 
         // Warm static/request caches once before Pass 1 & Pass 2 so SQL counts compare cleanly.
@@ -72,8 +82,8 @@ class BenchmarkBotAi extends Command
         // Pass 1: Before (pure PHP v2 heuristics, ai_mode = off)
         $before = $this->runPass('off', $contexts, $techTreePlanner, $threatAdaptationService, $botAiFfiService);
 
-        // Pass 2: After (Colab ONNX + Rust tract-onnx FFI, ai_mode = active)
-        $after = $this->runPass('active', $contexts, $techTreePlanner, $threatAdaptationService, $botAiFfiService);
+        // Pass 2: After (ONNX + Rust tract-onnx FFI in the real configured mode)
+        $after = $this->runPass($targetMode, $contexts, $techTreePlanner, $threatAdaptationService, $botAiFfiService);
 
         // Compare decisions & safety invariants
         $changedCount = 0;
@@ -85,12 +95,52 @@ class BenchmarkBotAi extends Command
             $b = $before['decisions'][$i] ?? null;
             $a = $after['decisions'][$i] ?? null;
             if ($b !== null && $a !== null) {
-                if (($b['type'] . ':' . $b['target']) !== ($a['type'] . ':' . $a['target'])) {
+                $bKey = $b['type'] . ':' . $b['target'];
+                $aKey = $a['type'] . ':' . $a['target'];
+                if ($bKey !== $aKey) {
                     $changedCount++;
                 }
-                if ($b['score'] >= 1400.0) {
+
+                if ($targetMode === 'autonomous') {
+                    // Verify real autonomous safety invariants ONLY when a legal rescue exists (respecting free=1 & storage caps):
+                    // 1) Energy blackout with legal solar/fusion/sat -> must pick energy rescue
+                    // 2) >=92% overflow with legal storage upgrade -> must pick storage upgrade
+                    // 3) Every chosen autonomous action must be strictly legal in live legal_mask[72..119]
+                    $ctx = $contexts[$i];
+                    $feats = $botAiFfiService->extractFeatures($ctx);
+                    $energy = $ctx->getEnergy();
+                    $mRatio = $ctx->getMetal() / max(10000.0, $ctx->getMetalStorage());
+                    $cRatio = $ctx->getCrystal() / max(10000.0, $ctx->getCrystalStorage());
+                    $dRatio = $ctx->getDeuterium() / max(10000.0, $ctx->getDeuteriumStorage());
+                    $legalPower = (($feats[72 + 3] ?? 0.0) >= 0.5)
+                        || (($feats[72 + 4] ?? 0.0) >= 0.5)
+                        || (($feats[72 + 39] ?? 0.0) >= 0.5);
+                    $legalStore = ($mRatio >= 0.92 && ($feats[72 + 5] ?? 0.0) >= 0.5)
+                        || ($cRatio >= 0.92 && ($feats[72 + 6] ?? 0.0) >= 0.5)
+                        || ($dRatio >= 0.92 && ($feats[72 + 7] ?? 0.0) >= 0.5);
+
+                    if ($energy < 0.0 && $legalPower) {
+                        $safetyTotal++;
+                        if (in_array($a['target'], ['solar_plant', 'fusion_plant', 'solar_satellite'], true)) {
+                            $safetyPreserved++;
+                        }
+                    } elseif ($legalStore) {
+                        $safetyTotal++;
+                        if (in_array($a['target'], ['metal_store', 'crystal_store', 'deuterium_store'], true)) {
+                            $safetyPreserved++;
+                        }
+                    } else {
+                        $aIdx = array_search($aKey, BotAiFfiService::MACRO_ACTIONS, true);
+                        if (is_int($aIdx)) {
+                            $safetyTotal++;
+                            if (($feats[72 + $aIdx] ?? 0.0) >= 0.5) {
+                                $safetyPreserved++;
+                            }
+                        }
+                    }
+                } elseif ($b['score'] >= 1400.0) {
                     $safetyTotal++;
-                    if (($b['type'] . ':' . $b['target']) === ($a['type'] . ':' . $a['target'])) {
+                    if ($bKey === $aKey) {
                         $safetyPreserved++;
                     }
                 }
@@ -105,6 +155,7 @@ class BenchmarkBotAi extends Command
         $avgUs = $latencies !== [] ? round(array_sum($latencies) / count($latencies), 2) : 0.0;
         $p95Idx = $latencies !== [] ? (int) floor(0.95 * (count($latencies) - 1)) : 0;
         $p95Us = $latencies[$p95Idx] ?? 0.0;
+        $ffiUsed = $after['ffi_count'] > 0;
 
         // Tactical raid discrimination test (frigo vs unprofitable bunker on an armed/cargo context)
         $raidContext = $contexts[0];
@@ -115,25 +166,37 @@ class BenchmarkBotAi extends Command
             }
         }
         $raidSeparation = $this->benchmarkRaidSeparation($raidContext, $botAiFfiService);
+        $raidMargin = round($raidSeparation['frigo'] - $raidSeparation['bunker'], 4);
+        $raidOk = $raidSeparation['frigo'] >= 0.25 && $raidSeparation['bunker'] <= -0.25 && $raidMargin >= 0.50;
+        $safetyOk = $safetyPreserved === $safetyTotal;
+        $sqlOk = $after['sql_count'] === 0;
+        $overallPass = $hasModel && $ffiUsed && $safetyOk && $raidOk && $sqlOk;
 
         $this->table(
-            ['Metric', 'Before (PHP v2 off)', 'After (ONNX ' . BotAiFfiService::getModelBuildVersion() . ' ' . config('bots.ai_mode', 'active') . ')', 'Delta'],
+            ['Metric', 'Before (PHP v2 off)', 'After (ONNX ' . BotAiFfiService::getModelBuildVersion() . ' ' . $targetMode . ')', 'Status / Delta'],
             [
                 ['Evaluated Planets', (string) $totalPlanets, (string) $totalPlanets, '—'],
                 ['Eval Wall Time (ms)', (string) $before['wall_ms'], (string) $after['wall_ms'], sprintf('%+.2f ms', $after['wall_ms'] - $before['wall_ms'])],
-                ['SQL Queries During Eval', (string) $before['sql_count'], (string) $after['sql_count'], sprintf('%+d', $after['sql_count'] - $before['sql_count'])],
-                ['Rust FFI Latency avg / p95 (µs)', '0.00 / 0.00', "{$avgUs} / {$p95Us}", 'sub-0.2ms'],
-                ['Decisions Re-ranked (%)', '0%', "{$changedCount}/{$totalPlanets} ({$changePct}%)", 'Policy active'],
-                ['Critical Safety Preserved', '100%', "{$safetyPreserved}/{$safetyTotal} ({$safetyPct}%)", $safetyPreserved === $safetyTotal ? 'PASS' : 'WARN'],
-                ['Action Mix (Mines/Infra/Tech/Units)', $before['mix_str'], $after['mix_str'], 'Balanced'],
-                ['Raid Discrimination (Frigo vs Bunker)', 'Heuristic', sprintf('%.4f vs %.4f', $raidSeparation['frigo'], $raidSeparation['bunker']), sprintf('%+.4f', $raidSeparation['frigo'] - $raidSeparation['bunker'])],
+                ['SQL Queries During Eval', (string) $before['sql_count'], (string) $after['sql_count'], $sqlOk ? 'PASS (0 SQL)' : sprintf('FAIL (%+d)', $after['sql_count'] - $before['sql_count'])],
+                ['Rust FFI Latency avg / p95 (µs)', '0.00 / 0.00', "{$avgUs} / {$p95Us}", $ffiUsed ? ($p95Us <= 1000.0 ? 'PASS' : 'SLOW') : 'FAIL (FFI OFF)'],
+                ['Decisions Different (%)', '0%', "{$changedCount}/{$totalPlanets} ({$changePct}%)", $targetMode],
+                ['Critical Safety Preserved', 'Ref', "{$safetyPreserved}/{$safetyTotal} ({$safetyPct}%)", $safetyOk ? 'PASS' : 'FAIL'],
+                ['Action Mix (Mines/Infra/Tech/Units)', $before['mix_str'], $after['mix_str'], '—'],
+                ['Raid Discrimination (Frigo vs Bunker)', 'Heuristic', sprintf('%.4f vs %.4f', $raidSeparation['frigo'], $raidSeparation['bunker']), ($raidOk ? 'PASS ' : 'FAIL ') . sprintf('(%+.4f)', $raidMargin)],
             ]
         );
+        $this->line('BENCHMARK_STATUS=' . ($overallPass ? 'PASS' : 'FAIL'));
 
         $savePath = $this->option('save-report');
         if (is_string($savePath) && $savePath !== '') {
             $report = [
+                'mode' => $targetMode,
+                'status' => $overallPass ? 'PASS' : 'FAIL',
                 'planets' => $totalPlanets,
+                'ffi_loaded' => $ffiUsed,
+                'input_dim' => $botAiFfiService->getLoadedInputDim(),
+                'action_dim' => $botAiFfiService->getLoadedActionDim(),
+                'abi_version' => $botAiFfiService->getLoadedAbiVersion(),
                 'before' => [
                     'wall_ms' => $before['wall_ms'],
                     'sql_count' => $before['sql_count'],
@@ -143,6 +206,7 @@ class BenchmarkBotAi extends Command
                     'wall_ms' => $after['wall_ms'],
                     'sql_count' => $after['sql_count'],
                     'mix' => $after['mix'],
+                    'ffi_count' => $after['ffi_count'],
                     'ffi_avg_us' => $avgUs,
                     'ffi_p95_us' => $p95Us,
                 ],
@@ -158,6 +222,12 @@ class BenchmarkBotAi extends Command
 
         $playerServiceFactory->clearInstances();
         BotAiFfiService::clearCache();
+
+        if ($strict && !$overallPass) {
+            $this->error('Strict Bot AI benchmark failed (check FFI load, SQL=0, safety, and raid separation).');
+
+            return self::FAILURE;
+        }
 
         return self::SUCCESS;
     }
@@ -223,6 +293,7 @@ class BenchmarkBotAi extends Command
      *     decisions: array<int, array{type: string, target: string, score: float}|null>,
      *     mix: array<string, int>,
      *     mix_str: string,
+     *     ffi_count: int,
      *     ffi_latencies_us: array<int, float>
      * }
      */
@@ -258,14 +329,14 @@ class BenchmarkBotAi extends Command
         $mix = ['mines' => 0, 'infra' => 0, 'tech' => 0, 'units' => 0];
 
         foreach ($contexts as $ctx) {
-            if ($mode === 'active') {
-                $pred = $aiFfiService->predict($ctx);
-                if ($pred !== null) {
-                    $latencies[] = $pred['latency_us'];
-                }
+            $statsBefore = $aiFfiService->getTurnStats();
+            $ranked = $engine->evaluateRankedActions($ctx);
+            $statsAfter = $aiFfiService->getTurnStats();
+            if ($statsAfter['count'] > $statsBefore['count']) {
+                $calls = $statsAfter['count'] - $statsBefore['count'];
+                $latencies[] = round(($statsAfter['total_latency_us'] - $statsBefore['total_latency_us']) / $calls, 2);
             }
 
-            $ranked = $engine->evaluateRankedActions($ctx);
             $best = $ranked[0] ?? null;
             if ($best instanceof BotAction) {
                 $decisions[] = [
@@ -284,6 +355,7 @@ class BenchmarkBotAi extends Command
         $sqlCount = count(DB::getQueryLog());
         DB::disableQueryLog();
 
+        $finalStats = $aiFfiService->getTurnStats();
         Config::set('bots.ai_mode', $prevMode);
         Config::set('bots.ai_shadow_log', $prevShadow);
 
@@ -293,6 +365,7 @@ class BenchmarkBotAi extends Command
             'decisions' => $decisions,
             'mix' => $mix,
             'mix_str' => "{$mix['mines']}/{$mix['infra']}/{$mix['tech']}/{$mix['units']}",
+            'ffi_count' => $finalStats['count'],
             'ffi_latencies_us' => $latencies,
         ];
     }

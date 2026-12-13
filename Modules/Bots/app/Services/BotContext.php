@@ -23,6 +23,7 @@ class BotContext
         public array $researches = [],
         public int $characterClass = 0,
         public string $subType = 'EQUILIBRE',
+        public bool $incomingThreat = false,
     ) {
     }
 

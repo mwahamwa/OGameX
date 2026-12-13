@@ -837,6 +837,7 @@ class BotTurnService
                         $this->logJson('MERCHANT_ERROR', ['bot' => $bot->username, 'planet' => $planetName], $e);
                     }
 
+                    $hasIncomingThreat = $this->botFleetsaveService->hasIncomingThreat($planetId);
                     $context = new BotContext(
                         botId: $bot->id,
                         botName: $bot->username,
@@ -847,7 +848,8 @@ class BotTurnService
                         planetService: $planetService,
                         researches: $researchesLevels,
                         characterClass: $bot->character_class ?? 0,
-                        subType: $subType
+                        subType: $subType,
+                        incomingThreat: $hasIncomingThreat
                     );
 
                     $recordTrajectory = $this->trajectoryLogger->isEnabled();
@@ -937,58 +939,75 @@ class BotTurnService
                     if ($passExecutedActions === []) {
                         break;
                     }
-                    if ($shouldSaveResources && $executedTypes === ['strategic']) {
-                        break;
-                    }
+                    $savedOnlyPass = $shouldSaveResources && $executedTypes === ['strategic'];
 
-                    BuildingQueueService::clearCache($planetId);
-                    UnitQueueService::clearCache($planetId);
-                    ResearchQueueService::clearCache();
-                    try {
-                        $planetService->update();
-                        $playerService->updateResearchQueue();
-                        if (in_array('launch_research', $executedTypes, true)) {
-                            $researchesLevels = $this->collectResearchesLevels($playerService);
+                    if (!$savedOnlyPass) {
+                        BuildingQueueService::clearCache($planetId);
+                        UnitQueueService::clearCache($planetId);
+                        ResearchQueueService::clearCache();
+                        try {
+                            $planetService->update();
+                            $playerService->updateResearchQueue();
+                            if (in_array('launch_research', $executedTypes, true)) {
+                                $researchesLevels = $this->collectResearchesLevels($playerService);
+                            }
+                        } catch (Throwable) {
+                            // Safe continuation
                         }
-                    } catch (Throwable) {
-                        // Safe continuation
                     }
 
                     if ($recordTrajectory) {
                         $primary = $passExecutedActions[0];
-                        $bucket = $this->botAiFfiService->mapActionToBucket($primary) ?? 0;
-                        $afterContext = new BotContext(
-                            botId: $bot->id,
-                            botName: $bot->username,
-                            planetId: $planetId,
-                            planetName: $planetName,
-                            profile: $profile,
-                            playerService: $playerService,
-                            planetService: $planetService,
-                            researches: $researchesLevels,
-                            characterClass: $bot->character_class ?? 0,
-                            subType: $subType
-                        );
-                        $afterFeatures = $this->botAiFfiService->extractFeatures($afterContext);
-                        $afterEnergy = $afterContext->getEnergy();
-                        $afterProdMsu = $planetService->getMetalProductionPerHour()
-                            + ($planetService->getCrystalProductionPerHour() * 1.5)
-                            + ($planetService->getDeuteriumProductionPerHour() * 2.5);
+                        $bucket = $this->botAiFfiService->mapActionToBucket($primary);
+                        if ($bucket !== null) {
+                            $afterContext = new BotContext(
+                                botId: $bot->id,
+                                botName: $bot->username,
+                                planetId: $planetId,
+                                planetName: $planetName,
+                                profile: $profile,
+                                playerService: $playerService,
+                                planetService: $planetService,
+                                researches: $researchesLevels,
+                                characterClass: $bot->character_class ?? 0,
+                                subType: $subType,
+                                incomingThreat: $hasIncomingThreat
+                            );
+                            $afterFeatures = $savedOnlyPass
+                                ? $beforeFeatures
+                                : $this->botAiFfiService->extractFeatures($afterContext);
+                            $afterEnergy = $savedOnlyPass ? $beforeEnergy : $afterContext->getEnergy();
+                            $afterProdMsu = $savedOnlyPass
+                                ? $beforeProdMsu
+                                : ($planetService->getMetalProductionPerHour()
+                                    + ($planetService->getCrystalProductionPerHour() * 1.5)
+                                    + ($planetService->getDeuteriumProductionPerHour() * 2.5));
+                            $primarySource = (string) ($primary->payload['source'] ?? 'php');
+                            $decisionSource = str_starts_with($primarySource, BotAiFfiService::DECISION_SOURCE_PREFIX)
+                                ? 'onnx'
+                                : (!empty($primary->payload['ai_overrode']) ? 'onnx_active' : 'php');
 
-                        $this->trajectoryLogger->recordMacroTransition(
-                            $context,
-                            $beforeFeatures,
-                            $bucket,
-                            $primary->type . ':' . $primary->target,
-                            true,
-                            (bool) ($primary->payload['ai_overrode'] ?? false),
-                            $primary->score >= 1000.0,
-                            $afterFeatures,
-                            $afterProdMsu - $beforeProdMsu,
-                            $beforeEnergy,
-                            $afterEnergy,
-                            $isAutonomousAi ? $this->botAiFfiService->getLastAux() : null
-                        );
+                            $this->trajectoryLogger->recordMacroTransition(
+                                $context,
+                                $beforeFeatures,
+                                $bucket,
+                                $primary->type . ':' . $primary->target,
+                                true,
+                                (bool) ($primary->payload['ai_overrode'] ?? false),
+                                $primary->score >= 1000.0,
+                                $afterFeatures,
+                                $afterProdMsu - $beforeProdMsu,
+                                $beforeEnergy,
+                                $afterEnergy,
+                                $isAutonomousAi ? $this->botAiFfiService->getLastAux() : null,
+                                $this->botAiFfiService->getMode(),
+                                $decisionSource
+                            );
+                        }
+                    }
+
+                    if ($savedOnlyPass) {
+                        break;
                     }
                 }
 
@@ -1319,17 +1338,9 @@ class BotTurnService
                             }
                         }
 
-                        // Defense caps to avoid oversized bunkers (including queued units)
-                        $defenseCap = match ($decision->target) {
-                            'rocket_launcher' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 15000 : 5000),
-                            'light_laser' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 8000 : 3000),
-                            'heavy_laser' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 2000 : 600),
-                            'gauss_cannon' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 600 : 200),
-                            'ion_cannon' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 400 : 150),
-                            'plasma_turret' => ($context->subType === self::SUBTYPE_DEFENSIVE ? 200 : 50),
-                            'small_shield_dome', 'large_shield_dome' => 1,
-                            default => null,
-                        };
+                        // Defense caps unified with BotAiFfiService to keep legal_mask and execution 1:1
+                        $defenseCaps = BotAiFfiService::getDefenseCapsForSubType($context->subType);
+                        $defenseCap = $defenseCaps[$decision->target] ?? null;
 
                         if ($defenseCap !== null) {
                             $queuedDefense = (int) $unitQueueItems->where('object_id', $object->id)->sum('object_amount');

@@ -835,9 +835,11 @@ class BotCombatService
                 continue;
             }
 
-            // Add Counter-Prioritized Combat Escort (scaled by neural fleet_aggression)
+            // Add Counter-Prioritized Combat Escort (scaled by neural fleet_aggression only in active/autonomous mode)
             $expectedDebris = $totalShips > 0 ? (int) ($totalShips * 10000 * 0.3) : 0;
-            $lastAggression = (float) ($this->botAiFfiService->getLastStrategy()['fleet_aggression'] ?? 0.5);
+            $lastAggression = $this->botAiFfiService->isActiveOrAutonomous()
+                ? (float) ($this->botAiFfiService->getLastStrategy()['fleet_aggression'] ?? 0.5)
+                : 0.5;
             $escortCount = $this->allocateCombatEscort(
                 $planet,
                 $raidUnits,
@@ -972,7 +974,8 @@ class BotCombatService
                         $phpRaidScore = $score;
 
                         if ($aiMode === 'autonomous') {
-                            $aggression = (float) ($prediction['strategy']['fleet_aggression'] ?? 0.5);
+                            // Use macro-derived fleet_aggression (raid queries have zero-padded [72..167] action signals)
+                            $aggression = (float) ($this->botAiFfiService->getLastStrategy()['fleet_aggression'] ?? 0.5);
                             $vetoThreshold = -0.35 + ((1.0 - $aggression) * 0.45);
                             if (!$isPureFrigo && $aiRaidScore < $vetoThreshold) {
                                 continue;

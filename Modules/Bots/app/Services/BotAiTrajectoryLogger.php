@@ -38,6 +38,8 @@ class BotAiTrajectoryLogger
         float $energyBefore,
         float $energyAfter,
         array|null $auxMeta = null,
+        string $aiMode = 'off',
+        string $decisionSource = 'php',
     ): void {
         if (!$this->isEnabled()) {
             return;
@@ -81,6 +83,11 @@ class BotAiTrajectoryLogger
 
         $payload = [
             'kind' => 'macro_transition',
+            'schema_version' => BotAiFfiService::SCHEMA_VERSION,
+            'feature_dim' => count($stateFeatures),
+            'action_dim' => BotAiFfiService::MACRO_ACTION_DIM,
+            'ai_mode' => $aiMode,
+            'decision_source' => $decisionSource,
             'ts' => Date::now()->timestamp,
             'bot_id' => $context->botId,
             'planet_id' => $context->planetId,
@@ -128,6 +135,9 @@ class BotAiTrajectoryLogger
 
         $this->appendLine([
             'kind' => 'raid_dispatch',
+            'schema_version' => BotAiFfiService::SCHEMA_VERSION,
+            'feature_dim' => count($features),
+            'action_dim' => BotAiFfiService::MACRO_ACTION_DIM,
             'ts' => Date::now()->timestamp,
             'bot_id' => $botId,
             'planet_id' => $planetId,

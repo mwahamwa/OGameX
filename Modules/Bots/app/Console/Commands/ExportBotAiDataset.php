@@ -119,15 +119,15 @@ class ExportBotAiDataset extends Command
                         planetService: $planet,
                         researches: $researchesLevels,
                         characterClass: (int) ($bot->character_class ?? 0),
-                        subType: $subType
+                        subType: $subType,
+                        incomingThreat: (bool) ($threat['alert_mode'] ?? false)
                     );
 
-                    $features = $botAiFfiService->extractFeatures($context, [
-                        'incoming_threat' => (bool) ($threat['alert_mode'] ?? false),
-                    ]);
+                    // Macro snapshot MUST compute live [72..167] legal_mask & action_readiness (never zero-padded raid path)
+                    $features = $botAiFfiService->extractFeatures($context);
 
                     $ranked = $teacherEngine->evaluateRankedActions($context);
-                    $bucket = 0;
+                    $bucket = null;
                     $teacherScore = 0.0;
                     foreach ($ranked as $candidate) {
                         $mapped = $botAiFfiService->mapActionToBucket($candidate);
@@ -136,6 +136,9 @@ class ExportBotAiDataset extends Command
                             $teacherScore = $candidate->score;
                             break;
                         }
+                    }
+                    if ($bucket === null) {
+                        continue;
                     }
 
                     // Keep macro snapshots balanced so storage/cargo fallbacks never drown out mines and techs
@@ -147,6 +150,9 @@ class ExportBotAiDataset extends Command
 
                     $encoded = json_encode([
                         'kind' => 'macro',
+                        'schema_version' => BotAiFfiService::SCHEMA_VERSION,
+                        'feature_dim' => count($features),
+                        'action_dim' => BotAiFfiService::MACRO_ACTION_DIM,
                         'features' => array_map(static fn (float $v): float => round($v, 5), $features),
                         'action_bucket' => $bucket,
                         'teacher_score' => round($teacherScore, 2),
@@ -243,16 +249,17 @@ class ExportBotAiDataset extends Command
                         $rawNext = is_array($decoded['next_features'] ?? null) ? $decoded['next_features'] : [];
                         $featCount = count($rawFeats);
                         $nextCount = count($rawNext);
+                        // Require full action-aware feature vectors for macro transitions (never fake-pad legacy 64D/72D rows)
                         if (
-                            !in_array($featCount, [64, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::FEATURE_DIM], true)
-                            || !in_array($nextCount, [64, BotAiFfiService::BASE_FEATURE_DIM, BotAiFfiService::FEATURE_DIM], true)
+                            $featCount !== BotAiFfiService::FEATURE_DIM
+                            || $nextCount !== BotAiFfiService::FEATURE_DIM
                             || $bucket < 0
                             || $bucket >= BotAiFfiService::MACRO_ACTION_DIM
                         ) {
                             continue;
                         }
-                        $paddedFeats = array_pad(array_map('floatval', $rawFeats), BotAiFfiService::FEATURE_DIM, 0.0);
-                        $paddedNext = array_pad(array_map('floatval', $rawNext), BotAiFfiService::FEATURE_DIM, 0.0);
+                        $paddedFeats = array_map('floatval', $rawFeats);
+                        $paddedNext = array_map('floatval', $rawNext);
                         if (array_key_exists('executed', $decoded) && !$decoded['executed']) {
                             continue;
                         }
@@ -285,6 +292,11 @@ class ExportBotAiDataset extends Command
                         $transitionBucketTotals[$bucket] = $seen;
                         $rowPayload = [
                             'kind' => 'macro_transition',
+                            'schema_version' => (int) ($decoded['schema_version'] ?? BotAiFfiService::SCHEMA_VERSION),
+                            'feature_dim' => count($paddedFeats),
+                            'action_dim' => (int) ($decoded['action_dim'] ?? BotAiFfiService::MACRO_ACTION_DIM),
+                            'ai_mode' => (string) ($decoded['ai_mode'] ?? 'unknown'),
+                            'decision_source' => (string) ($decoded['decision_source'] ?? 'unknown'),
                             'features' => $paddedFeats,
                             'action_bucket' => $bucket,
                             'reward' => $reward,
