@@ -648,6 +648,8 @@ class BotTurnService
 
     private BotLifeformService $botLifeformService;
 
+    private BotOrionService $botOrionService;
+
     public function __construct(
         private ObjectService $objectService,
         private BuildingQueueService $buildingQueueService,
@@ -668,12 +670,14 @@ class BotTurnService
         BotAiFfiService|null $botAiFfiService = null,
         BotAiTrajectoryLogger|null $trajectoryLogger = null,
         BotFleetDispatchGuard|null $fleetDispatchGuard = null,
-        BotLifeformService|null $botLifeformService = null
+        BotLifeformService|null $botLifeformService = null,
+        BotOrionService|null $botOrionService = null
     ) {
         $this->botAiFfiService = $botAiFfiService ?? resolve(BotAiFfiService::class);
         $this->trajectoryLogger = $trajectoryLogger ?? resolve(BotAiTrajectoryLogger::class);
         $this->fleetDispatchGuard = $fleetDispatchGuard ?? resolve(BotFleetDispatchGuard::class);
         $this->botLifeformService = $botLifeformService ?? resolve(BotLifeformService::class);
+        $this->botOrionService = $botOrionService ?? resolve(BotOrionService::class);
         $this->decisionEngine = $decisionEngine ?? new DynamicDecisionEngine(
             $this->botTechTreePlanner,
             $this->botThreatAdaptationService,
@@ -1060,6 +1064,21 @@ class BotTurnService
                 } catch (Throwable $e) {
                     $this->logJson('LIFEFORM_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
                 }
+
+                try {
+                    $this->botOrionService->processPlanetOrion(
+                        $playerService,
+                        $planetService,
+                        $profile,
+                        $shouldSaveResources,
+                        $logger,
+                        $turnActions,
+                        $maxActionsPerTurn,
+                        $turnDeadline
+                    );
+                } catch (Throwable $e) {
+                    $this->logJson('ORION_PLANET_PROCESS_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
+                }
             }
 
             $autonomousMoonsHandled = $isAutonomousAi && $this->botAiFfiService->supportsMoonActions();
@@ -1180,6 +1199,21 @@ class BotTurnService
                 $this->processBotAnomalyExploration($playerService, $profile, $logger);
             } catch (Throwable $e) {
                 $this->logJson('ANOMALY_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
+                $this->botOrionService->processEmpireOrion(
+                    $playerService,
+                    $profile,
+                    $subType,
+                    $empireSavingResources,
+                    $logger,
+                    $turnActions,
+                    $maxActionsPerTurn,
+                    $turnDeadline
+                );
+            } catch (Throwable $e) {
+                $this->logJson('ORION_EMPIRE_PROCESS_ERROR', ['bot' => $bot->username, 'profile' => $profile, 'sub_type' => $subType], $e);
             }
 
             $lastStrategy = $isAutonomousAi ? $this->botAiFfiService->getLastStrategy() : [];

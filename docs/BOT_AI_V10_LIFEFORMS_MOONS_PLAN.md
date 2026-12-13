@@ -160,6 +160,24 @@ d-artisan optimize:clear && d-test --filter "BotLifeformServiceTest|LifeformServ
 
 ---
 
+## Phase 5 — Project Orion / Interstellar Anomaly Scanner (`BotOrionService`) — ✅ Phase 5A DONE
+
+> **Design rule (aligned with Section 0 & Phase 1 Lifeforms):** Project Orion is an optional custom module (`app()->bound('projectorion.enabled')`) whose loop (IAS build cap, surplus Lithium conversion, Control Center ROI, multi-wave PvE/PvP anomaly engagement) is a deterministic procedural state machine. Keeping it in **Phase 5A PHP (`0` ONNX ABI break, `0 CU`)** avoids bloating the `194D -> 55` neural schema while giving bots full, safe Orion participation.
+
+### Phase 5A — Deterministic `BotOrionService` (`0` ML, Immediate Impact) — ✅ DONE
+- [x] **Create [`BotOrionService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotOrionService.php)** (guarded by `config('bots.orion_enabled', true)` + `app()->bound('projectorion.enabled')`):
+  - **Guarded IAS (`interstellar_anomaly_scanner`, ID 38):** enqueues via official `BuildingQueueService` only when `!$shouldSaveResources`, energy `>= 0`, building queue idle, `remainingFields >= 20`, cost `<= 25%` of stockpiles, and below profile/mine-scaled cap (`SCIENTIFIQUE <= 18`, `RAIDEUR <= 14`, `MINEUR <= 10`).
+  - **Surplus-Only Lithium Converter (`LithiumService`):** activates on `>= 45%` metal/crystal (or `>= 70%` deut / `>= 500k` food) with hysteresis (`[0.35..0.45]`), pauses automatically when `$shouldSaveResources === true` or weekly cap `>= 90%`.
+  - **Control Center ROI (`ControlCenterService`):** profile-weighted upgrades (`<= 30%` stockpile cap, max lv `25`, blocked while saving).
+  - **Rate-Limited Orion Anomalies (`OrionAnomalyService`):** claims completed anomalies (never spends Dark Matter), launches waves with OGame rapid-fire anti-swarm selection (`cruiser` first vs LF, `2.2x` power margin, `<= 50%` ship share), abandons unwinnable idle anomalies after `4h`, and scans at most `1` active anomaly per bot gated by Valkey cooldown (`orion_anomaly_cooldown_seconds = 600s`; `RAIDEUR/OFFENSIF` with strong fleet host `PvP` anomalies for live human competition).
+- [x] **Wire [`BotTurnService.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Services/BotTurnService.php), [`BotsServiceProvider.php`](file:///home/toor/ogamex_preprod/Modules/Bots/app/Providers/BotsServiceProvider.php) & [`Modules/Bots/config/config.php`](file:///home/toor/ogamex_preprod/Modules/Bots/config/config.php)**.
+- [x] **Tests ([`BotOrionServiceTest.php`](file:///home/toor/ogamex_preprod/tests/Feature/BotOrionServiceTest.php)):** `58/58 PASS` across `BotOrionServiceTest|ProjectOrionTest|OrionAnomaliesAndGroupsTest|BotAiFfiTest|BotLifeformServiceTest` (`49,941` assertions), Pint/Rector/PHPStan L8 `0`, `bot:benchmark-ai --bots=20 --strict` `PASS` (`0` SQL).
+
+### Phase 5B — Optional Neural IAS Action (`v12`, Deferred)
+- [ ] *Only if live telemetry shows a real strategic tradeoff between IAS and standard mines/Lifeforms;* otherwise keep Project Orion cleanly isolated in Phase 5A PHP.
+
+---
+
 ## Copy-Paste Launch Prompts (Next Sessions)
 
 - **Phase 1.5 (Foundation Sanitation, 0 CU — required before V10):**

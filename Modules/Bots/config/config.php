@@ -64,4 +64,11 @@ return [
     'trajectory_unit_sample_rate' => max(1, (int) env('BOT_AI_UNIT_SAMPLE_RATE', 8)),
 
     'battle_retention_hours' => max(1, (int) env('BOT_BATTLE_RETENTION_HOURS', 24)),
+
+    /*
+     * Phase 5A: Deterministic Project Orion (IAS, Lithium conversion, Control Center & Orion anomalies).
+     */
+    'orion_enabled' => (bool) env('BOT_ORION_ENABLED', true),
+
+    'orion_anomaly_cooldown_seconds' => max(60, (int) env('BOT_ORION_ANOMALY_COOLDOWN_SECONDS', 600)),
 ];

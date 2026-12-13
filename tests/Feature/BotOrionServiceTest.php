@@ -1,0 +1,336 @@
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Date;
+use Modules\Bots\Services\BotOrionService;
+use Modules\Bots\Services\BotTurnService;
+use Modules\ProjectOrion\Models\OrionAnomaly;
+use Modules\ProjectOrion\Models\OrionControlBuilding;
+use Modules\ProjectOrion\Services\ControlCenterService;
+use Modules\ProjectOrion\Services\LithiumService;
+use Modules\ProjectOrion\Services\OrionAnomalyService;
+use OGame\Models\Resources;
+use OGame\Services\BuildingQueueService;
+use Tests\IsolatedAccountTestCase;
+
+class BotOrionServiceTest extends IsolatedAccountTestCase
+{
+    public function test_ias_respects_save_resources_free_fields_and_profile_cap(): void
+    {
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        // Unlock prerequisites + provide ample energy & resources
+        $player->setResearchLevel('astrophysics', 5);
+        $player->setResearchLevel('combustion_drive', 3);
+        $this->planetService->setObjectLevel(21, 5); // shipyard
+        $this->planetService->setObjectLevel(1, 6);  // metal_mine
+        $this->planetService->setObjectLevel(2, 6);  // crystal_mine
+        $this->planetService->setObjectLevel(3, 6);  // deuterium_synthesizer
+        $this->planetService->setObjectLevel(4, 10); // solar_plant
+        $this->planetService->addResources(new Resources(50000, 50000, 20000, 0), true);
+        $this->planetService->update();
+
+        $service = app(BotOrionService::class);
+        $queueService = app(BuildingQueueService::class);
+        $turnActions = 0;
+
+        // 1. Must NOT queue IAS while AI is saving resources
+        $service->processPlanetOrion(
+            $player,
+            $this->planetService,
+            BotTurnService::PROFILE_SCIENTIST,
+            true,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+        $this->assertSame(0, $turnActions);
+        $this->assertTrue($queueService->retrieveQueueItems($this->planetService)->isEmpty());
+
+        // 2. Must NOT queue IAS when planet has < MIN_FREE_FIELDS_FOR_IAS free fields
+        $planetModel = $this->planetService->getPlanet();
+        $origFieldMax = $planetModel->field_max;
+        $planetModel->field_max = $this->planetService->getBuildingCount() + 10;
+        $planetModel->save();
+        $this->planetService->reloadPlanet();
+
+        $service->processPlanetOrion(
+            $player,
+            $this->planetService,
+            BotTurnService::PROFILE_SCIENTIST,
+            false,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+        $this->assertSame(0, $turnActions);
+        $this->assertTrue($queueService->retrieveQueueItems($this->planetService)->isEmpty());
+
+        // 3. Restore fields -> IAS Lv.1 queues cleanly via official BuildingQueueService
+        $planetModel->field_max = max($origFieldMax, $this->planetService->getBuildingCount() + 50);
+        $planetModel->save();
+        $this->planetService->reloadPlanet();
+
+        $service->processPlanetOrion(
+            $player,
+            $this->planetService,
+            BotTurnService::PROFILE_SCIENTIST,
+            false,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+        $this->assertSame(1, $turnActions);
+        BuildingQueueService::clearCache($this->planetService->getPlanetId());
+        $items = $queueService->retrieveQueueItems($this->planetService);
+        $this->assertCount(1, $items);
+        $this->assertSame(BotOrionService::IAS_OBJECT_ID, $items->first()?->object_id);
+
+        // 4. Profile caps: SCIENTIFIQUE > RAIDEUR > MINEUR at mid-game mines
+        $this->planetService->setObjectLevel(1, 24);
+        $this->planetService->setObjectLevel(2, 24);
+        $this->planetService->setObjectLevel(3, 24);
+        $sciCap = $service->getTargetIasLevelForPlanet($this->planetService, BotTurnService::PROFILE_SCIENTIST);
+        $raidCap = $service->getTargetIasLevelForPlanet($this->planetService, BotTurnService::PROFILE_RAIDER);
+        $minerCap = $service->getTargetIasLevelForPlanet($this->planetService, BotTurnService::PROFILE_MINER);
+        $this->assertGreaterThan($raidCap, $sciCap);
+        $this->assertGreaterThan($minerCap, $raidCap);
+    }
+
+    public function test_lithium_converter_activates_on_surplus_and_pauses_on_save_resources(): void
+    {
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        $this->planetService->setObjectLevel(BotOrionService::IAS_OBJECT_ID, 2);
+        // Push metal above 75% of storage cap (default 10,000)
+        $this->planetService->addResources(new Resources(9000, 1000, 500, 0), true);
+        $this->planetService->reloadPlanet();
+
+        $service = app(BotOrionService::class);
+        $lithiumService = app(LithiumService::class);
+        $turnActions = 0;
+
+        // Surplus metal -> activates converter on metal @ 100%
+        $service->processPlanetOrion(
+            $player,
+            $this->planetService,
+            BotTurnService::PROFILE_MINER,
+            false,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+
+        LithiumService::clearCache();
+        $conv = $lithiumService->getPlanetConverter($this->planetService->getPlanetId());
+        $this->assertNotNull($conv);
+        $this->assertSame('metal', $conv->conversion_resource);
+        $this->assertSame(100, (int) $conv->conversion_rate_percent);
+
+        // Saving resources -> immediately pauses converter so stockpiles aren't drained
+        $service->processPlanetOrion(
+            $player,
+            $this->planetService,
+            BotTurnService::PROFILE_MINER,
+            true,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+
+        LithiumService::clearCache();
+        $paused = $lithiumService->getPlanetConverter($this->planetService->getPlanetId());
+        $this->assertNotNull($paused);
+        $this->assertNull($paused->conversion_resource);
+        $this->assertSame(0, (int) $paused->conversion_rate_percent);
+    }
+
+    public function test_control_center_upgrade_respects_save_guard_and_budget(): void
+    {
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        $this->planetService->setObjectLevel(BotOrionService::IAS_OBJECT_ID, 2);
+        $this->planetService->setObjectLevel(22, 10); // metal_store
+        $this->planetService->setObjectLevel(23, 10); // crystal_store
+        $this->planetService->setObjectLevel(24, 10); // deuterium_store
+        $this->planetService->addResources(new Resources(500000, 500000, 500000, 0), true);
+        $this->planetService->reloadPlanet();
+
+        $service = app(BotOrionService::class);
+        $turnActions = 0;
+
+        // 1. Blocked while empire is saving resources
+        $service->processEmpireOrion(
+            $player,
+            BotTurnService::PROFILE_SCIENTIST,
+            BotTurnService::SUBTYPE_BALANCED,
+            true,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+        $this->assertSame(0, OrionControlBuilding::where('user_id', $player->getId())->count());
+
+        // 2. Starts highest-ROI unlocked Control Center research when not saving
+        ControlCenterService::clearCache();
+        $service->processEmpireOrion(
+            $player,
+            BotTurnService::PROFILE_SCIENTIST,
+            BotTurnService::SUBTYPE_BALANCED,
+            false,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+        $this->assertGreaterThanOrEqual(1, $turnActions);
+
+        $started = OrionControlBuilding::where('user_id', $player->getId())
+            ->where(function ($q): void {
+                $q->where('level', '>=', 1)->orWhereNotNull('upgrade_ends_at');
+            })
+            ->first();
+        $this->assertNotNull($started);
+        $this->assertContains($started->building_key, ['scanner_range_enhancer', 'tactical_coordination_hub']);
+    }
+
+    public function test_orion_anomaly_full_lifecycle_scan_wave_claim_and_cooldown(): void
+    {
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        $now = Date::parse('2026-12-13 14:00:00');
+        $this->travelTo($now);
+        Cache::forget("bot_orion_scan_cd:{$player->getId()}");
+
+        $this->planetService->setObjectLevel(BotOrionService::IAS_OBJECT_ID, 2);
+        $this->planetService->addUnit('cruiser', 60);
+        $this->planetService->addUnit('destroyer', 20);
+        $this->planetService->save();
+        app(LithiumService::class)->creditLithium($player->getId(), 5000.0);
+
+        $service = app(BotOrionService::class);
+        $turnActions = 0;
+
+        // Turn 1: Scans a safe PvE combat anomaly & sets Valkey cooldown
+        $service->processEmpireOrion(
+            $player,
+            BotTurnService::PROFILE_RAIDER,
+            BotTurnService::SUBTYPE_BALANCED,
+            true,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+
+        $anomaly = OrionAnomaly::where('user_id', $player->getId())->first();
+        $this->assertNotNull($anomaly);
+        $this->assertSame(OrionAnomaly::STATUS_DISCOVERED, $anomaly->status);
+        $this->assertTrue(Cache::has("bot_orion_scan_cd:{$player->getId()}"));
+
+        // Turn 2: Launches Wave 1 safely committing <= 50% of planet ships
+        $cruisersBefore = $this->planetService->getObjectAmount('cruiser');
+        $destroyersBefore = $this->planetService->getObjectAmount('destroyer');
+
+        $service->processEmpireOrion(
+            $player,
+            BotTurnService::PROFILE_RAIDER,
+            BotTurnService::SUBTYPE_BALANCED,
+            true,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+
+        $anomaly->refresh();
+        $this->planetService->reloadPlanet();
+        $this->assertSame(OrionAnomaly::STATUS_IN_PROGRESS, $anomaly->status);
+        $this->assertNotNull($anomaly->wave_resolves_at);
+        $this->assertGreaterThanOrEqual((int) floor($cruisersBefore * 0.5), $this->planetService->getObjectAmount('cruiser'));
+        $this->assertGreaterThanOrEqual((int) floor($destroyersBefore * 0.5), $this->planetService->getObjectAmount('destroyer'));
+
+        // Advance past wave resolution & claim rewards cleanly (zero Dark Matter spent)
+        $this->travelTo($now->copy()->addMinutes(5));
+        $dmBefore = $player->getDarkMatter();
+        $metalBefore = $this->planetService->metal()->get();
+
+        $service->processEmpireOrion(
+            $player,
+            BotTurnService::PROFILE_RAIDER,
+            BotTurnService::SUBTYPE_BALANCED,
+            true,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+
+        $anomaly->refresh();
+        $this->planetService->reloadPlanet();
+        $player->getUser()->refresh();
+
+        $this->assertSame(OrionAnomaly::STATUS_CLAIMED, $anomaly->status);
+        $this->assertGreaterThan($metalBefore, $this->planetService->metal()->get());
+        $this->assertGreaterThanOrEqual($dmBefore, $player->getDarkMatter());
+
+        // Turn 4: Cooldown still active -> must NOT immediately scan a second anomaly
+        $service->processEmpireOrion(
+            $player,
+            BotTurnService::PROFILE_RAIDER,
+            BotTurnService::SUBTYPE_BALANCED,
+            true,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+        $this->assertSame(1, OrionAnomaly::where('user_id', $player->getId())->count());
+        OrionAnomalyService::clearCache();
+    }
+
+    public function test_disabled_config_flag_is_clean_noop(): void
+    {
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        config(['bots.orion_enabled' => false]);
+        $service = app(BotOrionService::class);
+        $this->assertFalse($service->isEnabled());
+
+        $turnActions = 0;
+        $service->processPlanetOrion(
+            $player,
+            $this->planetService,
+            BotTurnService::PROFILE_SCIENTIST,
+            false,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+        $service->processEmpireOrion(
+            $player,
+            BotTurnService::PROFILE_SCIENTIST,
+            BotTurnService::SUBTYPE_BALANCED,
+            false,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+        $this->assertSame(0, $turnActions);
+    }
+}

@@ -12,6 +12,7 @@ use Modules\Bots\Services\BotAiFfiService;
 use Modules\Bots\Services\BotAiTrajectoryLogger;
 use Modules\Bots\Services\BotCombatService;
 use Modules\Bots\Services\BotLifeformService;
+use Modules\Bots\Services\BotOrionService;
 use Modules\Bots\Services\BotTechTreePlanner;
 use Modules\Bots\Services\BotThreatAdaptationService;
 use Modules\Bots\Services\BotTurnService;
@@ -95,6 +96,7 @@ class BotsServiceProvider extends ModuleServiceProvider
         });
         $this->app->bind(BotTurnService::class);
         $this->app->bind(BotLifeformService::class);
+        $this->app->bind(BotOrionService::class);
         $this->app->bind(BotCombatService::class);
         $this->app->bind(BotThreatAdaptationService::class);
     }
