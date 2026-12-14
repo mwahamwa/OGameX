@@ -1,39 +1,9 @@
 {
   "model_version": "v11",
-  "schema_version": 11,
-  "input_dim": 194,
-  "base_feature_dim": 84,
-  "action_dim": 55,
-  "strategy_dim": 4,
-  "sha256": "bc998dfe1da29bd32433b0221d2159a38055e205f12cbcd236acdca0ee6a7d6b",
-  "short_hash": "bc998dfe1da2",
-  "onnx_bytes": 8613167,
-  "trained_on": "local_rtx_5060_ti_0cu",
-  "parent_checkpoint": "v9_prod+4c02aa08786d",
-  "promoted_at": "2026-12-13T11:18:06.278734+00:00",
-  "gate_v11": {
-    "episodes": 216,
-    "horizon_hours": 168,
-    "combat_samples": 1200,
-    "seed": 99901,
-    "mean_points": 224388.0,
-    "mean_prod_gain": 3224555.0,
-    "valid_action_pct": 100.0,
-    "energy_ok_pct": 99.8,
-    "raid_corr": 0.9745,
-    "raid_mse": 0.0311,
-    "raid_probes_pass_pct": 100.0,
-    "raid_min_margin": 1.6536,
-    "moon_soft_locks": 0,
-    "moon_lunar_base_pct": 100.0,
-    "lifeform_pop_spam": 0,
-    "lifeform_adoption_pct": 100.0,
-    "composite": 92.3656,
-    "vs_v9_prod_ci95": [
-      9.547,
-      11.9002
-    ],
-    "pytorch_rust_max_logit_diff": 0.0001192,
-    "pytorch_rust_max_prob_diff": 4e-07
-  }
+  "onnx_sha256": "9e6317783b375e68397fe4355fc9b1a99bd2c46ad66e4cd1cd9ca7e3ae151cfb",
+  "dataset_sha256": "f4c93aec96768fc292ef333be132c8e5b6c1ca23bb8a6129539f6c742f8d13f8",
+  "git_sha": "26c4d35c343e",
+  "gpu": "L4",
+  "seed": 6160,
+  "promoted_at": "2026-12-14T02:12:21.551682+00:00"
 }
