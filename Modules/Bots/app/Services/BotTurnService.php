@@ -789,8 +789,10 @@ class BotTurnService
             }
 
             $planets = $playerService->planets->allPlanets();
-            $empireSavingResources = false;
-            foreach ($planets as $planetService) {
+            $totalPlanets = count($planets);
+            $evaluatedPlanetsCount = 0;
+            $savingPlanetsCount = 0;
+            foreach ($planets as $planetIndex => $planetService) {
                 $planetName = $planetService->getPlanetName();
                 $planetId = $planetService->getPlanetId();
 
@@ -820,9 +822,16 @@ class BotTurnService
                 $shouldSaveResources = false;
                 $anyExecutedBuilding = false;
                 $anyExecutedUnit = false;
-                $maxPlanetPasses = min(25, max(1, $maxActionsPerTurn - $turnActions));
+                $remainingPlanets = max(1, $totalPlanets - $planetIndex);
+                $budgetRemaining = max(0, $maxActionsPerTurn - $turnActions);
+                $planetActionCap = $budgetRemaining > 0 ? max(1, intdiv($budgetRemaining, $remainingPlanets)) : 0;
+                $planetActionsUsed = 0;
+                $maxPlanetPasses = min(25, max(1, $planetActionCap));
+                if ($turnActions < $maxActionsPerTurn && microtime(true) < $turnDeadline) {
+                    $evaluatedPlanetsCount++;
+                }
 
-                for ($pass = 0; $pass < $maxPlanetPasses && $turnActions < $maxActionsPerTurn && microtime(true) < $turnDeadline; $pass++) {
+                for ($pass = 0; $pass < $maxPlanetPasses && $planetActionsUsed < $planetActionCap && $turnActions < $maxActionsPerTurn && microtime(true) < $turnDeadline; $pass++) {
                     if ($pass > 0) {
                         BuildingQueueService::clearCache($planetId);
                         UnitQueueService::clearCache($planetId);
@@ -870,7 +879,7 @@ class BotTurnService
                     $blockLowerBuildings = false;
 
                     foreach ($rankedActions as $action) {
-                        if ($turnActions >= $maxActionsPerTurn || count($executedTypes) >= 3) {
+                        if ($planetActionsUsed >= $planetActionCap || $turnActions >= $maxActionsPerTurn || count($executedTypes) >= 3) {
                             break;
                         }
 
@@ -896,11 +905,10 @@ class BotTurnService
 
                         if ($action->type === 'strategic' && $action->target === 'save_resources') {
                             $shouldSaveResources = true;
-                            $empireSavingResources = true;
                             $executed = true;
                             $executedTypes[] = $action->type;
                             $passExecutedActions[] = $action;
-                            $turnActions++;
+                            // Passive waiting must not burn $turnActions and starve later colonies, moons, or Project Orion.
                             if ($logger) {
                                 $aiVersion = BotAiFfiService::getModelBuildVersion();
                                 $logger("   💰 [IA {$aiVersion} Autonome] Économie stratégique des ressources activée (Score : {$action->score})");
@@ -914,6 +922,7 @@ class BotTurnService
                             $executedTypes[] = $action->type;
                             $passExecutedActions[] = $action;
                             $turnActions++;
+                            $planetActionsUsed++;
                             if ($action->type === 'build_building') {
                                 $anyExecutedBuilding = true;
                             } elseif ($action->type === 'build_unit') {
@@ -1015,6 +1024,10 @@ class BotTurnService
                     }
                 }
 
+                if ($shouldSaveResources && !$anyExecutedBuilding && !$anyExecutedUnit) {
+                    $savingPlanetsCount++;
+                }
+
                 if (!$isAutonomousAi && !$shouldSaveResources && !$anyExecutedBuilding) {
                     try {
                         $this->processBotMines($playerService, $planetService, $profile, $logger);
@@ -1081,9 +1094,11 @@ class BotTurnService
                 }
             }
 
+            $empireSavingResources = $evaluatedPlanetsCount > 0 && $savingPlanetsCount === $evaluatedPlanetsCount;
+
             $autonomousMoonsHandled = $isAutonomousAi && $this->botAiFfiService->supportsMoonActions();
             if ($autonomousMoonsHandled) {
-                foreach ($playerService->planets->allMoons() as $moonService) {
+                foreach ($this->rotateBodiesForTurn($playerService->planets->allMoons(), $bot->id) as $moonService) {
                     if ($turnActions >= $maxActionsPerTurn || microtime(true) >= $turnDeadline) {
                         break;
                     }
@@ -1137,7 +1152,6 @@ class BotTurnService
                             if ($mAct->type === 'strategic' && $mAct->target === 'save_resources') {
                                 $moonPrimary = $mAct;
                                 $moonSavedOnly = true;
-                                $turnActions++;
                                 break;
                             }
                             if ($this->executeDecisionAction($moonCtx, $mAct, $logger)) {
@@ -3350,6 +3364,28 @@ class BotTurnService
         } catch (Throwable $e) {
             $this->logJson('BOT_IMPORT_EXPORT_ERROR', ['bot_id' => $playerService->getId()], $e);
         }
+    }
+
+    /**
+     * Deterministically rotates planet/moon order per turn minute so later colonies and moons
+     * never starve behind older saturated worlds when max_actions_per_turn or turnDeadline is tight.
+     *
+     * @param array<int, PlanetService> $bodies
+     * @return array<int, PlanetService>
+     */
+    private function rotateBodiesForTurn(array $bodies, int $botId): array
+    {
+        $count = count($bodies);
+        if ($count <= 1) {
+            return $bodies;
+        }
+
+        $offset = ((int) floor(Date::now()->getTimestamp() / 60) + abs($botId)) % $count;
+        if ($offset === 0) {
+            return $bodies;
+        }
+
+        return array_merge(array_slice($bodies, $offset), array_slice($bodies, 0, $offset));
     }
 
     /**

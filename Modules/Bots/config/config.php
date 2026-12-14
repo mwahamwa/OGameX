@@ -35,9 +35,9 @@ return [
      * Phase 21/22 burst limits & trajectory collection.
      * Defaults are intentionally lightweight for production; preprod overrides via .env.
      */
-    'max_actions_per_turn' => max(1, (int) env('BOT_MAX_ACTIONS_PER_TURN', 5)),
+    'max_actions_per_turn' => max(1, (int) env('BOT_MAX_ACTIONS_PER_TURN', 18)),
 
-    'max_turn_seconds' => max(2.0, (float) env('BOT_MAX_TURN_SECONDS', 4.0)),
+    'max_turn_seconds' => max(2.0, (float) env('BOT_MAX_TURN_SECONDS', 6.0)),
 
     'max_build_queue_fill' => max(1, min(5, (int) env('BOT_MAX_BUILD_QUEUE_FILL', 1))),
 

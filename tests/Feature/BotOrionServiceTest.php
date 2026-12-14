@@ -4,14 +4,19 @@ namespace Tests\Feature;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
+use Modules\Bots\Services\BotAction;
+use Modules\Bots\Services\BotAiFfiService;
+use Modules\Bots\Services\BotContext;
 use Modules\Bots\Services\BotOrionService;
 use Modules\Bots\Services\BotTurnService;
+use Modules\Bots\Services\DynamicDecisionEngine;
 use Modules\ProjectOrion\Models\OrionAnomaly;
 use Modules\ProjectOrion\Models\OrionControlBuilding;
 use Modules\ProjectOrion\Services\ControlCenterService;
 use Modules\ProjectOrion\Services\LithiumService;
 use Modules\ProjectOrion\Services\OrionAnomalyService;
 use OGame\Models\Resources;
+use OGame\Models\User;
 use OGame\Services\BuildingQueueService;
 use Tests\IsolatedAccountTestCase;
 
@@ -332,5 +337,83 @@ class BotOrionServiceTest extends IsolatedAccountTestCase
             microtime(true) + 10.0
         );
         $this->assertSame(0, $turnActions);
+    }
+
+    public function test_passive_save_resources_does_not_burn_turn_actions_and_starve_other_planets_or_orion(): void
+    {
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        $user = User::findOrFail($player->getId());
+        $user->is_bot = true;
+        $user->bot_profile = BotTurnService::PROFILE_SCIENTIST;
+        $user->bot_sub_type = BotTurnService::SUBTYPE_BALANCED;
+        $user->save();
+
+        // Use the second colony alongside the homeworld
+        $colony = $this->secondPlanetService;
+        $this->assertNotNull($colony);
+        $player->setResearchLevel('astrophysics', 5);
+        $player->setResearchLevel('combustion_drive', 3);
+
+        // Homeworld: saturated (1 free field), cannot build IAS; will return save_resources
+        $this->planetService->setObjectLevel(1, 20);
+        $this->planetService->setObjectLevel(4, 20);
+        $this->planetService->getPlanet()->field_max = $this->planetService->getBuildingCount() + 1;
+        $this->planetService->getPlanet()->save();
+
+        // Colony: wealthy world with ample free fields & prerequisites eligible for Orion IAS
+        $colony->setObjectLevel(21, 5); // shipyard
+        $colony->setObjectLevel(1, 10); // metal_mine
+        $colony->setObjectLevel(2, 10); // crystal_mine
+        $colony->setObjectLevel(3, 10); // deuterium_synthesizer
+        $colony->setObjectLevel(4, 15); // solar_plant
+        $colony->addResources(new Resources(500_000, 500_000, 200_000, 0), true);
+        $colony->update();
+
+        // Stub DynamicDecisionEngine so EVERY planet chooses passive strategic:save_resources
+        $stubEngine = new class () extends DynamicDecisionEngine {
+            public function __construct()
+            {
+            }
+
+            public function evaluateRankedActions(BotContext $context): array
+            {
+                return [
+                    new BotAction(
+                        type: 'strategic',
+                        target: 'save_resources',
+                        targetLevel: 0,
+                        score: 500.0,
+                        payload: ['source' => BotAiFfiService::DECISION_SOURCE_PREFIX . '_test']
+                    ),
+                ];
+            }
+        };
+        $this->app->instance(DynamicDecisionEngine::class, $stubEngine);
+
+        // Tight Prod-like action budget (1 action/turn): passive save_resources on planet #1 must NOT consume it!
+        config([
+            'bots.ai_mode' => 'off',
+            'bots.max_actions_per_turn' => 1,
+            'bots.max_turn_seconds' => 10.0,
+            'bots.trajectory_log_enabled' => false,
+            'bots.orion_enabled' => true,
+        ]);
+
+        /** @var BotTurnService $turnService */
+        $turnService = app(BotTurnService::class);
+        $turnService->processBotTurn($player->getId(), null, true);
+
+        BuildingQueueService::clearCache($colony->getPlanetId());
+        $colonyQueue = app(BuildingQueueService::class)->retrieveQueue($colony);
+        $queuedTargets = array_map(static fn ($item) => $item->object->machine_name, $colonyQueue->queue);
+        $colony->reloadPlanet();
+
+        $this->assertTrue(
+            in_array('interstellar_anomaly_scanner', $queuedTargets, true)
+                || $colony->getObjectLevel('interstellar_anomaly_scanner') >= 1,
+            'Passive save_resources must not burn $turnActions and starve Project Orion IAS on wealthy colonies'
+        );
     }
 }
