@@ -1010,7 +1010,9 @@ class AttackMission extends GameMission
 
         // Evaluate and record to Hall of Fame if eligible
         $hallOfFameService = resolve(HallOfFameService::class);
-        $combatType = !empty($battleResult->isAcsAttack) ? 'attack_acs' : (!empty($battleResult->isAcsDefend) ? 'acs_defend' : 'attack_solo');
+        $combatType = count($battleResult->attackerFleetResults) > 1
+            ? 'attack_acs'
+            : (count($battleResult->defenderFleetResults) > 1 ? 'acs_defend' : 'attack_solo');
         $hallOfFameService->evaluateAndRecord($report, $combatType);
 
         // Record to Tournament and Alliance War

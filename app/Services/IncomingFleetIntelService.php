@@ -60,10 +60,15 @@ class IncomingFleetIntelService
                     $units->addUnit($ship, $amount);
                 }
             }
+            $deploymentFuelRefund = (
+                $mission->mission_type === 4
+                && $mission->parent_id === null
+                && !$mission->canceled
+            ) ? (($mission->deuterium_consumption ?? 0) / 2) : 0;
             $resources = new Resources(
                 $mission->metal ?? 0,
                 $mission->crystal ?? 0,
-                ($mission->deuterium ?? 0) + (($mission->deuterium_consumption ?? 0) / 2),
+                ($mission->deuterium ?? 0) + $deploymentFuelRefund,
                 0
             );
         }

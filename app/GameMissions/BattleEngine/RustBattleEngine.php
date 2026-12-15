@@ -9,7 +9,6 @@ use OGame\GameMissions\BattleEngine\Models\BattleResultRound;
 use OGame\GameMissions\BattleEngine\Models\DefenderFleet;
 use OGame\GameObjects\Models\UnitObject;
 use OGame\GameObjects\Models\Units\UnitCollection;
-use OGame\Services\CharacterClassService;
 use OGame\Services\LifeformService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
@@ -107,9 +106,6 @@ class RustBattleEngine extends BattleEngine
      */
     protected function fightBattleRounds(BattleResult $result): array
     {
-        // Hamill Manoeuvre: General class Light Fighters have a chance to destroy one Deathstar before battle
-        $this->checkHamillManoeuvre($result);
-
         // Convert PHP battle units to format expected by Rust
         $input = $this->prepareBattleInput($result);
 
@@ -202,15 +198,16 @@ class RustBattleEngine extends BattleEngine
         $defenderFleets = [];
         foreach ($result->defenderFleetResults as $index => $fleetResult) {
             $defenderFleet = $this->defenders[$index] ?? null;
-            $defenderFleetPlayer = $fleetResult->player ?? $defenderPlayer;
-            $lfBonuses = $defenderFleetPlayer ? $lifeformService->getEmpireBonuses($defenderFleetPlayer->getUser()) : [];
+            $defenderFleetPlayer = $defenderFleet->player ?? $defenderPlayer;
+            $lfBonuses = $lifeformService->getEmpireBonuses($defenderFleetPlayer->getUser());
             $combatMult = max(0.1, $defenderFleet !== null ? $defenderFleet->combatBonusMultiplier : 1.0);
             $weaponMult = (1.0 + ($lfBonuses['weapon_power'] ?? 0.0)) * $combatMult;
             $shieldMult = (1.0 + ($lfBonuses['shield_power'] ?? 0.0)) * $combatMult;
             $armorMult = (1.0 + ($lfBonuses['armor_power'] ?? 0.0)) * $combatMult;
 
             $defenderUnits = new stdClass();
-            foreach ($fleetResult->unitsStart->units as $unit) {
+            $combatDefenderUnits = $defenderFleet !== null ? $defenderFleet->units : $fleetResult->unitsStart;
+            foreach ($combatDefenderUnits->units as $unit) {
                 $rapidfire = $this->getRapidfireTable($unit->unitObject);
 
                 $defenderUnits->{$unit->unitObject->id} = (object)[
@@ -310,8 +307,9 @@ class RustBattleEngine extends BattleEngine
                                 $attackerFleetResult->unitsLost = $this->convertUnitArrayToUnitCollection($fleetResult['units_lost']);
                             }
 
-                            // Check if completely destroyed
+                            // Check if completely destroyed and compute resource loss
                             $attackerFleetResult->completelyDestroyed = $attackerFleetResult->unitsResult->getAmount() === 0;
+                            $attackerFleetResult->calculateResourceLoss();
                             break;
                         }
                     }
@@ -365,53 +363,5 @@ class RustBattleEngine extends BattleEngine
             $unitCollection->addUnit($unitObject, (int)$unit['amount']);
         }
         return $unitCollection;
-    }
-
-    /**
-     * Check and execute the Hamill Manoeuvre special ability.
-     * General class Light Fighters have a small chance to instantly destroy one Deathstar before battle.
-     *
-     * @param BattleResult $result
-     * @return void
-     */
-    private function checkHamillManoeuvre(BattleResult $result): void
-    {
-        // Check if attacker is General class
-        $attackerPlayer = $this->getAttackerPlayer();
-        $characterClassService = app(CharacterClassService::class);
-        if (!$characterClassService->isGeneral($attackerPlayer->getUser())) {
-            return;
-        }
-
-        // Check if attacker has at least one Light Fighter
-        $hasLightFighter = $result->attackerUnitsStart->getAmountByMachineName('light_fighter') > 0;
-
-        if (!$hasLightFighter) {
-            return;
-        }
-
-        // Check if defender has at least one Deathstar
-        $hasDeathstar = $result->defenderUnitsStart->getAmountByMachineName('deathstar') > 0;
-
-        if (!$hasDeathstar) {
-            return;
-        }
-
-        // Roll the dice for Hamill Manoeuvre
-        $settings = app(SettingsService::class);
-        $probability = $settings->hamillManoeuvreChance();
-        $dice = random_int(1, $probability);
-
-        if ($dice === 1) {
-            // Hamill Manoeuvre triggered! Destroy one Deathstar
-            $result->hamillManoeuvreTriggered = true;
-
-            // Remove the Deathstar from defender units so it doesn't participate in battle
-            $deathstarObject = ObjectService::getShipObjectByMachineName('deathstar');
-            $result->defenderUnitsStart->removeUnit($deathstarObject, 1);
-
-            // NOTE: The loss will be properly calculated after battle rounds complete
-            // by comparing the modified defenderUnitsStart with defenderUnitsResult.
-        }
     }
 }

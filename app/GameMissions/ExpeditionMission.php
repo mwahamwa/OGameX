@@ -902,25 +902,15 @@ class ExpeditionMission extends GameMission
             $militaryStatisticsService->addLostPoints($user, $playerLostPoints);
         }
 
-        // Create battle report for expedition battle
-        // Note: Battle report uses origin planet coordinates, not deep space position 16
-        $reportId = $this->createExpeditionBattleReport($player, $npcPlayer, $originPlanet, $battleResult);
-
-        // Create debris field for expedition battles at position 16 (deep space)
-        // Expedition battles create debris fields that can only be collected by Pathfinders (Discoverer class)
+        // Calculate expedition debris (10% of battle losses, not the standard battle debris %)
+        // BEFORE creating the battle report so the report displays the exact expedition debris.
         if ($mission->galaxy_to === null || $mission->system_to === null) {
             throw new RuntimeException('Expedition mission has no target coordinate.');
         }
         $expeditionCoords = new Coordinate($mission->galaxy_to, $mission->system_to, 16);
-        $debrisFieldService = resolve(DebrisFieldService::class);
-        $debrisFieldService->loadOrCreateForCoordinates($expeditionCoords);
-
-        // Calculate expedition debris: 10% of battle losses (not the standard 30%)
-        // Use the same logic as normal battles but with 10% rate instead of settings percentage
         $expeditionDebrisRate = 0.10; // 10% for expeditions
         $deuteriumOn = $this->settings->debrisFieldDeuteriumOn();
 
-        // Calculate debris from all units lost in battle (attacker + defender)
         $allUnitsLost = clone $battleResult->attackerUnitsLost;
         foreach ($battleResult->defenderUnitsLost->units as $unit) {
             $allUnitsLost->addUnit($unit->unitObject, $unit->amount);
@@ -945,10 +935,14 @@ class ExpeditionMission extends GameMission
 
         $expeditionDebris = new Resources($metal, $crystal, $deuterium, 0);
 
-        // Only create debris field if there's actually debris to add
+        // Create battle report for expedition battle using the real expedition debris values
+        // Note: Battle report uses origin planet coordinates, not deep space position 16
+        $reportId = $this->createExpeditionBattleReport($player, $npcPlayer, $originPlanet, $battleResult, $expeditionDebris);
+
+        // Atomically append debris field at position 16 (deep space)
         if ($expeditionDebris->sum() > 0) {
-            $debrisFieldService->appendResources($expeditionDebris);
-            $debrisFieldService->save();
+            $debrisFieldService = resolve(DebrisFieldService::class);
+            $debrisFieldService->appendResourcesAtomic($expeditionCoords, $expeditionDebris);
         }
 
         // Process battle result
@@ -986,7 +980,8 @@ class ExpeditionMission extends GameMission
         PlayerService $player,
         NPCPlayerService $npcPlayer,
         PlanetService $originPlanet,
-        BattleResult $battleResult
+        BattleResult $battleResult,
+        Resources $expeditionDebris
     ): int {
         // Create new battle report record
         // Note: Expedition battles are reported at the origin planet, not deep space position 16
@@ -1035,9 +1030,9 @@ class ExpeditionMission extends GameMission
         ];
 
         $report->debris = [
-            'metal' => $battleResult->debris->metal->get(),
-            'crystal' => $battleResult->debris->crystal->get(),
-            'deuterium' => $battleResult->debris->deuterium->get(),
+            'metal' => $expeditionDebris->metal->get(),
+            'crystal' => $expeditionDebris->crystal->get(),
+            'deuterium' => $expeditionDebris->deuterium->get(),
         ];
 
         $report->repaired_defenses = [];

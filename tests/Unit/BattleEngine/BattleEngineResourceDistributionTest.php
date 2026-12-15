@@ -7,8 +7,11 @@ use OGame\GameMissions\BattleEngine\Models\AttackerFleet;
 use OGame\GameMissions\BattleEngine\Models\AttackerFleetResult;
 use OGame\GameMissions\BattleEngine\Models\BattleResult;
 use OGame\GameMissions\BattleEngine\Models\DefenderFleet;
+use OGame\GameMissions\BattleEngine\RustBattleEngine;
 use OGame\GameObjects\Models\Units\UnitCollection;
+use OGame\Models\FleetMission;
 use OGame\Models\Resources;
+use OGame\Services\FleetMissionService;
 use OGame\Services\ObjectService;
 use Tests\UnitTestCase;
 
@@ -124,6 +127,58 @@ class BattleEngineResourceDistributionTest extends UnitTestCase
         $this->assertEquals(0, $allyResult->lootShare->metal->get());
         $this->assertEquals(1, $initiatorResult->lootShare->crystal->get());
         $this->assertEquals(0, $allyResult->lootShare->crystal->get());
+    }
+
+    public function testGetResourcesOnlyRefundsHalfFuelForUncanceledOutboundDeployment(): void
+    {
+        $fleetMissionService = app(FleetMissionService::class);
+
+        $outboundDeployment = new FleetMission();
+        $outboundDeployment->mission_type = 4;
+        $outboundDeployment->parent_id = null;
+        $outboundDeployment->canceled = 0;
+        $outboundDeployment->metal = 100;
+        $outboundDeployment->crystal = 200;
+        $outboundDeployment->deuterium = 300;
+        $outboundDeployment->deuterium_consumption = 1000;
+        $this->assertEquals(800.0, $fleetMissionService->getResources($outboundDeployment)->deuterium->get());
+
+        $recalledDeployment = clone $outboundDeployment;
+        $recalledDeployment->canceled = 1;
+        $this->assertEquals(300.0, $fleetMissionService->getResources($recalledDeployment)->deuterium->get());
+
+        $returnDeployment = clone $outboundDeployment;
+        $returnDeployment->parent_id = 42;
+        $this->assertEquals(300.0, $fleetMissionService->getResources($returnDeployment)->deuterium->get());
+
+        $transport = clone $outboundDeployment;
+        $transport->mission_type = 3;
+        $this->assertEquals(300.0, $fleetMissionService->getResources($transport)->deuterium->get());
+    }
+
+    public function testRustBattleEnginePopulatesAttackerFleetResourceLoss(): void
+    {
+        $lightFighter = ObjectService::getUnitObjectByMachineName('light_fighter');
+        $cruiser = ObjectService::getUnitObjectByMachineName('cruiser');
+
+        $attackerUnits = new UnitCollection();
+        $attackerUnits->addUnit($lightFighter, 10);
+        $attacker = $this->makeAttackerFleet(301, $attackerUnits, new Resources(0, 0, 0, 0));
+
+        $defenderUnits = new UnitCollection();
+        $defenderUnits->addUnit($cruiser, 50);
+        $defenderFleet = new DefenderFleet();
+        $defenderFleet->units = $defenderUnits;
+        $defenderFleet->player = $this->playerService;
+        $defenderFleet->fleetMissionId = 0;
+        $defenderFleet->ownerId = $this->playerService->getId();
+        $defenderFleet->isPlanetOwner = true;
+
+        $rustEngine = new RustBattleEngine([$attacker], $this->planetService, [$defenderFleet], $this->settingsService);
+        $result = $rustEngine->simulateBattle();
+
+        $this->assertGreaterThan(0, $result->attackerFleetResults[0]->unitsLost->getAmount());
+        $this->assertGreaterThan(0, $result->attackerFleetResults[0]->resourceLoss->sum(), 'RustBattleEngine must populate per-fleet resourceLoss');
     }
 
     private function makeAttackerFleet(int $fleetMissionId, UnitCollection $units, Resources $cargoResources): AttackerFleet

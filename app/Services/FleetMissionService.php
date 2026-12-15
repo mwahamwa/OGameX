@@ -519,10 +519,18 @@ class FleetMissionService
      */
     public function getResources(FleetMission $mission): Resources
     {
+        // Only a completed outbound Deployment (mission_type 4, not recalled, not a return leg)
+        // unloads the unused half of its round-trip deuterium consumption onto the destination planet.
+        $deploymentFuelRefund = (
+            $mission->mission_type === 4
+            && $mission->parent_id === null
+            && !$mission->canceled
+        ) ? ($mission->deuterium_consumption / 2) : 0;
+
         return new Resources(
             $mission->metal,
             $mission->crystal,
-            $mission->deuterium + ($mission->deuterium_consumption / 2),  //if mission deployment: Add half of the consumed deuterium
+            $mission->deuterium + $deploymentFuelRefund,
             0
         );
     }

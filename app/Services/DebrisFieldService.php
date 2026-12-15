@@ -4,6 +4,7 @@ namespace OGame\Services;
 
 use Exception;
 use Illuminate\Support\Facades\DB;
+use OGame\GameMissions\BattleEngine\Services\LootService;
 use OGame\Models\DebrisField;
 use OGame\Models\Planet\Coordinate;
 use OGame\Models\Resources;
@@ -179,6 +180,48 @@ class DebrisFieldService
 
             $this->debrisField = $debrisField;
         }, 3);
+    }
+
+    /**
+     * Atomically harvest up to $cargoCapacity resources from the debris field at $coordinates
+     * under a SELECT ... FOR UPDATE row lock so concurrent recyclers cannot double-harvest.
+     *
+     * @return array{available: Resources, harvested: Resources}
+     */
+    public function harvestResourcesAtomic(Coordinate $coordinates, int $cargoCapacity): array
+    {
+        /** @var array{available: Resources, harvested: Resources} $result */
+        $result = DB::transaction(function () use ($coordinates, $cargoCapacity): array {
+            $debrisField = DebrisField::where('galaxy', $coordinates->galaxy)
+                ->where('system', $coordinates->system)
+                ->where('planet', $coordinates->position)
+                ->lockForUpdate()
+                ->first();
+
+            if ($debrisField === null) {
+                $empty = new Resources(0, 0, 0, 0);
+                return ['available' => $empty, 'harvested' => $empty];
+            }
+
+            $available = new Resources($debrisField->metal, $debrisField->crystal, $debrisField->deuterium, 0);
+            $harvested = LootService::distributeLoot($available, max(0, $cargoCapacity));
+
+            if ($harvested->any()) {
+                $debrisField->metal = max(0, $debrisField->metal - $harvested->metal->get());
+                $debrisField->crystal = max(0, $debrisField->crystal - $harvested->crystal->get());
+                $debrisField->deuterium = max(0, $debrisField->deuterium - $harvested->deuterium->get());
+                $debrisField->save();
+            }
+
+            $this->debrisField = $debrisField;
+
+            return [
+                'available' => $available,
+                'harvested' => $harvested,
+            ];
+        }, 3);
+
+        return $result;
     }
 
     /**

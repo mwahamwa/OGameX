@@ -196,6 +196,17 @@ abstract class BattleEngine
         // Evaluate tactical retreat before combat rounds (shared by PHP and Rust engines).
         $this->applyTacticalRetreat($result);
 
+        // Evaluate Hamill Manoeuvre before combat rounds so both PHP and Rust engines remove
+        // the destroyed Deathstar cleanly from the combat fleet, survivor counts, and debris.
+        if (!$result->tacticalRetreatAttackerAlsoRetreated) {
+            $this->applyHamillManoeuvre($result);
+        }
+
+        $combatDefenderCount = 0;
+        foreach ($this->defenders as $defenderFleet) {
+            $combatDefenderCount += $defenderFleet->units->getAmount();
+        }
+
         if ($result->tacticalRetreatAttackerAlsoRetreated) {
             // Both sides withdraw — no rounds, no losses, no loot from combat.
             $result->rounds = [];
@@ -212,9 +223,9 @@ abstract class BattleEngine
                 $fleetResult->unitsLost = new UnitCollection();
                 $fleetResult->completelyDestroyed = false;
             }
-        } elseif ($result->defenderUnitsStart->getAmount() === 0) {
-            // Fast-path: Undefended target (no defender ships or defenses).
-            // Skip simulation engine entirely: 0 rounds, 0 losses, attacker keeps entire fleet.
+        } elseif ($combatDefenderCount === 0) {
+            // Fast-path: Undefended target (or sole Deathstar destroyed by Hamill Manoeuvre).
+            // Skip simulation engine entirely: 0 rounds, 0 attacker losses, defender has 0 survivors.
             $result->rounds = [];
             $result->attackerUnitsResult = clone $result->attackerUnitsStart;
             $result->defenderUnitsResult = new UnitCollection();
@@ -226,8 +237,8 @@ abstract class BattleEngine
             }
             foreach ($result->defenderFleetResults as $fleetResult) {
                 $fleetResult->unitsResult = new UnitCollection();
-                $fleetResult->unitsLost = new UnitCollection();
-                $fleetResult->completelyDestroyed = false;
+                $fleetResult->unitsLost = clone $fleetResult->unitsStart;
+                $fleetResult->completelyDestroyed = $fleetResult->unitsStart->getAmount() > 0;
             }
         } else {
             // Execute the battle rounds, this will handle the actual combat logic (with scaling for massive battles).
@@ -238,6 +249,20 @@ abstract class BattleEngine
             // This is important for the battle report to show all units that were part of the battle on
             // every round.
             $result->rounds = $this->sanitizeRoundArray($result->rounds);
+
+            // Reconcile per-defender-fleet losses against unitsStart so pre-battle Hamill losses
+            // are always deducted from the owning defender fleet/planet as well.
+            foreach ($result->defenderFleetResults as $fleetResult) {
+                $fleetLost = clone $fleetResult->unitsStart;
+                foreach ($fleetResult->unitsResult->units as $entry) {
+                    if ($fleetLost->hasUnit($entry->unitObject)) {
+                        $fleetLost->removeUnit($entry->unitObject, $entry->amount, true);
+                    }
+                }
+                $fleetResult->unitsLost = $fleetLost;
+                $fleetResult->completelyDestroyed = $fleetResult->unitsStart->getAmount() > 0
+                    && $fleetResult->unitsResult->getAmount() === 0;
+            }
 
             // Get the result of the battle.
             if (count($result->rounds) > 0) {
@@ -271,12 +296,6 @@ abstract class BattleEngine
             }
         }
 
-        // Add Hamill Manoeuvre Deathstar loss if it was triggered
-        if ($result->hamillManoeuvreTriggered) {
-            $deathstarObject = ObjectService::getShipObjectByMachineName('deathstar');
-            $result->defenderUnitsLost->addUnit($deathstarObject, 1);
-        }
-
         $result->defenderResourceLoss = $result->defenderUnitsLost->toResources();
 
         // Calculate repaired defenses (only defense units, not ships).
@@ -298,9 +317,8 @@ abstract class BattleEngine
             // ---
             // [WIN] - If attacker wins:
             // ---
-            // Check if the attacker has enough cargo capacity to carry the loot.
-            // If not, reduce the loot to the cargo capacity.
-            $result->loot = $this->calculateLootCapacityConstrained();
+            // Check if the attacker has enough surviving free cargo capacity to carry the loot.
+            $result->loot = $this->calculateLootCapacityConstrained($result);
         } else {
             $result->loot = new Resources(0, 0, 0, 0);
         }
@@ -313,8 +331,8 @@ abstract class BattleEngine
         $permanentlyLostDefenderUnits = clone $result->defenderUnitsLost;
         $permanentlyLostDefenderUnits->subtractCollection($result->repairedDefenses);
 
-        // Calculate wreck field and debris
-        $result->wreckField = $this->calculateWreckField($result->defenderUnitsLost, $result->defenderUnitsStart);
+        // Calculate wreck field (planet owner's eligible ships only) and debris
+        $result->wreckField = $this->calculateWreckFieldForResult($result);
         $result->debris = $this->calculateDebris($result->attackerUnitsLost, $permanentlyLostDefenderUnits);
 
         // Determine if a moon already exists for defender's planet.
@@ -398,6 +416,44 @@ abstract class BattleEngine
     }
 
     /**
+     * Unified Hamill Manoeuvre special ability (shared by PHP and Rust engines).
+     * General class Light Fighters have a small chance to instantly destroy one Deathstar before round 1.
+     */
+    protected function applyHamillManoeuvre(BattleResult $result): void
+    {
+        $attackerPlayer = $this->getAttackerPlayer();
+        $characterClassService = app(CharacterClassService::class);
+        if (!$characterClassService->isGeneral($attackerPlayer->getUser())) {
+            return;
+        }
+
+        if ($result->attackerUnitsStart->getAmountByMachineName('light_fighter') <= 0) {
+            return;
+        }
+
+        $targetDefenderFleet = null;
+        foreach ($this->defenders as $defenderFleet) {
+            if ($defenderFleet->units->getAmountByMachineName('deathstar') > 0) {
+                $targetDefenderFleet = $defenderFleet;
+                break;
+            }
+        }
+
+        if ($targetDefenderFleet === null) {
+            return;
+        }
+
+        $probability = max(1, $this->settings->hamillManoeuvreChance());
+        if (random_int(1, $probability) !== 1) {
+            return;
+        }
+
+        $result->hamillManoeuvreTriggered = true;
+        $deathstarObject = ObjectService::getShipObjectByMachineName('deathstar');
+        $targetDefenderFleet->units->removeUnit($deathstarObject, 1, true);
+    }
+
+    /**
      * Fight the battle rounds according to the specific battle engine implementation.
      *
      * @param BattleResult $result
@@ -406,14 +462,12 @@ abstract class BattleEngine
     abstract protected function fightBattleRounds(BattleResult $result): array;
 
     /**
-     * Calculate the battle loot constrained by the total cargo capacity of all attackers.
+     * Calculate the battle loot constrained by the total SURVIVING free cargo capacity of all attackers.
      *
      * For ACS battles, cargo capacity must be summed using each fleet owner's own research
-     * and class modifiers instead of evaluating a combined fleet against the initiator only.
-     *
-     * @return Resources
+     * and class modifiers, deducting surviving carried cargo before OGame's 3-pass loot split.
      */
-    private function calculateLootCapacityConstrained(): Resources
+    private function calculateLootCapacityConstrained(BattleResult $result): Resources
     {
         $resources = $this->defenderPlanet->getResources();
         $protected = $this->lootPercentage >= 100 ? new Resources() : $this->defenderPlanet->getProtectedResources();
@@ -429,22 +483,42 @@ abstract class BattleEngine
             0
         );
 
-        return LootService::distributeLoot($loot, $this->getTotalAttackerCargoCapacity());
+        return LootService::distributeLoot($loot, $this->getTotalSurvivingFreeCargoCapacity($result));
     }
 
     /**
-     * Sum the cargo capacity of all attacking fleets using each fleet owner's modifiers.
-     *
-     * @return int
+     * Sum the surviving free cargo capacity across all attacking fleets (after accounting for
+     * ships lost in combat and surviving carried cargo).
      */
-    private function getTotalAttackerCargoCapacity(): int
+    private function getTotalSurvivingFreeCargoCapacity(BattleResult $result): int
     {
-        $totalCapacity = 0;
+        $attackersByMissionId = [];
         foreach ($this->attackers as $attacker) {
-            $totalCapacity += $attacker->units->getTotalCargoCapacity($attacker->player);
+            $attackersByMissionId[$attacker->fleetMissionId] = $attacker;
         }
 
-        return $totalCapacity;
+        $totalFreeCapacity = 0;
+        foreach ($result->attackerFleetResults as $fleetResult) {
+            $attacker = $attackersByMissionId[$fleetResult->fleetMissionId] ?? null;
+            if ($attacker === null || $fleetResult->completelyDestroyed) {
+                continue;
+            }
+
+            $originalCapacity = $attacker->getSurvivingCargoCapacity($attacker->units);
+            $survivingCapacity = $attacker->getSurvivingCargoCapacity($fleetResult->unitsResult);
+            if ($survivingCapacity <= 0) {
+                continue;
+            }
+
+            $survivalRate = $originalCapacity > 0 ? $survivingCapacity / $originalCapacity : 0.0;
+            $survivingCargoSum = max(0, (int)($attacker->cargoResources->metal->get() * $survivalRate))
+                + max(0, (int)($attacker->cargoResources->crystal->get() * $survivalRate))
+                + max(0, (int)($attacker->cargoResources->deuterium->get() * $survivalRate));
+
+            $totalFreeCapacity += max(0, $survivingCapacity - $survivingCargoSum);
+        }
+
+        return $totalFreeCapacity;
     }
 
     /**
@@ -754,12 +828,52 @@ abstract class BattleEngine
     }
 
     /**
+     * Calculate the wreck field strictly from the defender planet owner's eligible ships
+     * (excluding ACS defend fleets, defenses, espionage probes, and solar satellites).
+     *
+     * @return array<string, mixed>
+     */
+    protected function calculateWreckFieldForResult(BattleResult $result): array
+    {
+        $ownerLostShips = new UnitCollection();
+        $ownerStartShips = new UnitCollection();
+
+        foreach ($result->defenderFleetResults as $fleetResult) {
+            if ($fleetResult->fleetMissionId !== 0) {
+                continue;
+            }
+
+            foreach ($fleetResult->unitsLost->units as $unit) {
+                if (
+                    $unit->amount > 0
+                    && $unit->unitObject->type === GameObjectType::Ship
+                    && !in_array($unit->unitObject->machine_name, ['espionage_probe', 'solar_satellite'], true)
+                ) {
+                    $ownerLostShips->addUnit($unit->unitObject, $unit->amount);
+                }
+            }
+
+            foreach ($fleetResult->unitsStart->units as $unit) {
+                if (
+                    $unit->amount > 0
+                    && $unit->unitObject->type === GameObjectType::Ship
+                    && !in_array($unit->unitObject->machine_name, ['espionage_probe', 'solar_satellite'], true)
+                ) {
+                    $ownerStartShips->addUnit($unit->unitObject, $unit->amount);
+                }
+            }
+        }
+
+        return $this->calculateWreckField($ownerLostShips, $ownerStartShips);
+    }
+
+    /**
      * Calculate the wreck field based on the defender's ships lost in the battle.
      * Only defender's ships can form wreck fields, not attacker's ships.
      *
      * @param UnitCollection $defenderUnitsLost
      * @param UnitCollection $defenderUnitsStart
-     * @return array
+     * @return array<string, mixed>
      */
     protected function calculateWreckField(UnitCollection $defenderUnitsLost, UnitCollection $defenderUnitsStart): array
     {
@@ -781,7 +895,7 @@ abstract class BattleEngine
                           $defenderUnitsStart->toResources()->crystal->get() +
                           $defenderUnitsStart->toResources()->deuterium->get();
 
-        if ($totalFleetValue > 0) {
+        if ($totalFleetValue > 0 && !empty($wreckFieldData)) {
             $destroyedPercentage = ($totalLostValue / $totalFleetValue) * 100;
             $minResourcesRequired = $this->settings->wreckFieldMinResourcesLoss();
             $minFleetPercentageRequired = $this->settings->wreckFieldMinFleetPercentage();
@@ -1017,7 +1131,7 @@ abstract class BattleEngine
         $totalDefenderResultFromFleets = new UnitCollection();
         $totalDefenderLostFromFleets = new UnitCollection();
         $unscaledDefenderResults = [];
-        foreach ($originalDefenderFleetResults as $origFleetResult) {
+        foreach ($originalDefenderFleetResults as $index => $origFleetResult) {
             $scaledResult = null;
             foreach ($result->defenderFleetResults as $sfr) {
                 if ($sfr->fleetMissionId === $origFleetResult->fleetMissionId && $sfr->ownerId === $origFleetResult->ownerId) {
@@ -1026,8 +1140,10 @@ abstract class BattleEngine
                 }
             }
 
+            $combatFleetUnits = isset($originalDefenders[$index]) ? $originalDefenders[$index]->units : $origFleetResult->unitsStart;
+
             [$unscaledUnitsResult, $unscaledUnitsLost] = $this->unscaleFleetUnits(
-                $origFleetResult->unitsStart,
+                $combatFleetUnits,
                 $scaledResult?->unitsStart,
                 $scaledResult?->unitsResult,
                 $scaledResult?->unitsLost

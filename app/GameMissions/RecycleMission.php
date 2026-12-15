@@ -9,7 +9,6 @@ use OGame\Enums\FleetMissionStatus;
 use OGame\Enums\FleetSpeedType;
 use OGame\GameMessages\DebrisFieldHarvest;
 use OGame\GameMissions\Abstracts\GameMission;
-use OGame\GameMissions\BattleEngine\Services\LootService;
 use OGame\GameMissions\Models\MissionPossibleStatus;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\Enums\PlanetType;
@@ -104,36 +103,29 @@ class RecycleMission extends GameMission
         }
         $targetCoordinate = new Coordinate($mission->galaxy_to, $mission->system_to, $mission->position_to);
 
-        // Load the debris field for the target coordinate.
-        $debrisField = app(DebrisFieldService::class);
-        $debrisField->loadOrCreateForCoordinates($targetCoordinate);
-
         // Check if this is expedition debris (position 16) - harvested by Pathfinders
         // or regular debris (positions 1-15) - harvested by Recyclers
         $isExpeditionDebris = $targetCoordinate->position === 16;
 
         if ($isExpeditionDebris) {
-            // Get pathfinder unit count and capacity
             $harvesterShip = ObjectService::getShipObjectByMachineName('pathfinder');
             $harvesterCount = $this->fleetMissionService->getFleetUnits($mission)->getAmountByMachineName($harvesterShip->machine_name);
         } else {
-            // Get recycler unit count and capacity
             $harvesterShip = ObjectService::getShipObjectByMachineName('recycler');
             $harvesterCount = $this->fleetMissionService->getFleetUnits($mission)->getAmountByMachineName($harvesterShip->machine_name);
         }
 
         // Calculate total cargo capacity.
-        $total_cargo_capacity = $harvesterShip->properties->capacity->calculate($originPlayer)->totalValue * $harvesterCount;
+        $total_cargo_capacity = (int) ($harvesterShip->properties->capacity->calculate($originPlayer)->totalValue * $harvesterCount);
 
-        // Get resources from the debris field and take as much as the harvesters can carry.
-        $resourcesToHarvest = $debrisField->getResources();
-        $resourcesHarvested = LootService::distributeLoot($resourcesToHarvest, $total_cargo_capacity);
+        // Atomically lock, compute harvest share, and deduct from the debris field so concurrent
+        // recyclers arriving in the same tick can never double-harvest the same debris.
+        $debrisField = app(DebrisFieldService::class);
+        $harvestResult = $debrisField->harvestResourcesAtomic($targetCoordinate, $total_cargo_capacity);
+        $resourcesToHarvest = $harvestResult['available'];
+        $resourcesHarvested = $harvestResult['harvested'];
 
-        // Remove the harvested resources from the debris field.
         if ($resourcesHarvested->any()) {
-            $debrisField->deductResources($resourcesHarvested);
-            $debrisField->save();
-
             // Record to Tournament
             if (app()->bound(TournamentService::class)) {
                 resolve(TournamentService::class)->recordDebrisHarvested(
