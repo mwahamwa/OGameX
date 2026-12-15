@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use Modules\Tournaments\Models\TournamentSeason;
 use Modules\Tournaments\Services\TournamentService;
+use OGame\Services\HighscoreService;
 use OGame\Services\PlayerService;
 use OGame\Services\UserTitleService;
 use Tests\IsolatedAccountTestCase;
@@ -54,5 +55,10 @@ class TournamentSeasonTest extends IsolatedAccountTestCase
         $activeTitle = $titleService->getActiveTitle($user);
         $this->assertNotNull($activeTitle);
         $this->assertEquals($firstTitle->title_key, $activeTitle->title_key);
+
+        // Verify O(1) HighscoreService cache version bump
+        $v0 = HighscoreService::getCacheVersion();
+        HighscoreService::invalidateCache();
+        $this->assertGreaterThan($v0, HighscoreService::getCacheVersion());
     }
 }

@@ -10,6 +10,7 @@ use OGame\Enums\LifeformType;
 use OGame\Facades\AppUtil;
 use OGame\GameObjects\Models\LifeformBuildingObject;
 use OGame\GameObjects\Models\LifeformTechObject;
+use OGame\Models\Enums\PlanetType;
 use OGame\Models\LifeformDiscoveryLog;
 use OGame\Models\Planet;
 use OGame\Models\Planet\Coordinate;
@@ -67,6 +68,13 @@ class LifeformService
     private static array $discoveryCountTodayCache = [];
 
     /**
+     * Runtime static cache for cumulative empire lifeform bonuses keyed by user ID.
+     *
+     * @var array<int, array<string, float>>
+     */
+    private static array $empireBonusesCache = [];
+
+    /**
      * Flush the in-memory lifeform cache.
      *
      * @param int|null $planetId
@@ -74,6 +82,9 @@ class LifeformService
      */
     public static function clearCache(int|null $planetId = null): void
     {
+        // Always flush empire bonus cache when any planet's lifeform data changes.
+        self::$empireBonusesCache = [];
+
         if ($planetId !== null) {
             unset(self::$lifeformCache[$planetId]);
         } else {
@@ -1453,7 +1464,8 @@ class LifeformService
         $distance = $this->calculateDistance($fromCoord, $target);
 
         $impulseLevel = $player->getResearchLevel('impulse_drive');
-        $envoysLevel = $this->getTechLevel($fromPlanet->getPlanet(), 1);
+        // Intergalactic Envoys (tech ID 11201) boosts lifeform discovery flight speed by +1% per level
+        $envoysLevel = $this->getTechLevel($fromPlanet->getPlanet(), 11201);
 
         $baseSpeed = 10_000;
         $impulseBonus = 0.20 * $impulseLevel;
@@ -1605,6 +1617,10 @@ class LifeformService
      */
     public function getEmpireBonuses(User $user): array
     {
+        if (isset(self::$empireBonusesCache[$user->id])) {
+            return self::$empireBonusesCache[$user->id];
+        }
+
         $bonuses = [
             'fleet_speed'            => 0.0,
             'fuel_consumption'       => 0.0,
@@ -1632,14 +1648,21 @@ class LifeformService
             'espionage_power'        => 0.0,
         ];
 
-        $planets = Planet::where('user_id', $user->id)->get();
-        foreach ($planets as $planet) {
-            $lifeform = $this->getLifeform($planet);
-            if ($lifeform->lifeform_type === LifeformType::NONE) {
-                continue;
-            }
+        // Read-only single JOIN over active non-destroyed planets with an assigned lifeform:
+        // zero N+1 queries and zero accidental INSERTs on moons or empty planets.
+        $planetLifeforms = PlanetLifeform::query()
+            ->join('planets', 'planet_lifeforms.planet_id', '=', 'planets.id')
+            ->where('planets.user_id', $user->id)
+            ->where('planets.planet_type', PlanetType::Planet->value)
+            ->where('planets.destroyed', 0)
+            ->where('planet_lifeforms.lifeform_type', '!=', LifeformType::NONE->value)
+            ->select('planet_lifeforms.*')
+            ->get();
 
-            $xpLevel     = $this->getRaceLevel($user, $lifeform->lifeform_type);
+        foreach ($planetLifeforms as $lifeform) {
+            self::$lifeformCache[$lifeform->planet_id] = $lifeform;
+
+            $xpLevel = $this->getRaceLevel($user, $lifeform->lifeform_type);
             $xpMultiplier = 1.0 + ($xpLevel * 0.001);
 
             $techs = $lifeform->techs ?? [];
@@ -1667,6 +1690,8 @@ class LifeformService
                 }
             }
         }
+
+        self::$empireBonusesCache[$user->id] = $bonuses;
 
         return $bonuses;
     }

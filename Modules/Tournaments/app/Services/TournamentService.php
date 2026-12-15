@@ -3,7 +3,9 @@
 namespace Modules\Tournaments\Services;
 
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use Modules\Tournaments\Models\TournamentScore;
 use Modules\Tournaments\Models\TournamentSeason;
 use OGame\Models\User;
@@ -11,6 +13,8 @@ use OGame\Services\UserTitleService;
 
 class TournamentService
 {
+    private const ACTIVE_SEASON_CACHE_KEY = 'tournaments:active_season';
+
     public function __construct(private UserTitleService $userTitleService)
     {
     }
@@ -20,52 +24,112 @@ class TournamentService
      */
     public function getCurrentSeason(): TournamentSeason
     {
+        $now = Date::now();
+        $cached = Cache::get(self::ACTIVE_SEASON_CACHE_KEY);
+        if (is_array($cached) && ($cached['status'] ?? null) === 'active' && isset($cached['ends_at_ts']) && (int) $cached['ends_at_ts'] > $now->timestamp) {
+            $hydrated = new TournamentSeason();
+            $hydrated->forceFill([
+                'id' => (int) $cached['id'],
+                'name' => (string) $cached['name'],
+                'theme' => (string) $cached['theme'],
+                'status' => (string) $cached['status'],
+                'starts_at' => Date::createFromTimestamp((int) $cached['starts_at_ts'], (string) config('app.timezone', 'UTC')),
+                'ends_at' => Date::createFromTimestamp((int) $cached['ends_at_ts'], (string) config('app.timezone', 'UTC')),
+            ]);
+            $hydrated->exists = true;
+            return $hydrated;
+        }
+
         $activeSeason = TournamentSeason::where('status', 'active')
-            ->where('ends_at', '>', Date::now())
+            ->where('ends_at', '>', $now)
             ->first();
 
         if ($activeSeason !== null) {
+            $this->cacheActiveSeason($activeSeason);
             return $activeSeason;
         }
 
-        // Close any expired seasons
-        TournamentSeason::where('status', 'active')
-            ->where('ends_at', '<=', Date::now())
-            ->each(function (TournamentSeason $season) {
-                $this->finalizeSeason($season);
-            });
+        // Serialize month-end rollover so concurrent battles/expeditions never create duplicate seasons or titles.
+        /** @var TournamentSeason $season */
+        $season = Cache::lock('tournament_season_rollover', 30)->block(10, function (): TournamentSeason {
+            return DB::transaction(function (): TournamentSeason {
+                $now = Date::now();
+                $existing = TournamentSeason::where('status', 'active')
+                    ->where('ends_at', '>', $now)
+                    ->lockForUpdate()
+                    ->first();
 
-        // Create new season
-        $newSeason = new TournamentSeason();
-        $newSeason->name = 'Galactic Season ' . Date::now()->format('F Y');
-        $newSeason->theme = 'iron_plasma';
-        $newSeason->status = 'active';
-        $newSeason->starts_at = Date::now();
-        $newSeason->ends_at = Date::now()->addDays(30);
-        $newSeason->save();
+                if ($existing !== null) {
+                    $this->cacheActiveSeason($existing);
+                    return $existing;
+                }
 
-        return $newSeason;
+                // Close any expired active seasons under row lock
+                $expiredSeasons = TournamentSeason::where('status', 'active')
+                    ->where('ends_at', '<=', $now)
+                    ->lockForUpdate()
+                    ->get();
+
+                foreach ($expiredSeasons as $expired) {
+                    $this->finalizeSeason($expired);
+                }
+
+                $newSeason = new TournamentSeason();
+                $newSeason->name = 'Galactic Season ' . $now->format('F Y');
+                $newSeason->theme = 'iron_plasma';
+                $newSeason->status = 'active';
+                $newSeason->starts_at = $now;
+                $newSeason->ends_at = $now->copy()->addDays(30);
+                $newSeason->save();
+
+                $this->cacheActiveSeason($newSeason);
+
+                return $newSeason;
+            }, 5);
+        });
+
+        return $season;
+    }
+
+    private function cacheActiveSeason(TournamentSeason $season): void
+    {
+        $ttlSeconds = $season->ends_at !== null
+            ? max(1, min(300, (int) Date::now()->diffInSeconds($season->ends_at, false)))
+            : 300;
+        // Store scalar array only in Valkey (never serialized Eloquent models).
+        Cache::put(self::ACTIVE_SEASON_CACHE_KEY, [
+            'id' => (int) $season->id,
+            'name' => (string) $season->name,
+            'theme' => (string) $season->theme,
+            'status' => (string) $season->status,
+            'starts_at_ts' => $season->starts_at !== null ? (int) $season->starts_at->timestamp : 0,
+            'ends_at_ts' => $season->ends_at !== null ? (int) $season->ends_at->timestamp : 0,
+        ], $ttlSeconds);
     }
 
     /**
-     * Get or create score entry for a user in the current season.
+     * Get or create score entry for a user in the current season without duplicate-key race errors.
      */
     public function getUserScore(User $user, TournamentSeason|null $season = null): TournamentScore
     {
         $season = $season ?? $this->getCurrentSeason();
 
-        $score = TournamentScore::firstOrCreate(
-            ['season_id' => $season->id, 'user_id' => $user->id],
-            [
-                'raid_points' => 0,
-                'destruction_points' => 0,
-                'debris_points' => 0,
-                'expedition_points' => 0,
-                'total_score' => 0,
-            ]
-        );
+        $now = Date::now();
+        TournamentScore::insertOrIgnore([
+            'season_id' => $season->id,
+            'user_id' => $user->id,
+            'raid_points' => 0,
+            'destruction_points' => 0,
+            'debris_points' => 0,
+            'expedition_points' => 0,
+            'total_score' => 0,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
 
-        return $score;
+        return TournamentScore::where('season_id', $season->id)
+            ->where('user_id', $user->id)
+            ->firstOrFail();
     }
 
     /**
@@ -170,6 +234,7 @@ class TournamentService
     {
         $season->status = 'completed';
         $season->save();
+        Cache::forget(self::ACTIVE_SEASON_CACHE_KEY);
 
         // 1st place Total Score -> scourge_of_the_void
         $topTotal = TournamentScore::where('season_id', $season->id)->orderByDesc('total_score')->first();

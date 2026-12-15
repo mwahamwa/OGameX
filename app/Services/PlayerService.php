@@ -313,11 +313,26 @@ class PlayerService
     }
 
     /**
+     * Retrieve the player's highscore row, reusing an eager-loaded relation on User if available.
+     */
+    private function getHighscoreRecord(): Highscore|null
+    {
+        if (!$this->user->relationLoaded('highscore')) {
+            $this->user->setRelation('highscore', Highscore::where('player_id', $this->getId())->first());
+        }
+
+        /** @var Highscore|null $highscore */
+        $highscore = $this->user->getRelation('highscore');
+
+        return $highscore;
+    }
+
+    /**
      * Get the player's military score from highscore table.
      */
     public function getMilitaryScore(): int
     {
-        return Highscore::where('player_id', $this->getId())->first()->military ?? 0;
+        return $this->getHighscoreRecord()->military ?? 0;
     }
 
     /**
@@ -325,7 +340,7 @@ class PlayerService
      */
     public function getMilitaryRank(): int
     {
-        return Highscore::where('player_id', $this->getId())->first()->military_rank ?? 0;
+        return $this->getHighscoreRecord()->military_rank ?? 0;
     }
 
     /**
@@ -377,7 +392,7 @@ class PlayerService
      */
     public function getHonorRankId(): string|null
     {
-        $highscore = Highscore::where('player_id', $this->getId())->first();
+        $highscore = $this->getHighscoreRecord();
         $honorRank = $highscore?->honor_rank;
 
         return app(HonorPointsService::class)->getHonorRankId($this->getHonorPoints(), $honorRank);
@@ -1012,6 +1027,7 @@ class PlayerService
     public function clearScoreCache(): void
     {
         $this->cachedGeneralScore = null;
+        $this->user->unsetRelation('highscore');
     }
 
     /**

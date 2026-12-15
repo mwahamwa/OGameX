@@ -15,6 +15,7 @@ use OGame\Models\DebrisField;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\EspionageReport;
 use OGame\Models\FleetMission;
+use OGame\Models\Highscore;
 use OGame\Models\Message;
 use OGame\Models\Planet;
 use OGame\Models\Planet\Coordinate;
@@ -255,7 +256,7 @@ class BotCombatService
             return self::$galaxyScanTargetsCache[$scanKey];
         }
 
-        $planetModels = Planet::with('user')
+        $planetModels = Planet::with(['user.highscore', 'user.roles'])
             ->where('galaxy', $originCoords->galaxy)
             ->whereBetween('system', [$minSystem, $maxSystem])
             ->where('planet_type', PlanetType::Planet->value)
@@ -280,14 +281,23 @@ class BotCombatService
             true
         );
 
+        $protectAdmins = $this->settingsService->botProtectAdmins();
+        $noobProtectionEnabled = $this->settingsService->noobProtectionEnabled();
+        $noobCutoff = $this->settingsService->noobProtectionPoints();
+        $noobFactorLow = $this->settingsService->noobProtectionFactorLow();
+        $noobFactorHigh = $this->settingsService->noobProtectionFactorHigh();
+        $botPlayer = $planet->getPlayer();
+        $botGeneralPoints = $botPlayer !== null ? $botPlayer->getCachedGeneralScore() : 0;
+        $now = now();
+
         foreach ($planetModels as $planetModel) {
             $targetUser = $planetModel->user;
             if ($targetUser === null || $targetUser->vacation_mode) {
                 continue;
             }
 
-            // Admin players are protected only if the setting is enabled
-            if ($this->settingsService->botProtectAdmins() && $targetUser->hasRole('admin')) {
+            // Admin players are protected only if the setting is enabled (roles eager-loaded)
+            if ($protectAdmins && $targetUser->hasRole('admin')) {
                 continue;
             }
 
@@ -296,12 +306,25 @@ class BotCombatService
                 continue;
             }
 
-            // Newbie protection check: don't target weak/protected players unless they are outlaws
-            $botPlayer = $planet->getPlayer();
-            if ($botPlayer !== null && !$targetUser->isOutlaw()) {
-                $targetPlayerService = $this->playerServiceFactory->make($targetUser->id, false);
-                if ($targetPlayerService->isNewbie($botPlayer)) {
-                    continue;
+            // Inactive player check (last activity older than 7 days)
+            $isInactive = false;
+            if ($targetUser->time !== null) {
+                $lastActivity = is_numeric($targetUser->time)
+                    ? Date::createFromTimestamp((int) $targetUser->time)
+                    : Date::parse($targetUser->time);
+                $isInactive = $lastActivity->diffInDays($now) >= 7;
+            }
+
+            // Newbie protection check using eager-loaded highscore (zero per-neighbor PlayerService allocations)
+            if ($noobProtectionEnabled && $botPlayer !== null && !$isInactive && !$targetUser->isOutlaw()) {
+                /** @var Highscore|null $targetHighscore */
+                $targetHighscore = $targetUser->highscore;
+                $targetPoints = (int) ($targetHighscore->general ?? 0);
+                if ($targetPoints < $noobCutoff && $botGeneralPoints > $targetPoints) {
+                    $factor = $targetPoints < 50000 ? $noobFactorLow : $noobFactorHigh;
+                    if ($factor > 0 && $targetPoints < ($botGeneralPoints / $factor)) {
+                        continue;
+                    }
                 }
             }
 
@@ -313,15 +336,6 @@ class BotCombatService
 
             $targetCoord = new Coordinate($planetModel->galaxy, $planetModel->system, $planetModel->planet);
             $distance = $this->fleetMissionService->calculateFleetMissionDistance($planet, $targetCoord);
-
-            // Inactive player check (last activity older than 7 days)
-            $isInactive = false;
-            if ($targetUser->time !== null) {
-                $lastActivity = is_numeric($targetUser->time)
-                    ? Date::createFromTimestamp((int) $targetUser->time)
-                    : Date::parse($targetUser->time);
-                $isInactive = $lastActivity->diffInDays(now()) >= 7;
-            }
 
             $isWarTarget = ($targetUser->alliance_id !== null && in_array($targetUser->alliance_id, $enemyAllianceIds, true));
 

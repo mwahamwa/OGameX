@@ -2,9 +2,6 @@
 
 namespace OGame\Observers;
 
-use Cache;
-use OGame\Enums\HighscoreTypeEnum;
-use OGame\Factories\PlayerServiceFactory;
 use OGame\Models\Highscore;
 use OGame\Models\UserTech;
 use OGame\Services\HighscoreService;
@@ -51,32 +48,7 @@ class UserTechObserver
             'achievements_rank' => ((int) ($maxRanks->achievements_rank ?? 0)) + 1,
         ]);
 
-        // Clear highscore caches.
-        Cache::forget('highscore-player-count-0');
-        Cache::forget('highscore-player-count-1');
-
-        // Clear specific page cache where the new user score will be.
-        $highscoreService = resolve(HighscoreService::class);
-        $playerServiceFactory = resolve(PlayerServiceFactory::class);
-
-        $playerService = $playerServiceFactory->make($userTech->user->id);
-
-        foreach (HighscoreTypeEnum::cases() as $type) {
-            $highscoreService->setHighscoreType($type->value);
-
-            $currentPlayerRank = $highscoreService->getHighscorePlayerRank($playerService);
-
-            $page = (int) floor($currentPlayerRank / 100) + 1;
-            $scoreColumns = match ($type) {
-                HighscoreTypeEnum::military => ['military_built', 'military_destroyed', 'military_lost'],
-                HighscoreTypeEnum::honor => ['honor_points'],
-                default => [$type->name],
-            };
-
-            foreach ($scoreColumns as $scoreColumn) {
-                Cache::forget(sprintf('highscores-%s-%d-0', $scoreColumn, $page));
-                Cache::forget(sprintf('highscores-%s-%d-1', $scoreColumn, $page));
-            }
-        }
+        // Invalidate all highscore page & count caches in O(1).
+        HighscoreService::invalidateCache();
     }
 }

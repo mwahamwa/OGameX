@@ -2,7 +2,6 @@
 
 namespace OGame\Console\Commands\Scheduler;
 
-use Cache;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
@@ -11,6 +10,7 @@ use OGame\Enums\HighscoreTypeEnum;
 use OGame\Enums\MilitaryHighscoreTypeEnum;
 use OGame\Models\Highscore;
 use OGame\Models\User;
+use OGame\Services\HighscoreService;
 use OGame\Services\SettingsService;
 
 #[Description('Generates Highscore rank data for players and alliances')]
@@ -50,22 +50,7 @@ class GenerateHighscoreRanks extends Command
      */
     private function clearHighscoreCache(): void
     {
-        // Clear player count cache for both admin visible states
-        Cache::forget('highscore-player-count-0');
-        Cache::forget('highscore-player-count-1');
-
-        // Clear alliance count cache
-        Cache::forget('highscore-alliance-count');
-
-        // Clear highscore list cache for all types and pages
-        $cacheKeys = ['general', 'economy', 'research', 'military_built', 'military_destroyed', 'military_lost', 'honor', 'honor_points', 'lifeform', 'achievements'];
-        foreach ($cacheKeys as $key) {
-            for ($page = 1; $page <= 100; $page++) {
-                Cache::forget(sprintf('highscores-%s-%d-0', $key, $page));
-                Cache::forget(sprintf('highscores-%s-%d-1', $key, $page));
-                Cache::forget(sprintf('alliance-highscores-%s-%d', $key, $page));
-            }
-        }
+        HighscoreService::invalidateCache();
     }
 
     private function updatePlayerRankCustom(string $scoreColumn, string $rankColumn, bool $adminVisible): void

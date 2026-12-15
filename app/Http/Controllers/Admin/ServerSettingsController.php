@@ -2,13 +2,12 @@
 
 namespace OGame\Http\Controllers\Admin;
 
-use Cache;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\View\View;
-use OGame\Enums\HighscoreTypeEnum;
 use OGame\GameConstants\UniverseConstants;
 use OGame\Http\Controllers\OGameController;
 use OGame\Models\Planet;
+use OGame\Services\HighscoreService;
 use OGame\Services\PlayerService;
 use OGame\Services\SettingsService;
 
@@ -211,16 +210,6 @@ class ServerSettingsController extends OGameController
      */
     private function clearHighscoreCache(): void
     {
-        // Clear player count cache for both admin visible states
-        Cache::forget('highscore-player-count-0');
-        Cache::forget('highscore-player-count-1');
-
-        // Clear highscore list cache for all types and pages (up to 100 pages should cover most cases)
-        foreach (HighscoreTypeEnum::cases() as $type) {
-            for ($page = 1; $page <= 100; $page++) {
-                Cache::forget(sprintf('highscores-%s-%d-0', $type->name, $page));
-                Cache::forget(sprintf('highscores-%s-%d-1', $type->name, $page));
-            }
-        }
+        HighscoreService::invalidateCache();
     }
 }

@@ -35,115 +35,116 @@ class CleanupBattleReports extends Command
 
         $this->info("Protected human players: " . implode(', ', $humanUserIds));
 
-        // 2. Identify battle report IDs involving human players (strictly protected)
-        $protectedHofBattleIds = HallOfFameEntry::query()
-            ->where(function ($query) use ($humanUserIds) {
-                foreach ($humanUserIds as $hid) {
-                    $query->orWhereJsonContains('attacker_user_ids', $hid)
-                          ->orWhereJsonContains('defender_user_ids', $hid);
-                }
-            })
-            ->pluck('battle_report_id')
-            ->filter()
-            ->all();
-
-        $protectedMsgBattleIds = Message::query()
-            ->whereIn('user_id', $humanUserIds)
-            ->whereNotNull('battle_report_id')
-            ->pluck('battle_report_id')
-            ->filter()
-            ->all();
-
-        $protectedPlanetBattleIds = BattleReport::query()
-            ->whereIn('planet_user_id', $humanUserIds)
-            ->pluck('id')
-            ->filter()
-            ->all();
-
-        $protectedBattleIds = array_unique(array_merge(
-            $protectedHofBattleIds,
-            $protectedMsgBattleIds,
-            $protectedPlanetBattleIds
-        ));
-
-        $this->info("Protected battle report IDs: " . count($protectedBattleIds));
-
-        // 3. Purge bot inbox messages pointing to battle reports older than cutoff
+        // 2. Purge bot inbox messages pointing to pure bot battle reports older than cutoff
+        //    using PK-chunked deletes and SQL NOT EXISTS (never loading unbounded ID lists into PHP).
         $deletedMessagesCount = 0;
-        do {
-            $msgQuery = Message::query()
+        $lastMessageId = 0;
+        while (true) {
+            $msgIds = Message::query()
+                ->where('id', '>', $lastMessageId)
                 ->whereNotIn('user_id', $humanUserIds)
                 ->whereNotNull('battle_report_id')
-                ->where('created_at', '<=', $cutoff);
+                ->where('created_at', '<=', $cutoff)
+                ->whereNotExists(function ($sub) use ($humanUserIds): void {
+                    $sub->select(DB::raw(1))
+                        ->from('battle_reports')
+                        ->whereColumn('battle_reports.id', 'messages.battle_report_id')
+                        ->whereIn('battle_reports.planet_user_id', $humanUserIds);
+                })
+                ->whereNotExists(function ($sub) use ($humanUserIds): void {
+                    $sub->select(DB::raw(1))
+                        ->from('messages as hm')
+                        ->whereColumn('hm.battle_report_id', 'messages.battle_report_id')
+                        ->whereIn('hm.user_id', $humanUserIds);
+                })
+                ->orderBy('id')
+                ->limit($chunkSize)
+                ->pluck('id')
+                ->all();
 
-            if (!empty($protectedBattleIds)) {
-                $msgQuery->whereNotIn('battle_report_id', $protectedBattleIds);
+            if ($msgIds === []) {
+                break;
             }
 
-            $deleted = $msgQuery->limit($chunkSize)->delete();
+            $lastMessageId = (int) end($msgIds);
+            $deleted = Message::query()->whereIn('id', $msgIds)->delete();
             $deletedMessagesCount += $deleted;
             if ($deleted > 0) {
-                $this->output->write(".");
+                $this->output->write('.');
             }
-        } while ($deleted > 0);
+        }
 
         if ($deletedMessagesCount > 0) {
             $this->newLine();
         }
         $this->info("Deleted {$deletedMessagesCount} bot battle message(s).");
 
-        // 4. Purge pure bot Hall of Fame entries older than cutoff
+        // 3. Purge pure bot Hall of Fame entries older than cutoff (PK-chunked)
         $deletedHofCount = 0;
-        do {
+        $lastHofId = 0;
+        while (true) {
             $hofQuery = HallOfFameEntry::query()
-                ->where('battle_date', '<=', $cutoff);
-
-            if (!empty($protectedBattleIds)) {
-                $hofQuery->whereNotIn('battle_report_id', $protectedBattleIds);
-            }
+                ->where('id', '>', $lastHofId)
+                ->where('battle_date', '<=', $cutoff)
+                ->whereNotExists(function ($sub) use ($humanUserIds): void {
+                    $sub->select(DB::raw(1))
+                        ->from('battle_reports')
+                        ->whereColumn('battle_reports.id', 'hall_of_fame_entries.battle_report_id')
+                        ->whereIn('battle_reports.planet_user_id', $humanUserIds);
+                });
 
             foreach ($humanUserIds as $hid) {
                 $hofQuery->whereJsonDoesntContain('attacker_user_ids', $hid)
-                         ->whereJsonDoesntContain('defender_user_ids', $hid);
+                    ->whereJsonDoesntContain('defender_user_ids', $hid);
             }
 
-            $deleted = $hofQuery->limit($chunkSize)->delete();
+            $hofIds = $hofQuery->orderBy('id')->limit($chunkSize)->pluck('id')->all();
+            if ($hofIds === []) {
+                break;
+            }
+
+            $lastHofId = (int) end($hofIds);
+            $deleted = HallOfFameEntry::query()->whereIn('id', $hofIds)->delete();
             $deletedHofCount += $deleted;
             if ($deleted > 0) {
-                $this->output->write(".");
+                $this->output->write('.');
             }
-        } while ($deleted > 0);
+        }
 
         if ($deletedHofCount > 0) {
             $this->newLine();
         }
         $this->info("Deleted {$deletedHofCount} bot Hall of Fame entry/entries.");
 
-        // 5. Purge BattleReport records older than cutoff (cursor-paginated chunked loop)
+        // 4. Purge BattleReport records older than cutoff (cursor-paginated PK-chunked loop)
         $deletedBattleCount = 0;
         $extraDeletedMessagesCount = 0;
         $lastId = 0;
         while (true) {
             $brQuery = BattleReport::query()
                 ->where('id', '>', $lastId)
-                ->where('created_at', '<=', $cutoff);
-
-            if (!empty($protectedBattleIds)) {
-                $brQuery->whereNotIn('id', $protectedBattleIds);
-            }
-
-            $brQuery->where(function ($q) use ($humanUserIds) {
-                $q->whereNotIn('planet_user_id', $humanUserIds)
-                  ->orWhereNull('planet_user_id');
-            });
-
-            // Double safeguard: ensure no human message points to this battle
-            $brQuery->whereNotExists(function ($sub) use ($humanUserIds) {
-                $sub->select(DB::raw(1))
-                    ->from('messages')
-                    ->whereColumn('messages.battle_report_id', 'battle_reports.id')
-                    ->whereIn('messages.user_id', $humanUserIds);
-            });
+                ->where('created_at', '<=', $cutoff)
+                ->where(function ($q) use ($humanUserIds): void {
+                    $q->whereNotIn('planet_user_id', $humanUserIds)
+                        ->orWhereNull('planet_user_id');
+                })
+                ->whereNotExists(function ($sub) use ($humanUserIds): void {
+                    $sub->select(DB::raw(1))
+                        ->from('messages')
+                        ->whereColumn('messages.battle_report_id', 'battle_reports.id')
+                        ->whereIn('messages.user_id', $humanUserIds);
+                })
+                ->whereNotExists(function ($sub) use ($humanUserIds): void {
+                    $sub->select(DB::raw(1))
+                        ->from('hall_of_fame_entries')
+                        ->whereColumn('hall_of_fame_entries.battle_report_id', 'battle_reports.id')
+                        ->where(function ($q) use ($humanUserIds): void {
+                            foreach ($humanUserIds as $hid) {
+                                $q->orWhereJsonContains('attacker_user_ids', $hid)
+                                    ->orWhereJsonContains('defender_user_ids', $hid);
+                            }
+                        });
+                });
 
             $candidateIds = $brQuery->orderBy('id')->limit($chunkSize)->pluck('id')->all();
             if (empty($candidateIds)) {

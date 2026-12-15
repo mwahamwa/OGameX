@@ -10,6 +10,8 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Modules\ProjectOrion\Models\OrionAnomaly;
 use OGame\Models\BuildingQueue;
 use OGame\Models\FleetMission;
 use OGame\Models\LifeformDiscoveryLog;
@@ -67,28 +69,43 @@ class ArchiveFleetMissions extends Command
                         ->where('time_end', '<=', $cutoffTimestamp)
                 );
 
-                $deletedBuildings = $this->purgeInChunks(
-                    fn (): Builder => BuildingQueue::query()
-                        ->where(function (Builder $query): void {
-                            $query->where('processed', 1)
-                                ->orWhere('canceled', 1);
-                        })
-                        ->where('updated_at', '<=', $cutoffDate)
-                );
+                // Split OR branches so MariaDB uses idx_building_queues_{processed,canceled}_updated_at
+                $deletedBuildings = 0;
+                foreach (['processed', 'canceled'] as $flagCol) {
+                    $deletedBuildings += $this->purgeInChunks(
+                        fn (): Builder => BuildingQueue::query()
+                            ->where($flagCol, 1)
+                            ->where('updated_at', '<=', $cutoffDate)
+                    );
+                }
 
-                $deletedResearch = $this->purgeInChunks(
-                    fn (): Builder => ResearchQueue::query()
-                        ->where(function (Builder $query): void {
-                            $query->where('processed', 1)
-                                ->orWhere('canceled', 1);
-                        })
-                        ->where('updated_at', '<=', $cutoffDate)
-                );
+                // Split OR branches so MariaDB uses idx_research_queues_{processed,canceled}_updated_at
+                $deletedResearch = 0;
+                foreach (['processed', 'canceled'] as $flagCol) {
+                    $deletedResearch += $this->purgeInChunks(
+                        fn (): Builder => ResearchQueue::query()
+                            ->where($flagCol, 1)
+                            ->where('updated_at', '<=', $cutoffDate)
+                    );
+                }
 
                 $deletedLogs = $this->purgeInChunks(
                     fn (): Builder => LifeformDiscoveryLog::query()
                         ->where('created_at', '<=', $lifeformLogCutoffDate)
                 );
+
+                // Archive terminal Project Orion anomalies older than 7 days
+                $deletedAnomalies = 0;
+                if (class_exists(OrionAnomaly::class) && Schema::hasTable('orion_anomalies')) {
+                    $orionCutoffDate = Date::now()->subDays(max($days, 7));
+                    foreach ([OrionAnomaly::STATUS_EXPIRED, OrionAnomaly::STATUS_CLAIMED, OrionAnomaly::STATUS_FAILED] as $terminalStatus) {
+                        $deletedAnomalies += $this->purgeInChunks(
+                            fn (): Builder => OrionAnomaly::query()
+                                ->where('status', $terminalStatus)
+                                ->where('updated_at', '<=', $orionCutoffDate)
+                        );
+                    }
+                }
             } finally {
                 DB::statement('SET FOREIGN_KEY_CHECKS=1');
             }
@@ -96,7 +113,7 @@ class ArchiveFleetMissions extends Command
             $this->info(
                 "Archived/Deleted {$deletedCount} fleet mission(s), {$deletedUnits} unit queue(s), "
                 . "{$deletedBuildings} building queue(s), {$deletedResearch} research queue(s), "
-                . "and {$deletedLogs} lifeform log(s) older than {$days} days."
+                . "{$deletedLogs} lifeform log(s), and {$deletedAnomalies} terminal Orion anomaly row(s) older than {$days} days."
             );
 
             return Command::SUCCESS;

@@ -34,11 +34,11 @@ $isCronEnabled = function (string $commandKey): bool {
     }
 };
 
-Schedule::command(GenerateHighscores::class)->everyFiveMinutes()->when(fn () => $isCronEnabled('ogamex:scheduler:generate-highscores'));
+Schedule::command(GenerateHighscores::class)->everyFiveMinutes()->withoutOverlapping(10)->when(fn () => $isCronEnabled('ogamex:scheduler:generate-highscores'));
 // Alliance highscores should run after player highscores since they depend on them
-Schedule::command(GenerateAllianceHighscores::class)->everyFiveMinutes()->when(fn () => $isCronEnabled('ogamex:scheduler:generate-alliance-highscores'));
+Schedule::command(GenerateAllianceHighscores::class)->everyFiveMinutes()->withoutOverlapping(10)->when(fn () => $isCronEnabled('ogamex:scheduler:generate-alliance-highscores'));
 // Generates ranks for both player and alliance highscores
-Schedule::command(GenerateHighscoreRanks::class)->everyFiveMinutes()->when(fn () => $isCronEnabled('ogamex:scheduler:generate-highscore-ranks'));
+Schedule::command(GenerateHighscoreRanks::class)->everyFiveMinutes()->withoutOverlapping(10)->when(fn () => $isCronEnabled('ogamex:scheduler:generate-highscore-ranks'));
 
 // Reset empty debris fields weekly on Monday at 1:00 AM
 Schedule::command(ResetDebrisFields::class)->weeklyOn(1, '1:00')->when(fn () => $isCronEnabled('ogamex:scheduler:reset-debris-fields'));

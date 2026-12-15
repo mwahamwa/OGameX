@@ -9,6 +9,7 @@ use OGame\Enums\LifeformType;
 use OGame\Models\FleetMission;
 use OGame\Models\Message;
 use OGame\Models\Planet\Coordinate;
+use OGame\Models\PlanetLifeform;
 use OGame\Services\LifeformService;
 use Tests\AccountTestCase;
 
@@ -142,5 +143,46 @@ class LifeformDiscoveryTest extends AccountTestCase
             ->count();
 
         $this->assertGreaterThanOrEqual(1, $messageCount);
+    }
+
+    /**
+     * Regression: Intergalactic Envoys (tech ID 11201) speeds up discovery flights, and
+     * getEmpireBonuses() performs zero lazy INSERTs for planets without lifeforms.
+     */
+    public function testIntergalacticEnvoysSpeedsUpDiscoveryAndEmpireBonusesAvoidsInserts(): void
+    {
+        $lifeformService = resolve(LifeformService::class);
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+        $user = $player->getUser();
+        $planet = $this->planetService->getPlanet();
+
+        // Ensure no PlanetLifeform row exists for this planet, then call getEmpireBonuses()
+        PlanetLifeform::where('planet_id', $planet->id)->delete();
+        LifeformService::clearCache();
+
+        $lifeformService->getEmpireBonuses($user);
+        $this->assertSame(0, PlanetLifeform::where('planet_id', $planet->id)->count(), 'getEmpireBonuses must never lazy-insert PlanetLifeform rows');
+
+        // Compare flight duration with Envoys level 0 vs level 20
+        $fromCoord = $this->planetService->getPlanetCoordinates();
+        $farTarget = new Coordinate($fromCoord->galaxy + 1, $fromCoord->system, $fromCoord->position);
+
+        $durationLvl0 = $lifeformService->calculateFlightDuration($this->planetService, $farTarget);
+
+        PlanetLifeform::updateOrCreate(
+            ['planet_id' => $planet->id],
+            [
+                'lifeform_type' => LifeformType::HUMANS->value,
+                'population' => 1000,
+                'food' => 1000,
+                'buildings' => [],
+                'techs' => [1 => ['tech_id' => 11201, 'level' => 20]],
+            ]
+        );
+        LifeformService::clearCache();
+
+        $durationLvl20 = $lifeformService->calculateFlightDuration($this->planetService, $farTarget);
+        $this->assertLessThan($durationLvl0, $durationLvl20, 'Intergalactic Envoys (11201) must reduce lifeform discovery flight duration');
     }
 }

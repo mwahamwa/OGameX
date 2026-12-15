@@ -162,8 +162,8 @@ class HighscoreV10Test extends IsolatedAccountTestCase
         Artisan::call('ogamex:scheduler:generate-alliance-highscores');
         Artisan::call('ogamex:scheduler:generate-highscore-ranks');
 
-        // Test Player Highscore Lifeforms AJAX
-        $playerResponse = $this->post(route('highscore.ajax'), ['category' => 1, 'type' => 8]);
+        // Test Player Highscore Lifeforms AJAX (page 1 guarantees rank 1 icon regardless of live bot count)
+        $playerResponse = $this->post(route('highscore.ajax'), ['category' => 1, 'type' => 8, 'page' => 1]);
         $playerResponse->assertStatus(200);
         $playerResponse->assertSee(__('t_ingame.highscore.lifeform'));
         $playerResponse->assertSeeHtml('highscorePositionIcon position1');

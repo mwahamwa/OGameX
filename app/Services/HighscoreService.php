@@ -28,6 +28,25 @@ use OGame\Models\Resources;
  */
 class HighscoreService
 {
+    private const CACHE_VERSION_KEY = 'highscore-cache-version';
+
+    /**
+     * Get the current monotonic cache version for O(1) highscore cache invalidation.
+     */
+    public static function getCacheVersion(): int
+    {
+        return (int) Cache::get(self::CACHE_VERSION_KEY, 0);
+    }
+
+    /**
+     * Invalidate all cached highscore pages and counts in O(1) via a single atomic version bump.
+     */
+    public static function invalidateCache(): void
+    {
+        Cache::increment(self::CACHE_VERSION_KEY);
+        Cache::forget('highscore-player-count');
+    }
+
     /**
      * Highscore type to calculate.
      * @var HighscoreTypeEnum
@@ -538,7 +557,9 @@ class HighscoreService
         $scoreColumn = $this->getHighscoreScoreColumn();
         $rankColumn = $this->getHighscoreRankColumn();
 
-        return Cache::remember(sprintf('highscores-%s-%d-%s', $scoreColumn, $pageOn, $adminVisible ? '1' : '0'), now()->addMinutes(5), function () use ($perPage, $pageOn, $adminVisible, $scoreColumn, $rankColumn) {
+        $version = self::getCacheVersion();
+
+        return Cache::remember(sprintf('highscores-v%d-%s-%d-%s', $version, $scoreColumn, $pageOn, $adminVisible ? '1' : '0'), now()->addMinutes(5), function () use ($perPage, $pageOn, $adminVisible, $scoreColumn, $rankColumn) {
             $parsedHighscores = [];
 
             $query = Highscore::query()
@@ -685,7 +706,8 @@ class HighscoreService
     public function getHighscorePlayerAmount(): int
     {
         $adminVisible = $this->isAdminVisibleInHighscore();
-        return Cache::remember('highscore-player-count-' . ($adminVisible ? '1' : '0'), now()->addMinutes(5), function () use ($adminVisible) {
+        $version = self::getCacheVersion();
+        return Cache::remember(sprintf('highscore-player-count-v%d-%s', $version, $adminVisible ? '1' : '0'), now()->addMinutes(5), function () use ($adminVisible) {
             $query = Highscore::query()->validRanks();
 
             // Filter out admin users if setting is disabled
@@ -715,7 +737,8 @@ class HighscoreService
         }
 
         // Get all alliance highscores
-        return (array) Cache::remember(sprintf('alliance-highscores-%s-%d', $this->highscoreType->name, $pageOn), now()->addMinutes(5), function () use ($perPage, $pageOn): array {
+        $version = self::getCacheVersion();
+        return (array) Cache::remember(sprintf('alliance-highscores-v%d-%s-%d', $version, $this->highscoreType->name, $pageOn), now()->addMinutes(5), function () use ($perPage, $pageOn): array {
             $parsedHighscores = [];
             $rankColumn = match ($this->highscoreType) {
                 HighscoreTypeEnum::military => 'military_built_rank',
@@ -821,7 +844,8 @@ class HighscoreService
      */
     public function getHighscoreAllianceAmount(): int
     {
-        return Cache::remember('highscore-alliance-count', now()->addMinutes(5), function () {
+        $version = self::getCacheVersion();
+        return Cache::remember(sprintf('highscore-alliance-count-v%d', $version), now()->addMinutes(5), function () {
             return AllianceHighscore::query()->validRanks()->count();
         });
     }
