@@ -9,6 +9,8 @@ use OGame\Models\User;
 use OGame\Services\AchievementService;
 use OGame\Services\ItemService;
 use OGame\Services\PlanetService;
+use Random\Engine\Mt19937;
+use Random\Randomizer;
 use Throwable;
 
 class DailyTaskService
@@ -148,10 +150,10 @@ class DailyTaskService
         if ($user->daily_tasks_date !== $today || empty($user->daily_tasks)) {
             // Select 6 tasks deterministically based on user ID and date
             $taskKeys = array_keys(self::TASK_TEMPLATES);
-            // Deterministic rotation
+            // Deterministic rotation using an isolated PRNG so process-wide mt_rand state is never mutated
             $seed = crc32($user->id . '_' . $today);
-            mt_srand($seed);
-            shuffle($taskKeys);
+            $randomizer = new Randomizer(new Mt19937($seed));
+            $taskKeys = $randomizer->shuffleArray($taskKeys);
             $selectedKeys = array_slice($taskKeys, 0, 6);
 
             $tasks = [];

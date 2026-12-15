@@ -31,7 +31,7 @@ class CronTasksController extends OGameController
         'ogamex:scheduler:process-fleet-arrivals',
         'bot:run',
         'ogamex:scheduler:delete-inactive-players',
-        'ogamex:scheduler:spawn-galaxy-anomalies',
+        'ogamex:scheduler:spawn-anomalies',
     ];
 
     /**
@@ -51,7 +51,7 @@ class CronTasksController extends OGameController
         'ogamex:scheduler:process-fleet-arrivals' => 'Process overdue fleet arrivals',
         'bot:run' => 'Bot AI decision cycle',
         'ogamex:scheduler:delete-inactive-players' => 'Delete inactive players',
-        'ogamex:scheduler:spawn-galaxy-anomalies' => 'Spawn dynamic galaxy anomalies',
+        'ogamex:scheduler:spawn-anomalies' => 'Spawn dynamic galaxy anomalies',
     ];
 
     /**

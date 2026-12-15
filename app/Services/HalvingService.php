@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use OGame\Enums\DarkMatterTransactionType;
 use OGame\Models\BuildingQueue;
+use OGame\Models\Planet;
 use OGame\Models\ResearchQueue;
 use OGame\Models\UnitQueue;
 use OGame\Models\User;
@@ -596,15 +597,17 @@ class HalvingService
             // Calculate time_per_unit from original order values
             $timePerUnit = (int)$queueItem->time_duration / (int)$queueItem->object_amount;
 
-            // Time reduction: 50% of original duration, capped at remaining time
-            $halfDuration = intdiv((int)$queueItem->time_duration, 2);
-            $timeReduction = min($halfDuration, $remainingTime);
+            // Time reduction: 50% of original duration, capped at 48h max reduction and remaining time
+            $timeReduction = $this->calculateTimeReduction((int)$queueItem->time_duration, $remainingTime, 'unit');
 
-            // Units to award instantly: units that correspond to the removed time
-            $unitsToAward = (int)floor($timeReduction / $timePerUnit);
+            // Units to award instantly: units that correspond to the removed time (clamped to remaining)
+            $remainingUnits = max(0, (int)$queueItem->object_amount - (int)$queueItem->object_amount_progress);
+            $unitsToAward = min($remainingUnits, (int)floor($timeReduction / $timePerUnit));
 
-            // Award units instantly to the planet
+            // Lock planet row before awarding units so concurrent arrivals/ticks cannot overwrite them
             if ($unitsToAward > 0) {
+                Planet::where('id', $planet->getPlanetId())->lockForUpdate()->first();
+                $planet->reloadPlanet();
                 $planet->addUnit($object->machine_name, $unitsToAward);
             }
 

@@ -18,6 +18,7 @@ use OGame\Services\BuildingQueueService;
 use OGame\Services\LifeformService;
 use OGame\Services\PlayerService;
 use OGame\Services\ResearchQueueService;
+use OGame\Services\SettingsService;
 use OGame\Services\UnitQueueService;
 
 /**
@@ -33,10 +34,17 @@ class OctaneResetStateListener
      */
     public function handle(mixed $event = null): void
     {
-        // 1. Forget request-scoped PlayerService instance
+        // 1. Forget request-scoped PlayerService instance and shared layout flags
         app()->forgetInstance(PlayerService::class);
+        if (app()->bound('view')) {
+            view()->share('planet_move_in_progress', false);
+        }
 
-        // 2. Clear factory instance caches
+        // 2. Clear factory & settings in-memory caches
+        if (app()->bound(SettingsService::class)) {
+            app(SettingsService::class)->clearCache();
+        }
+
         if (app()->bound(PlayerServiceFactory::class)) {
             app(PlayerServiceFactory::class)->clearInstances();
         }

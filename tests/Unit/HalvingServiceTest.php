@@ -1046,4 +1046,27 @@ class HalvingServiceTest extends IsolatedAccountTestCase
         $this->assertNotNull($transaction, 'Halving transaction should exist');
         $this->assertStringContainsString('Halving unit', $transaction->description);
     }
+
+    /**
+     * Test that halveUnit enforces the 48-hour (172,800s) maximum reduction cap
+     * on multi-day shipyard orders just like building halving.
+     */
+    public function testHalveUnitEnforces48HourMaximumReductionCap(): void
+    {
+        $user = $this->findCurrentUser();
+        $user->dark_matter = 100000;
+        $user->save();
+
+        $now = (int) Date::now()->timestamp;
+        $tenDays = 864000; // 10 days -> 50% would be 5 days, but cap is 48h (172,800s)
+        $lightFighter = ObjectService::getObjectByMachineName('light_fighter');
+        $queueItem = $this->makeUnitQueueItem($this->planetService->getPlanetId(), $lightFighter->id, $now, $tenDays);
+
+        $result = $this->halvingService->halveUnit($user, $queueItem->id, $this->planetService);
+        $queueItem->refresh();
+
+        $expectedReduction = 172800; // 48 hours
+        $this->assertEqualsWithDelta($tenDays - $expectedReduction, $result['remaining_time'], 2);
+        $this->assertEquals((int) floor($expectedReduction / 2), (int) $queueItem->object_amount_progress);
+    }
 }

@@ -43,7 +43,7 @@ class GalacticEventsServiceProvider extends ModuleServiceProvider
             $schedule->command(SpawnGalaxyAnomalies::class)
                 ->everyThirtyMinutes()
                 ->withoutOverlapping(30)
-                ->when(static fn (): bool => $isEnabled('ogamex:scheduler:spawn-galaxy-anomalies'));
+                ->when(static fn (): bool => $isEnabled('ogamex:scheduler:spawn-anomalies'));
         });
 
         ModuleSlotService::register('admin.nav', static fn (): string => view('galacticevents::partials.admin-nav-item')->render());

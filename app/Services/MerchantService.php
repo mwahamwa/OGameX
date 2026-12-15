@@ -520,30 +520,6 @@ class MerchantService
     }
 
     /**
-     * Use one expedition bonus merchant call.
-     *
-     * NOTE: This function is currently unused as expeditions now immediately call
-     * a resource trader via addExpeditionBonus() rather than granting bonus credits.
-     * Kept for potential future use or backwards compatibility.
-     *
-     * @param PlayerService $player
-     * @return bool True if bonus was used, false if no bonuses available
-     * @deprecated Expeditions now immediately call merchants instead of granting bonuses
-     */
-    public static function useExpeditionBonus(PlayerService $player): bool
-    {
-        $user = $player->getUser();
-
-        if ($user->merchant_expedition_bonuses > 0) {
-            $user->merchant_expedition_bonuses--;
-            $user->save();
-            return true;
-        }
-
-        return false;
-    }
-
-    /**
      * Compute the daily production resource packs offered in "Get more resources".
      *
      * @return array<string, mixed>

@@ -12,6 +12,7 @@ use OGame\Services\BuildingQueueService;
 use OGame\Services\LifeformService;
 use OGame\Services\PlayerService;
 use OGame\Services\ResearchQueueService;
+use OGame\Services\SettingsService;
 use OGame\Services\UnitQueueService;
 use ReflectionClass;
 use Tests\IsolatedAccountTestCase;
@@ -52,6 +53,11 @@ class OctaneStateLeakTest extends IsolatedAccountTestCase
         $player->getFleetSlotsInUse();
         $player->getExpeditionSlotsInUse();
 
+        // Warm up SettingsService in-memory cache and shared layout flags
+        $settingsService = app(SettingsService::class);
+        $settingsService->economySpeed();
+        view()->share('planet_move_in_progress', true);
+
         // Trigger the listener
         $listener = new OctaneResetStateListener();
         $listener->handle();
@@ -85,5 +91,9 @@ class OctaneStateLeakTest extends IsolatedAccountTestCase
 
         $refBotCombat = new ReflectionClass(BotCombatService::class);
         $this->assertEmpty($refBotCombat->getProperty('enemyAllianceIdsCache')->getValue());
+
+        $refSettings = new ReflectionClass(SettingsService::class);
+        $this->assertEmpty($refSettings->getProperty('settings')->getValue($settingsService));
+        $this->assertFalse(view()->shared('planet_move_in_progress'));
     }
 }

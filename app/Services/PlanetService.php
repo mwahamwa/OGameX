@@ -2601,10 +2601,10 @@ class PlanetService
                 // Retrieve the fusion plant production.
                 $production = $this->getObjectProduction($object->machine_name, null, true);
 
-                // If fusion plant deuterium production is negative (consumption)
-                // and there is no deuterium in storage, we need to set the energy production to 0.
-                $consumption_higher_than_production = abs($production->deuterium->get()) > $production_total->deuterium->get() + $building_production_total->deuterium->get();
-                if ($consumption_higher_than_production && $this->planet->deuterium == 0) {
+                // $building_production_total->deuterium already includes the negative fusion consumption,
+                // so net deuterium production < 0 means fusion consumption exceeds total deuterium production.
+                $netDeuteriumProduction = $production_total->deuterium->get() + $building_production_total->deuterium->get();
+                if ($production->deuterium->get() < 0 && $netDeuteriumProduction < 0 && $this->planet->deuterium == 0) {
                     // Remove energy production from previously calculated total.
                     $energy_production_total -= $production->energy->get();
                 }

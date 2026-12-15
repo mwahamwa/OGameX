@@ -35,6 +35,15 @@ class SettingsService
     }
 
     /**
+     * Clear the per-instance in-memory settings cache so long-lived Octane/queue
+     * workers pick up updated settings from Redis/DB on the next request or job.
+     */
+    public function clearCache(): void
+    {
+        $this->settings = [];
+    }
+
+    /**
      * Load all settings from cache/database and store locally.
      *
      * @return void

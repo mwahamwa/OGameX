@@ -5,6 +5,7 @@ namespace Modules\Bots\Services;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use OGame\Factories\PlayerServiceFactory;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\EspionageReport;
@@ -53,6 +54,7 @@ class BotAcsService
     ];
 
     private BotFleetDispatchGuard $fleetDispatchGuard;
+    private PlayerServiceFactory $playerServiceFactory;
 
     public function __construct(
         private FleetMissionService $fleetMissionService,
@@ -60,8 +62,10 @@ class BotAcsService
         private BotCombatService $botCombatService,
         private SettingsService $settingsService,
         BotFleetDispatchGuard|null $fleetDispatchGuard = null,
+        PlayerServiceFactory|null $playerServiceFactory = null,
     ) {
         $this->fleetDispatchGuard = $fleetDispatchGuard ?? resolve(BotFleetDispatchGuard::class);
+        $this->playerServiceFactory = $playerServiceFactory ?? resolve(PlayerServiceFactory::class);
     }
 
     /**
@@ -539,9 +543,9 @@ class BotAcsService
             }
 
             try {
-                /** @var PlayerService $allyPlayerService */
-                $allyPlayerService = app(PlayerService::class);
-                $allyPlayerService->load($allyBot->id);
+                // Build a fresh isolated PlayerService so we never overwrite the
+                // container-bound initiator PlayerService in-place.
+                $allyPlayerService = $this->playerServiceFactory->make($allyBot->id, true);
 
                 $freeSlots = $allyPlayerService->getFleetSlotsMax() - $allyPlayerService->getFleetSlotsInUse();
                 if ($freeSlots <= 0) {

@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\View\View;
+use OGame\Factories\PlayerServiceFactory;
 use OGame\Http\Controllers\OGameController;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\Planet;
@@ -135,7 +136,7 @@ class BotAdminController extends OGameController
         $this->setBodyId('admin-bots');
 
         /** @var User $bot */
-        $bot = User::findOrFail($id);
+        $bot = User::where('id', $id)->where('is_bot', true)->firstOrFail();
         $planets = Planet::where('user_id', $bot->id)->get();
         $botResearches = $this->getUserResearches($bot->id);
 
@@ -145,7 +146,7 @@ class BotAdminController extends OGameController
     public function update(Request $request, int|string $id): RedirectResponse
     {
         /** @var User $bot */
-        $bot = User::findOrFail($id);
+        $bot = User::where('id', $id)->where('is_bot', true)->firstOrFail();
 
         $request->validate([
             'username' => 'required|string|max:100',
@@ -199,22 +200,13 @@ class BotAdminController extends OGameController
         return redirect()->route('admin.bots.index')->with('success', __('Bot ":name" has been updated successfully.', ['name' => $bot->username]));
     }
 
-    public function destroy(int|string $id): RedirectResponse
+    public function destroy(int|string $id, PlayerServiceFactory $playerServiceFactory): RedirectResponse
     {
         /** @var User $bot */
-        $bot = User::findOrFail($id);
+        $bot = User::where('id', $id)->where('is_bot', true)->firstOrFail();
         $username = $bot->username;
 
-        $planetIds = Planet::where('user_id', $bot->id)->pluck('id');
-        DB::table('building_queues')->whereIn('planet_id', $planetIds)->delete();
-        DB::table('fleet_missions')->where('user_id', $bot->id)->delete();
-        Planet::where('user_id', $bot->id)->delete();
-
-        if (Schema::hasTable('users_tech')) {
-            DB::table('users_tech')->where('user_id', $bot->id)->delete();
-        }
-
-        $bot->delete();
+        $playerServiceFactory->make($bot->id, true)->delete(true);
 
         return redirect()->route('admin.bots.index')->with('success', __('Bot ":name" has been deleted.', ['name' => $username]));
     }

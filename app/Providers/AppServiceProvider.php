@@ -12,6 +12,7 @@ use OGame\Exceptions\Handler;
 use OGame\Facades\AppUtil;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
+use OGame\Listeners\OctaneResetStateListener;
 use OGame\Models\FleetMission;
 use OGame\Models\User;
 use OGame\Observers\FleetMissionObserver;
@@ -56,6 +57,13 @@ class AppServiceProvider extends ServiceProvider
         Queue::addConnector('database', function (): DeadlockRetryingDatabaseConnector {
             return new DeadlockRetryingDatabaseConnector($this->app->make('db'));
         });
+
+        // Flush request/job-scoped singletons & static caches between queued jobs in long-lived workers.
+        $resetQueueWorkerState = static function (): void {
+            app(OctaneResetStateListener::class)->handle();
+        };
+        Queue::after($resetQueueWorkerState);
+        Queue::failing($resetQueueWorkerState);
 
         // Register model observers
         FleetMission::observe(FleetMissionObserver::class);

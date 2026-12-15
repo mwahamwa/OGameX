@@ -6,6 +6,7 @@ use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Log;
+use OGame\Listeners\OctaneResetStateListener;
 use OGame\Services\FleetMissionService;
 use Throwable;
 
@@ -55,6 +56,8 @@ class ProcessFleetArrival implements ShouldQueue
                 return;
             }
             throw $e;
+        } finally {
+            app(OctaneResetStateListener::class)->handle();
         }
     }
 

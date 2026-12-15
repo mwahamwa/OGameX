@@ -3,6 +3,7 @@
 namespace Modules\ProjectOrion\Tests\Feature;
 
 use Illuminate\Support\Facades\Date;
+use Modules\ProjectOrion\Models\OrionControlBuilding;
 use Modules\ProjectOrion\Services\ControlCenterService;
 use Modules\ProjectOrion\Services\LithiumService;
 use OGame\Enums\LifeformType;
@@ -210,5 +211,52 @@ class ProjectOrionTest extends IsolatedAccountTestCase
         // Verify OctaneResetStateListener clears Orion caches cleanly
         app(OctaneResetStateListener::class)->handle();
         $this->assertSame(1, $controlCenter->getBuildingLevel($player->getId(), 'metal_yield_booster'));
+    }
+
+    public function test_lithium_conversion_discount_reduces_input_cost_without_cutting_output(): void
+    {
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        $this->planetService->setObjectLevel(38, 1); // 220 Lithium/h base rate
+        $this->planetService->addResources(new Resources(5000, 0, 0, 0));
+
+        // Grant artifact_collector Lv.200 (10% conversion cost discount)
+        OrionControlBuilding::updateOrCreate(
+            ['user_id' => $player->getId(), 'building_key' => 'artifact_collector'],
+            ['level' => 200]
+        );
+        ControlCenterService::clearCache();
+
+        $now = Date::now()->copy()->addMinutes(5);
+        $this->travelTo($now);
+        $this->planetService->update();
+
+        $res = $this->postJson(route('projectorion.converter.update'), [
+            '_token' => csrf_token(),
+            'planet_id' => $this->planetService->getPlanetId(),
+            'conversion_resource' => 'metal',
+            'conversion_rate_percent' => 100,
+        ]);
+        $res->assertOk();
+
+        $this->planetService->reloadPlanet();
+        $metalBefore = $this->planetService->metal()->get();
+        $hourlyMetalProd = $this->planetService->getMetalProductionPerHour();
+        $lithiumBefore = app(LithiumService::class)->getLithiumBalance($player->getId());
+
+        $this->travelTo($now->copy()->addHour());
+        $this->planetService->update();
+
+        $lithiumAfter = app(LithiumService::class)->getLithiumBalance($player->getId());
+        // Must still credit the full 220 Lithium/h even with the conversion cost discount active
+        $this->assertEqualsWithDelta($lithiumBefore + 220.0, $lithiumAfter, 1.0);
+        // Expected metal spent for 220 Lithium at discounted ratio: 220 * 3 * (1 - discount) < 660
+        $discount = app(ControlCenterService::class)->getBuildingBonus($player->getId(), 'artifact_collector');
+        $this->assertGreaterThan(0.0, $discount);
+        $expectedSpent = 220.0 * 3.0 * max(0.50, 1.0 - $discount);
+        $actualSpent = ($metalBefore + $hourlyMetalProd) - $this->planetService->metal()->get();
+        $this->assertEqualsWithDelta($expectedSpent, $actualSpent, 5.0);
+        $this->assertLessThan(660.0, $actualSpent);
     }
 }

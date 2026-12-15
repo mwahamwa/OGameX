@@ -321,7 +321,8 @@ class LithiumService
         }
 
         $desiredLithium = $hourlyLithium * ($secondsElapsed / 3600.0);
-        $requiredSource = $desiredLithium * $ratio * max(0.50, 1.0 - $conversionDiscount);
+        $effectiveRatio = $ratio * max(0.50, 1.0 - $conversionDiscount);
+        $requiredSource = $desiredLithium * $effectiveRatio;
         if ($requiredSource <= 0) {
             return 0.0;
         }
@@ -370,7 +371,7 @@ class LithiumService
             return 0.0;
         }
 
-        $actualLithium = $actualSourceUsed / $ratio;
+        $actualLithium = $actualSourceUsed / $effectiveRatio;
         $this->creditLithium($userId, $actualLithium);
 
         return $actualLithium;

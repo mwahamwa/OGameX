@@ -679,4 +679,51 @@ class ResourceProductionTest extends UnitTestCase
         $this->assertEquals($fusionNominal->deuterium->get(), $fusionActual->deuterium->get(), 'Fusion reactor deuterium consumption must not be reduced by production factor');
         $this->assertLessThan(0, $fusionActual->deuterium->get(), 'Fusion reactor deuterium consumption must be negative');
     }
+
+    /**
+     * Test that fusion plant energy stays active at 0 stored deuterium whenever
+     * deuterium synthesizer production >= fusion consumption (net deuterium >= 0),
+     * and only shuts down when net deuterium production is negative.
+     */
+    public function testFusionPlantZeroStorageUsesNetDeuteriumProduction(): void
+    {
+        $settingsService = resolve(SettingsService::class);
+        $settingsService->set('economy_speed', 1);
+
+        $this->createAndSetUserTechModel([
+            'energy_technology' => 5,
+            'plasma_technology' => 0,
+        ]);
+
+        // Fusion Lv.1 consumes ~11 deut/h and produces ~44 energy;
+        // Deut Synth Lv.1 at temp_max=67 produces ~13 deut/h (F < S < 2F).
+        // With deuterium=0, net deut >= 0 so fusion plant MUST keep producing energy.
+        $this->createAndSetPlanetModel([
+            'planet' => 5,
+            'deuterium_synthesizer' => 1,
+            'deuterium_synthesizer_percent' => 10,
+            'fusion_plant' => 1,
+            'fusion_plant_percent' => 10,
+            'deuterium' => 0,
+            'temp_min' => 27,
+            'temp_max' => 67,
+        ]);
+
+        $this->assertGreaterThan(0, $this->planetService->energyProduction()->get(), 'Fusion plant should keep producing energy when deut synth covers its consumption');
+
+        // Fusion Lv.5 consumes ~81 deut/h while Deut Synth Lv.1 only produces ~13 deut/h (net < 0).
+        // With deuterium=0, fusion energy must drop to 0.
+        $this->createAndSetPlanetModel([
+            'planet' => 5,
+            'deuterium_synthesizer' => 1,
+            'deuterium_synthesizer_percent' => 10,
+            'fusion_plant' => 5,
+            'fusion_plant_percent' => 10,
+            'deuterium' => 0,
+            'temp_min' => 27,
+            'temp_max' => 67,
+        ]);
+
+        $this->assertEquals(0, $this->planetService->energyProduction()->get(), 'Fusion plant should shut down at 0 stored deut when consumption exceeds production');
+    }
 }

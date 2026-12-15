@@ -393,4 +393,42 @@ class BotAcsAttackTest extends IsolatedAccountTestCase
         $this->assertSame(0, FleetMission::where('user_id', $this->currentUserId)->count());
         $this->assertSame($unionsBefore, FleetUnion::count());
     }
+
+    /**
+     * Regression: inviting allied bots into an ACS union must NOT mutate the
+     * container-bound initiator PlayerService instance in-place.
+     */
+    public function testInviteAllyBotsDoesNotMutateInitiatorPlayerService(): void
+    {
+        $this->createEspionageReport(metal: 600000, crystal: 400000, deut: 150000, defenseUnits: 200);
+
+        $this->planetAddUnit('battle_ship', 10);
+        $this->planetAddUnit('large_cargo', 5);
+        $this->planetAddResources(new Resources(0, 0, 200000, 0));
+
+        // Create an allied bot in the same alliance BEFORE calling coordinateAcsAttacks
+        $allyUser = User::withoutEvents(fn (): User => User::factory()->create([
+            'username' => 'AllyIsoBot_' . rand(1000, 9999),
+            'is_bot' => true,
+            'alliance_id' => $this->sharedAlliance->id,
+        ]));
+        AllianceMember::create([
+            'alliance_id' => $this->sharedAlliance->id,
+            'user_id' => $allyUser->id,
+            'rank_id' => null,
+            'joined_at' => now(),
+        ]);
+        resolve(InitialUserDataService::class)->createFor($allyUser);
+
+        /** @var PlayerService $initiatorService */
+        $initiatorService = app(PlayerService::class);
+        $initiatorService->load($this->currentUserId);
+        // Bind initiator in container (as happens during a request/worker turn)
+        app()->instance(PlayerService::class, $initiatorService);
+
+        $botAcsService = app(BotAcsService::class);
+        $botAcsService->coordinateAcsAttacks($initiatorService, BotTurnService::PROFILE_RAIDER);
+
+        $this->assertSame($this->currentUserId, $initiatorService->getId(), 'Initiator PlayerService must keep its own user ID after inviting allies');
+    }
 }
