@@ -89,6 +89,9 @@
             var reportTitleHtml = $('<span>').text(@json(__('t_ingame.chat.report_message'))).html();
 
             function appendMessage(id, senderName, text, date, isOwn) {
+                if (id && $chatList.find('li[data-chat-id="' + id + '"]').length > 0) {
+                    return;
+                }
                 var reportBtn = (!isOwn && id)
                     ? '<a href="javascript:void(0);" class="fright chat_report_btn tooltip" data-tooltip-title="' + reportTitleHtml + '" title="' + reportTitleHtml + '" style="margin-right: 4px;"><span class="icon icon_warning"></span></a>'
                     : '';
@@ -155,7 +158,7 @@
                 }
             });
 
-            // Poll for new messages every 5 seconds
+            // Poll for new messages only as fallback when Reverb realtime is disconnected
             function getLatestChatId() {
                 var ids = $chatList.find('li[data-chat-id]').map(function() {
                     return parseInt($(this).data('chat-id'), 10);
@@ -163,7 +166,7 @@
                 return ids.length ? Math.max.apply(null, ids) : 0;
             }
 
-            setInterval(function() {
+            function pollPlayerHistory() {
                 $.ajax({
                     url: '{{ route("chat.history") }}',
                     type: 'POST',
@@ -187,6 +190,26 @@
                         }
                     }
                 });
+            }
+
+            if (window.ogame && window.ogame.chat && typeof window.ogame.chat.addMessageListener === 'function') {
+                window.ogame.chat.addMessageListener(function(event) {
+                    if (!event.associationId && Number(event.senderId) === chatPlayerId) {
+                        appendMessage(event.id, event.senderName || '', event.text || '', event.date || 0, false);
+                    }
+                });
+                window.ogame.chat.addConnectionListener(function(isConnected) {
+                    if (isConnected) {
+                        pollPlayerHistory();
+                    }
+                });
+            }
+
+            setInterval(function() {
+                if (window.ogame && window.ogame.chat && window.ogame.chat.connected) {
+                    return;
+                }
+                pollPlayerHistory();
             }, 5000);
         });
         </script>
@@ -266,6 +289,9 @@
             var reportTitleHtml = $('<span>').text(@json(__('t_ingame.chat.report_message'))).html();
 
             function appendMessage(id, senderName, text, date, isOwn) {
+                if (id && $chatList.find('li[data-chat-id="' + id + '"]').length > 0) {
+                    return;
+                }
                 var reportBtn = (!isOwn && id)
                     ? '<a href="javascript:void(0);" class="fright chat_report_btn tooltip" data-tooltip-title="' + reportTitleHtml + '" title="' + reportTitleHtml + '" style="margin-right: 4px;"><span class="icon icon_warning"></span></a>'
                     : '';
@@ -330,7 +356,7 @@
                 }
             });
 
-            // Poll for new messages every 5 seconds
+            // Poll for new alliance messages only as fallback when Reverb realtime is disconnected
             function getLatestChatId() {
                 var ids = $chatList.find('li[data-chat-id]').map(function() {
                     return parseInt($(this).data('chat-id'), 10);
@@ -338,7 +364,7 @@
                 return ids.length ? Math.max.apply(null, ids) : 0;
             }
 
-            setInterval(function() {
+            function pollAllianceHistory() {
                 $.ajax({
                     url: '{{ route("chat.history") }}',
                     type: 'POST',
@@ -361,6 +387,26 @@
                         }
                     }
                 });
+            }
+
+            if (window.ogame && window.ogame.chat && typeof window.ogame.chat.addMessageListener === 'function') {
+                window.ogame.chat.addMessageListener(function(event) {
+                    if (Number(event.associationId) === chatAllianceId) {
+                        appendMessage(event.id, event.senderName || '', event.text || '', event.date || 0, Number(event.senderId) === currentUserId);
+                    }
+                });
+                window.ogame.chat.addConnectionListener(function(isConnected) {
+                    if (isConnected) {
+                        pollAllianceHistory();
+                    }
+                });
+            }
+
+            setInterval(function() {
+                if (window.ogame && window.ogame.chat && window.ogame.chat.connected) {
+                    return;
+                }
+                pollAllianceHistory();
             }, 5000);
         });
         </script>

@@ -7,6 +7,11 @@ ogame.chat = {
     },
     connected: false,
     connecting: false,
+    channelsSubscribed: false,
+    retryTimer: null,
+    retryDelayMs: 5000,
+    messageListeners: [],
+    connectionListeners: [],
     playerId: null,
     associationId: null,
     data: { association: {} },
@@ -14,9 +19,34 @@ ogame.chat = {
     playerList: null,
     isLoadingPlayerList: false,
     playerListSelector: new Array,
+    addMessageListener: function (fn) {
+        if (typeof fn === 'function') {
+            ogame.chat.messageListeners.push(fn);
+        }
+    },
+    addConnectionListener: function (fn) {
+        if (typeof fn === 'function') {
+            ogame.chat.connectionListeners.push(fn);
+        }
+    },
+    onConnectionStateChange: function (isConnected) {
+        if (isConnected) {
+            ogame.chat.retryDelayMs = 5000;
+            if (ogame.chat.retryTimer) {
+                clearTimeout(ogame.chat.retryTimer);
+                ogame.chat.retryTimer = null;
+            }
+        }
+        for (var i = 0; i < ogame.chat.connectionListeners.length; i++) {
+            try {
+                ogame.chat.connectionListeners[i](isConnected);
+            } catch (err) {
+            }
+        }
+    },
     initConnection: function () {
         var c = ogame.chat;
-        if (c.connecting || c.connected || c.isMobile || !c.playerId) {
+        if (c.connecting || c.connected || !c.playerId) {
             return;
         }
         c.connecting = true;
@@ -26,24 +56,37 @@ ogame.chat = {
                 return;
             }
 
-            // Subscribe to user's private channel for direct messages
-            window.Echo.private('chat.user.' + c.playerId)
-                .listen('ChatMessageSent', function (e) {
-                    c.messageReceived(e);
-                });
-
-            // If user has alliance, subscribe to alliance channel
-            if (c.associationId) {
-                window.Echo.private('chat.alliance.' + c.associationId)
+            if (!c.channelsSubscribed) {
+                // Subscribe to user's private channel for direct messages
+                window.Echo.private('chat.user.' + c.playerId)
                     .listen('ChatMessageSent', function (e) {
                         c.messageReceived(e);
                     });
+
+                // If user has alliance, subscribe to alliance channel
+                if (c.associationId) {
+                    window.Echo.private('chat.alliance.' + c.associationId)
+                        .listen('ChatMessageSent', function (e) {
+                            c.messageReceived(e);
+                        });
+                }
+                c.channelsSubscribed = true;
+            } else if (window.Echo.connector && window.Echo.connector.pusher && typeof window.Echo.connector.pusher.connect === 'function') {
+                var state = window.Echo.connector.pusher.connection && window.Echo.connector.pusher.connection.state;
+                if (state && state !== 'connected' && state !== 'connecting') {
+                    window.Echo.connector.pusher.connect();
+                }
             }
 
-            c.connecting = false;
-            c.connected = true;
+            var pusherState = window.Echo.connector && window.Echo.connector.pusher && window.Echo.connector.pusher.connection
+                ? window.Echo.connector.pusher.connection.state
+                : 'connected';
+            c.connecting = pusherState === 'connecting';
+            c.connected = pusherState === 'connected';
         } catch (d) {
             c.connecting = false;
+            c.connected = false;
+            c.retryConnection();
         }
     },
     initialize: function () {
@@ -155,9 +198,15 @@ ogame.chat = {
     },
     retryConnection: function () {
         var b = ogame.chat;
-        setTimeout(function () {
-            b.initConnection()
-        }, 5000)
+        if (b.connected || b.retryTimer) {
+            return;
+        }
+        var delay = b.retryDelayMs || 5000;
+        b.retryDelayMs = Math.min(30000, Math.round(delay * 1.5));
+        b.retryTimer = setTimeout(function () {
+            b.retryTimer = null;
+            b.initConnection();
+        }, delay);
     },
     sendMessage: function (u, r, n, m) {
         var o = ogame.chat;
@@ -230,6 +279,12 @@ ogame.chat = {
     },
     messageReceived: function (h) {
         var g = ogame.chat;
+        for (var li = 0; li < g.messageListeners.length; li++) {
+            try {
+                g.messageListeners[li](h);
+            } catch (err) {
+            }
+        }
         if (typeof h.refAuthor !== "undefined" && typeof h.refText !== "undefined") {
             $refData = { author: h.refAuthor, text: h.refText }
         } else {

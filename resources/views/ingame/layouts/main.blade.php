@@ -1114,15 +1114,20 @@
                 var miniFleetLink = "{{ route('fleet.dispatch.sendminifleet') }}";
                 var ogameUrl = window.location.origin;
                 var startpageUrl = window.location.origin;
-                // Laravel Reverb / Echo configuration for real-time chat
-                var reverbAppKey = "{{ env('REVERB_APP_KEY', '') }}";
-                var reverbHost = "{{ env('REVERB_HOST', 'localhost') }}";
-                var reverbPort = "{{ env('REVERB_PORT', '8080') }}";
-                var reverbScheme = "{{ env('REVERB_SCHEME', 'http') }}";
+                // Laravel Reverb / Echo configuration for real-time chat (config()-backed for config:cache safety)
                 @php
                     use Illuminate\Support\Facades\Vite;
+                    $reverbEnabled = config('broadcasting.default') === 'reverb' && !empty(config('reverb.apps.apps.0.key'));
+                    $reverbAppKey = $reverbEnabled ? (string) config('reverb.apps.apps.0.key', '') : '';
+                    $reverbHost = (string) (config('reverb.apps.apps.0.options.host') ?: '');
+                    $reverbPort = (string) (config('reverb.apps.apps.0.options.port') ?: '8090');
+                    $reverbScheme = (string) (config('reverb.apps.apps.0.options.scheme') ?: 'http');
                     $realtimeJsUrl = rescue(fn () => Vite::asset('resources/js/realtime.js'), '/resources/js/realtime.js', false);
                 @endphp
+                var reverbAppKey = @json($reverbAppKey);
+                var reverbHost = @json($reverbHost);
+                var reverbPort = @json($reverbPort);
+                var reverbScheme = @json($reverbScheme);
                 var realtimeJsUrl = @json($realtimeJsUrl);
                 if (reverbAppKey) {
                     var loadRealtimeBundle = function () {

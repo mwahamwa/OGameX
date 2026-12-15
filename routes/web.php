@@ -63,7 +63,7 @@ use OGame\Http\Controllers\TwoFactorAuthenticationController;
 |
 */
 
-Route::redirect('/', '/overview', 301);
+Route::permanentRedirect('/', '/overview');
 
 // Language switcher — accessible to both guests and authenticated users.
 Route::get('/lang/{lang}', [LanguageController::class, 'switchLang'])->name('language.switch');
@@ -283,12 +283,12 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
 
     // Chat
     Route::get('/chat', [ChatController::class, 'index'])->name('chat.index');
-    Route::post('/chat/send', [ChatController::class, 'sendMessage'])->name('chat.send');
-    Route::post('/chat/history', [ChatController::class, 'getHistory'])->name('chat.history');
-    Route::post('/chat/more', [ChatController::class, 'loadMore'])->name('chat.more');
-    Route::post('/chat/read', [ChatController::class, 'markRead'])->name('chat.read');
-    Route::post('/chat/visibility', [ChatController::class, 'toggleVisibility'])->name('chat.visibility');
-    Route::post('/chat/report', [ChatController::class, 'reportMessage'])->name('chat.report');
+    Route::post('/chat/send', [ChatController::class, 'sendMessage'])->middleware('throttle:20,1')->name('chat.send');
+    Route::post('/chat/history', [ChatController::class, 'getHistory'])->middleware('throttle:60,1')->name('chat.history');
+    Route::post('/chat/more', [ChatController::class, 'loadMore'])->middleware('throttle:60,1')->name('chat.more');
+    Route::post('/chat/read', [ChatController::class, 'markRead'])->middleware('throttle:60,1')->name('chat.read');
+    Route::post('/chat/visibility', [ChatController::class, 'toggleVisibility'])->middleware('throttle:60,1')->name('chat.visibility');
+    Route::post('/chat/report', [ChatController::class, 'reportMessage'])->middleware('throttle:10,1')->name('chat.report');
 
     Route::get('/buddies', [BuddiesController::class, 'index'])->name('buddies.index');
     Route::post('/buddies', [BuddiesController::class, 'post'])->name('buddies.post');

@@ -21,15 +21,47 @@
         return;
     }
 
+    var resolvedHost = (typeof reverbHost !== 'undefined' && reverbHost) ? reverbHost : window.location.hostname;
+    var resolvedPort = (typeof reverbPort !== 'undefined' && reverbPort) ? Number(reverbPort) : (window.location.protocol === 'https:' ? 443 : 8090);
+    var resolvedScheme = (typeof reverbScheme !== 'undefined' && reverbScheme) ? reverbScheme : (window.location.protocol === 'https:' ? 'https' : 'http');
+
     window.Echo = new EchoConstructor({
         broadcaster: 'reverb',
         key: reverbAppKey,
-        wsHost: reverbHost,
-        wsPort: reverbPort,
-        wssPort: reverbPort,
-        forceTLS: reverbScheme === 'https',
+        wsHost: resolvedHost,
+        wsPort: resolvedPort,
+        wssPort: resolvedPort,
+        forceTLS: resolvedScheme === 'https',
         enabledTransports: ['ws', 'wss'],
     });
+
+    var pusherConn = window.Echo.connector && window.Echo.connector.pusher && window.Echo.connector.pusher.connection;
+    if (pusherConn && typeof pusherConn.bind === 'function') {
+        pusherConn.bind('connected', function () {
+            if (window.ogame && window.ogame.chat) {
+                window.ogame.chat.connected = true;
+                window.ogame.chat.connecting = false;
+                if (typeof window.ogame.chat.onConnectionStateChange === 'function') {
+                    window.ogame.chat.onConnectionStateChange(true);
+                }
+            }
+        });
+        var handleDisconnect = function () {
+            if (window.ogame && window.ogame.chat) {
+                window.ogame.chat.connected = false;
+                window.ogame.chat.connecting = false;
+                if (typeof window.ogame.chat.onConnectionStateChange === 'function') {
+                    window.ogame.chat.onConnectionStateChange(false);
+                }
+                if (typeof window.ogame.chat.retryConnection === 'function') {
+                    window.ogame.chat.retryConnection();
+                }
+            }
+        };
+        pusherConn.bind('disconnected', handleDisconnect);
+        pusherConn.bind('unavailable', handleDisconnect);
+        pusherConn.bind('failed', handleDisconnect);
+    }
 
     if (typeof window.ogame !== 'undefined' && window.ogame.chat && typeof window.ogame.chat.initConnection === 'function') {
         window.ogame.chat.initConnection();

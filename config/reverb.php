@@ -82,7 +82,47 @@ return [
                     'scheme' => env('REVERB_SCHEME', 'https'),
                     'useTLS' => env('REVERB_SCHEME', 'https') === 'https',
                 ],
-                'allowed_origins' => ['*'],
+                'allowed_origins' => (static function (): array {
+                    $configured = trim((string) env('REVERB_ALLOWED_ORIGINS', ''));
+                    if ($configured !== '') {
+                        $origins = array_values(array_unique(array_filter(array_map(static function (string $entry): string {
+                            $entry = trim($entry);
+                            if ($entry === '' || $entry === '*') {
+                                return $entry;
+                            }
+                            if (str_contains($entry, '://')) {
+                                $parsedHost = parse_url($entry, PHP_URL_HOST);
+
+                                return is_string($parsedHost) ? $parsedHost : '';
+                            }
+
+                            return preg_replace('/:\d+$/', '', $entry) ?? $entry;
+                        }, explode(',', $configured)))));
+
+                        if ($origins !== []) {
+                            return $origins;
+                        }
+                    }
+
+                    $appHost = parse_url((string) env('APP_URL', 'http://localhost'), PHP_URL_HOST);
+                    $reverbHost = trim((string) env('REVERB_HOST', ''));
+                    $defaults = [];
+                    if (is_string($appHost) && $appHost !== '') {
+                        $defaults[] = $appHost;
+                    }
+                    if ($reverbHost !== '') {
+                        $defaults[] = str_contains($reverbHost, '://')
+                            ? ((string) (parse_url($reverbHost, PHP_URL_HOST) ?: ''))
+                            : (preg_replace('/:\d+$/', '', $reverbHost) ?? $reverbHost);
+                    }
+                    if (in_array('localhost', $defaults, true) && !in_array('127.0.0.1', $defaults, true)) {
+                        $defaults[] = '127.0.0.1';
+                    }
+
+                    $defaults = array_values(array_unique(array_filter($defaults)));
+
+                    return $defaults !== [] ? $defaults : ['localhost', '127.0.0.1'];
+                })(),
                 'ping_interval' => env('REVERB_APP_PING_INTERVAL', 60),
                 'activity_timeout' => env('REVERB_APP_ACTIVITY_TIMEOUT', 30),
                 'max_connections' => env('REVERB_APP_MAX_CONNECTIONS'),

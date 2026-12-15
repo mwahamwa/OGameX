@@ -647,7 +647,7 @@ class ChatTest extends IsolatedAccountTestCase
         // Chat page renders report icon for incoming messages
         $chatPageResponse = $this->get(route('chat.index', ['playerId' => $sender->id]));
         $chatPageResponse->assertStatus(200);
-        $chatPageResponse->assertSee('chat_report_btn', false);
+        $chatPageResponse->assertSeeHtml('chat_report_btn');
 
         // First report succeeds
         $reportResponse = $this->post(route('chat.report'), [
@@ -688,5 +688,66 @@ class ChatTest extends IsolatedAccountTestCase
         $remainingReports = json_decode((string) $settingsService->get('reported_chat_messages', '[]'), true);
         $this->assertIsArray($remainingReports);
         $this->assertCount(0, $remainingReports);
+    }
+
+    /**
+     * Issue #1645: Reverb frontend variables come from cached config(), not raw env().
+     */
+    public function testReverbFrontendConfigUsesCachedConfigNotEnv(): void
+    {
+        config([
+            'broadcasting.default' => 'reverb',
+            'reverb.apps.apps.0.key' => 'cached-reverb-key-1645',
+            'reverb.apps.apps.0.options.host' => 'reverb.ogamex.test',
+            'reverb.apps.apps.0.options.port' => 8090,
+            'reverb.apps.apps.0.options.scheme' => 'https',
+        ]);
+
+        $response = $this->get('/chat');
+        $response->assertStatus(200);
+        $response->assertSeeHtml('var reverbAppKey = "cached-reverb-key-1645";');
+        $response->assertSeeHtml('var reverbHost = "reverb.ogamex.test";');
+        $response->assertSeeHtml('var reverbScheme = "https";');
+
+        // When broadcaster is not reverb, realtime key is suppressed cleanly
+        config(['broadcasting.default' => 'log']);
+        $disabledResponse = $this->get('/chat');
+        $disabledResponse->assertStatus(200);
+        $disabledResponse->assertSeeHtml('var reverbAppKey = "";');
+    }
+
+    /**
+     * Issue #1649: Reverb allowed_origins does not default to wildcard '*'.
+     */
+    public function testReverbAllowedOriginsDoesNotDefaultToWildcard(): void
+    {
+        $origins = config('reverb.apps.apps.0.allowed_origins');
+        $this->assertIsArray($origins);
+        $this->assertNotEmpty($origins);
+        $this->assertNotContains('*', $origins);
+    }
+
+    /**
+     * Issue #1647: Chat send endpoint enforces rate limiting (20 requests per minute).
+     */
+    public function testChatSendEndpointIsRateLimited(): void
+    {
+        $otherUser = User::factory()->create();
+
+        for ($i = 0; $i < 20; $i++) {
+            $response = $this->post('/chat/send', [
+                'mode' => 1,
+                'playerId' => $otherUser->id,
+                'text' => 'Rate limit test #' . $i,
+            ]);
+            $response->assertStatus(200);
+        }
+
+        $throttled = $this->post('/chat/send', [
+            'mode' => 1,
+            'playerId' => $otherUser->id,
+            'text' => 'Rate limit overflow',
+        ]);
+        $throttled->assertStatus(429);
     }
 }

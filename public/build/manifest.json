@@ -18,7 +18,7 @@
     "isEntry": true
   },
   "resources/js/ingame.js": {
-    "file": "assets/ingame-a131b606.js",
+    "file": "assets/ingame-9cc02127.js",
     "src": "resources/js/ingame.js",
     "isEntry": true
   },
@@ -33,7 +33,7 @@
     "isEntry": true
   },
   "resources/js/realtime.js": {
-    "file": "assets/realtime-ffbbbf69.js",
+    "file": "assets/realtime-1d7315a0.js",
     "src": "resources/js/realtime.js",
     "isEntry": true
   }
