@@ -7,6 +7,7 @@ use Modules\DailyTasks\Services\DailyTaskService;
 use Modules\GalacticEvents\Services\GalacticEventService;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
+use OGame\Models\DarkMatterTransaction;
 use OGame\Models\Resources;
 use OGame\Models\User;
 use OGame\Services\BuildingQueueService;
@@ -173,5 +174,31 @@ class DailyTasksAndGalacticEventsTest extends IsolatedAccountTestCase
         $galacticEventService->setEvent(GalacticEventService::EVENT_MOONSHOT_BOOST, false);
 
         $this->assertFalse($galacticEventService->isEventActive(GalacticEventService::EVENT_DEBRIS_BOOST));
+    }
+
+    /**
+     * Regression: Daily Tasks milestone claims are atomic, idempotent, and record DM transactions.
+     */
+    public function testClaimMilestoneIsIdempotentAndRecordsDarkMatterTransaction(): void
+    {
+        $user = User::findOrFail($this->currentUserId);
+        $dailyTaskService = app(DailyTaskService::class);
+        $dailyTaskService->ensureDailyTasksInitialized($user);
+
+        $user->daily_tasks_points = 500;
+        $user->daily_tasks_claimed_milestones = [];
+        $user->save();
+
+        $dmBefore = $user->dark_matter;
+        $txBefore = DarkMatterTransaction::where('user_id', $user->id)->count();
+
+        $first = $dailyTaskService->claimMilestone($user, 1, $this->planetService);
+        $second = $dailyTaskService->claimMilestone($user, 1, $this->planetService);
+
+        $this->assertTrue($first['success']);
+        $this->assertFalse($second['success']);
+        $user->refresh();
+        $this->assertSame($dmBefore + 500, $user->dark_matter);
+        $this->assertSame($txBefore + 1, DarkMatterTransaction::where('user_id', $user->id)->count());
     }
 }

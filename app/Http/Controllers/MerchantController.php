@@ -216,7 +216,7 @@ class MerchantController extends OGameController
             // Get current planet (resources will be deducted from current planet)
             $planet = $player->planets->current();
 
-            // Execute the trade
+            // Execute the trade (MerchantService atomically consumes the one-time merchant on success)
             $result = MerchantService::executeTrade(
                 $player,
                 $planet,
@@ -224,11 +224,6 @@ class MerchantController extends OGameController
                 $sanitizedReceiveResources,
                 $giveAmount
             );
-
-            if ($result['success']) {
-                // Remove the active merchant from cache (one-time trade only)
-                cache()->forget('active_merchant_' . $player->getId());
-            }
 
             return response()->json($result);
         } catch (Exception $e) {

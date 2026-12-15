@@ -9,6 +9,7 @@ use Modules\ProjectOrion\Models\OrionAnomaly;
 use Modules\ProjectOrion\Models\OrionGroup;
 use Modules\ProjectOrion\Models\OrionGroupMember;
 use OGame\Factories\PlanetServiceFactory;
+use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
@@ -255,16 +256,13 @@ class OrionGroupService
             // Refund previous committed ships before replacing staging pool from current planet
             $this->refundMemberShips($member);
 
+            $shipCollection = new UnitCollection();
             foreach ($cleanShips as $machineName => $amount) {
-                if ($planet->getObjectAmount($machineName) < $amount) {
-                    throw new RuntimeException(__('projectorion::t_orion.errors.not_enough_ships'));
-                }
+                $shipCollection->addUnit(ObjectService::getUnitObjectByMachineName($machineName), $amount);
             }
-
-            foreach ($cleanShips as $machineName => $amount) {
-                $planet->removeUnit($machineName, $amount, false);
+            if (!$planet->removeUnitsAtomic($shipCollection)) {
+                throw new RuntimeException(__('projectorion::t_orion.errors.not_enough_ships'));
             }
-            $planet->save();
 
             $member->planet_id = $planet->getPlanetId();
             $member->committed_ships = $cleanShips;

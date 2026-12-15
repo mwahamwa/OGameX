@@ -186,7 +186,8 @@ class MoonDestructionMission extends GameMission
                 $defendMission = FleetMission::find($fleetResult->fleetMissionId);
                 if ($defendMission) {
                     if ($fleetResult->completelyDestroyed) {
-                        // Fleet was completely destroyed - no return mission
+                        // Fleet was completely destroyed - zero ships/cargo and mark processed
+                        $this->fleetMissionService->zeroMissionCargoAndUnits($defendMission);
                         $defendMission->processed = 1;
                         $defendMission->save();
 

@@ -403,16 +403,10 @@ class OrionAnomalyService
                 }
             }
 
-            foreach ($cleanShips as $machineName => $amount) {
-                if ($planet->getObjectAmount($machineName) < $amount) {
-                    throw new RuntimeException(__('projectorion::t_orion.errors.not_enough_ships'));
-                }
+            $shipCollection = $this->arrayToUnitCollection($cleanShips);
+            if (!$planet->removeUnitsAtomic($shipCollection)) {
+                throw new RuntimeException(__('projectorion::t_orion.errors.not_enough_ships'));
             }
-
-            foreach ($cleanShips as $machineName => $amount) {
-                $planet->removeUnit($machineName, $amount, false);
-            }
-            $planet->save();
 
             if ($useGroup) {
                 $activeGroup = $this->groupService->getActiveGroupForUser($userId);
@@ -477,23 +471,16 @@ class OrionAnomalyService
                 throw new RuntimeException(__('projectorion::t_orion.errors.cannot_intercept_own'));
             }
 
-            foreach ($cleanShips as $machineName => $amount) {
-                if ($planet->getObjectAmount($machineName) < $amount) {
-                    throw new RuntimeException(__('projectorion::t_orion.errors.not_enough_ships'));
-                }
+            $interceptorUnitCol = $this->arrayToUnitCollection($cleanShips);
+            if (!$planet->removeUnitsAtomic($interceptorUnitCol)) {
+                throw new RuntimeException(__('projectorion::t_orion.errors.not_enough_ships'));
             }
-
-            foreach ($cleanShips as $machineName => $amount) {
-                $planet->removeUnit($machineName, $amount, false);
-            }
-            $planet->save();
 
             $holderPlayer = $this->playerServiceFactory->make($anomaly->active_user_id, true);
             $holderPlanet = $anomaly->active_planet_id !== null
                 ? ($this->planetServiceFactory->make($anomaly->active_planet_id, true) ?? $planet)
                 : $planet;
 
-            $interceptorUnitCol = $this->arrayToUnitCollection($cleanShips);
             $holderUnitCol = $this->arrayToUnitCollection($anomaly->active_fleet_ships ?? []);
 
             $attFleet = new AttackerFleet();

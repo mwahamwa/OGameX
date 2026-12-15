@@ -1317,6 +1317,70 @@ class FleetDispatchAcsDefendTest extends FleetDispatchTestCase
     }
 
     /**
+     * Regression: recalling a destroyed ACS Defend mission during its hold window must NEVER
+     * respawn ships, and calling cancelMission() twice must only spawn a single return mission.
+     */
+    public function testDestroyedAcsDefendAndDoubleRecallCannotDuplicateFleets(): void
+    {
+        $this->basicSetup();
+        $this->createBuddyPlayer();
+
+        $this->planetAddUnit('light_fighter', 10);
+        $this->planetAddUnit('small_cargo', 2);
+        $this->planetAddResources(new Resources(5000, 5000, 100000, 0));
+
+        $fleetMissionService = app(FleetMissionService::class);
+
+        // Case 1: Double recall creates only 1 return mission
+        $units1 = new UnitCollection();
+        $units1->addUnit(ObjectService::getUnitObjectByMachineName('light_fighter'), 5);
+        $mission1 = $fleetMissionService->createNewFromPlanet(
+            $this->planetService,
+            $this->getBuddyPlanet()->getPlanetCoordinates(),
+            PlanetType::Planet,
+            5,
+            $units1,
+            new Resources(0, 0, 0, 0),
+            10,
+            1
+        );
+
+        $fleetMissionService->cancelMission($mission1);
+        $fleetMissionService->cancelMission($mission1);
+        $this->assertSame(1, FleetMission::where('parent_id', $mission1->id)->count(), 'Double recall must only spawn 1 return mission');
+
+        // Case 2: Destroyed ACS Defend (processed=1) cannot be recalled during hold time
+        $units2 = new UnitCollection();
+        $units2->addUnit(ObjectService::getUnitObjectByMachineName('light_fighter'), 5);
+        $units2->addUnit(ObjectService::getUnitObjectByMachineName('small_cargo'), 2);
+        $mission2 = $fleetMissionService->createNewFromPlanet(
+            $this->planetService,
+            $this->getBuddyPlanet()->getPlanetCoordinates(),
+            PlanetType::Planet,
+            5,
+            $units2,
+            new Resources(1000, 500, 0, 0),
+            10,
+            1
+        );
+
+        $physicalArrivalTime = $mission2->time_arrival - $mission2->time_holding;
+        $travelDuration = $physicalArrivalTime - $mission2->time_departure;
+        $this->travel($travelDuration + 10)->seconds();
+
+        // Simulate complete destruction in battle during hold time
+        $fleetMissionService->zeroMissionCargoAndUnits($mission2);
+        $mission2->processed = 1;
+        $mission2->save();
+
+        $fleetMissionService->cancelMission($mission2);
+        $this->assertSame(0, FleetMission::where('parent_id', $mission2->id)->count(), 'Destroyed ACS Defend must never spawn a return mission');
+        $mission2->refresh();
+        $this->assertSame(0, (int) $mission2->light_fighter);
+        $this->assertSame(0, (int) $mission2->metal);
+    }
+
+    /**
      * Create a player that is neither buddy nor alliance member.
      *
      * @return User The non-affiliated user

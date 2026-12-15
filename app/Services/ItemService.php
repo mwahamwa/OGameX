@@ -652,20 +652,29 @@ class ItemService
         $itemType = $itemData['name_key'] ?? 'unknown';
         $tier = $itemData['tier_key'] ?? 'bronze';
 
-        $userItem = UserItem::firstOrNew([
-            'user_id' => $userId,
-            'item_ref' => $itemRef,
-        ]);
+        /** @var UserItem $userItem */
+        $userItem = DB::transaction(function () use ($userId, $itemRef, $amount, $itemType, $tier): UserItem {
+            $existing = UserItem::where('user_id', $userId)
+                ->where('item_ref', $itemRef)
+                ->lockForUpdate()
+                ->first();
 
-        if ($userItem->exists) {
-            $userItem->amount += $amount;
-        } else {
-            $userItem->item_type = $itemType;
-            $userItem->tier = $tier;
-            $userItem->amount = $amount;
-        }
+            if ($existing !== null) {
+                $existing->amount += $amount;
+                $existing->save();
+                return $existing;
+            }
 
-        $userItem->save();
+            $created = new UserItem();
+            $created->user_id = $userId;
+            $created->item_ref = $itemRef;
+            $created->item_type = $itemType;
+            $created->tier = $tier;
+            $created->amount = $amount;
+            $created->save();
+
+            return $created;
+        }, 5);
 
         return $userItem;
     }
@@ -937,14 +946,16 @@ class ItemService
         try {
             /** @var DarkMatterService $dmService */
             $dmService = app(DarkMatterService::class);
-            $dmService->debit(
-                $user,
-                $price,
-                DarkMatterTransactionType::RESOURCE_PURCHASE->value,
-                "Purchased item {$item['name_key']} ({$item['tier_key']}) for {$price} DM"
-            );
+            DB::transaction(function () use ($dmService, $user, $price, $item, $itemRef): void {
+                $dmService->debit(
+                    $user,
+                    $price,
+                    DarkMatterTransactionType::RESOURCE_PURCHASE->value,
+                    "Purchased item {$item['name_key']} ({$item['tier_key']}) for {$price} DM"
+                );
 
-            $this->addItemToUser($user->id, $itemRef, 1);
+                $this->addItemToUser($user->id, $itemRef, 1);
+            }, 5);
 
             return [
                 'success' => true,
@@ -977,336 +988,348 @@ class ItemService
         }
 
         $user = $player->getUser();
-        $userItem = UserItem::where('user_id', $user->id)
-            ->where('item_ref', $itemRef)
-            ->where('amount', '>', 0)
-            ->first();
 
-        if ($userItem === null) {
-            return [
-                'success' => false,
-                'message' => 'Vous ne possédez pas cet objet dans votre inventaire.',
-            ];
-        }
-
-        $seconds = $this->durationToSeconds($item['duration']);
-        $now = (int)Date::now()->timestamp;
-        $nameKey = $item['name_key'] ?? '';
-        $category = $item['category'] ?? '';
-
-        if ($nameKey === 'kraken' || str_contains($nameKey, 'kraken')) {
-            $queueItem = BuildingQueue::where('planet_id', $planet->getPlanetId())
-                ->where('processed', 0)
-                ->where('canceled', 0)
-                ->where('building', 1)
-                ->orderBy('id', 'asc')
+        /** @var array{success: bool, message: string} $result */
+        $result = DB::transaction(function () use ($player, $planet, $user, $item, $itemRef): array {
+            $userItem = UserItem::where('user_id', $user->id)
+                ->where('item_ref', $itemRef)
+                ->where('amount', '>', 0)
+                ->lockForUpdate()
                 ->first();
 
-            if ($queueItem === null) {
+            if ($userItem === null) {
                 return [
                     'success' => false,
-                    'message' => 'Aucune construction de bâtiment en cours sur cette planète.',
+                    'message' => 'Vous ne possédez pas cet objet dans votre inventaire.',
                 ];
             }
 
-            $originalTimeEnd = (int)$queueItem->time_end;
-            $newTimeEnd = max($now, $originalTimeEnd - $seconds);
-            $queueItem->time_end = $newTimeEnd;
-            $queueItem->save();
+            // Lock planet row for the duration of item activation so field/resource/queue updates are serialized.
+            Planet::where('id', $planet->getPlanetId())->lockForUpdate()->first();
+            $planet->reloadPlanet();
 
-            $diff = $originalTimeEnd - $newTimeEnd;
-            if ($diff > 0) {
-                BuildingQueue::where('planet_id', $planet->getPlanetId())
+            $seconds = $this->durationToSeconds($item['duration']);
+            $now = (int)Date::now()->timestamp;
+            $nameKey = $item['name_key'] ?? '';
+            $category = $item['category'] ?? '';
+            $customMessage = null;
+
+            if ($nameKey === 'kraken' || str_contains($nameKey, 'kraken')) {
+                $queueItem = BuildingQueue::where('planet_id', $planet->getPlanetId())
                     ->where('processed', 0)
                     ->where('canceled', 0)
-                    ->where('id', '>', $queueItem->id)
-                    ->update([
-                        'time_start' => DB::raw("GREATEST({$now}, time_start - {$diff})"),
-                        'time_end' => DB::raw("GREATEST({$now}, time_end - {$diff})"),
-                    ]);
-                BuildingQueueService::clearCache($planet->getPlanetId());
-            }
+                    ->where('building', 1)
+                    ->orderBy('id', 'asc')
+                    ->lockForUpdate()
+                    ->first();
 
-            $planet->updateBuildingQueue();
-        } elseif ($nameKey === 'detroid' || str_contains($nameKey, 'detroid')) {
-            $queueItem = UnitQueue::where('planet_id', $planet->getPlanetId())
-                ->where('processed', 0)
-                ->orderBy('id', 'asc')
-                ->first();
+                if ($queueItem === null) {
+                    return [
+                        'success' => false,
+                        'message' => 'Aucune construction de bâtiment en cours sur cette planète.',
+                    ];
+                }
 
-            if ($queueItem === null) {
-                return [
-                    'success' => false,
-                    'message' => 'Aucun vaisseau ou défense en cours de construction sur cette planète.',
-                ];
-            }
+                $originalTimeEnd = (int)$queueItem->time_end;
+                $newTimeEnd = max($now, $originalTimeEnd - $seconds);
+                $queueItem->time_end = $newTimeEnd;
+                $queueItem->save();
 
-            $originalTimeEnd = (int)$queueItem->time_end;
-            $newTimeEnd = max($now, $originalTimeEnd - $seconds);
-            $queueItem->time_end = $newTimeEnd;
-            $queueItem->save();
+                $diff = $originalTimeEnd - $newTimeEnd;
+                if ($diff > 0) {
+                    BuildingQueue::where('planet_id', $planet->getPlanetId())
+                        ->where('processed', 0)
+                        ->where('canceled', 0)
+                        ->where('id', '>', $queueItem->id)
+                        ->update([
+                            'time_start' => DB::raw("GREATEST({$now}, time_start - {$diff})"),
+                            'time_end' => DB::raw("GREATEST({$now}, time_end - {$diff})"),
+                        ]);
+                    BuildingQueueService::clearCache($planet->getPlanetId());
+                }
 
-            $diff = $originalTimeEnd - $newTimeEnd;
-            if ($diff > 0) {
-                UnitQueue::where('planet_id', $planet->getPlanetId())
+                $planet->updateBuildingQueue();
+            } elseif ($nameKey === 'detroid' || str_contains($nameKey, 'detroid')) {
+                $queueItem = UnitQueue::where('planet_id', $planet->getPlanetId())
                     ->where('processed', 0)
-                    ->where('id', '>', $queueItem->id)
-                    ->update([
-                        'time_start' => DB::raw("GREATEST({$now}, time_start - {$diff})"),
-                        'time_end' => DB::raw("GREATEST({$now}, time_end - {$diff})"),
-                    ]);
-                UnitQueueService::clearCache($planet->getPlanetId());
-            }
+                    ->orderBy('id', 'asc')
+                    ->lockForUpdate()
+                    ->first();
 
-            $planet->updateUnitQueue();
-        } elseif ($nameKey === 'newtron' || str_contains($nameKey, 'newtron')) {
-            $queueItem = ResearchQueue::query()
-                ->whereHas('planet', function ($q) use ($user) {
-                    $q->where('user_id', $user->id);
-                })
-                ->where('processed', 0)
-                ->where('canceled', 0)
-                ->where('building', 1)
-                ->orderBy('id', 'asc')
-                ->first();
+                if ($queueItem === null) {
+                    return [
+                        'success' => false,
+                        'message' => 'Aucun vaisseau ou défense en cours de construction sur cette planète.',
+                    ];
+                }
 
-            if ($queueItem === null) {
-                return [
-                    'success' => false,
-                    'message' => 'Aucune recherche en cours.',
-                ];
-            }
+                $originalTimeEnd = (int)$queueItem->time_end;
+                $newTimeEnd = max($now, $originalTimeEnd - $seconds);
+                $queueItem->time_end = $newTimeEnd;
+                $queueItem->save();
 
-            $originalTimeEnd = (int)$queueItem->time_end;
-            $newTimeEnd = max($now, $originalTimeEnd - $seconds);
-            $queueItem->time_end = $newTimeEnd;
-            $queueItem->save();
+                $diff = $originalTimeEnd - $newTimeEnd;
+                if ($diff > 0) {
+                    UnitQueue::where('planet_id', $planet->getPlanetId())
+                        ->where('processed', 0)
+                        ->where('id', '>', $queueItem->id)
+                        ->update([
+                            'time_start' => DB::raw("GREATEST({$now}, time_start - {$diff})"),
+                            'time_end' => DB::raw("GREATEST({$now}, time_end - {$diff})"),
+                        ]);
+                    UnitQueueService::clearCache($planet->getPlanetId());
+                }
 
-            $diff = $originalTimeEnd - $newTimeEnd;
-            if ($diff > 0) {
-                ResearchQueue::query()
+                $planet->updateUnitQueue();
+            } elseif ($nameKey === 'newtron' || str_contains($nameKey, 'newtron')) {
+                $queueItem = ResearchQueue::query()
                     ->whereHas('planet', function ($q) use ($user) {
                         $q->where('user_id', $user->id);
                     })
                     ->where('processed', 0)
                     ->where('canceled', 0)
-                    ->where('id', '>', $queueItem->id)
-                    ->update([
-                        'time_start' => DB::raw("GREATEST({$now}, time_start - {$diff})"),
-                        'time_end' => DB::raw("GREATEST({$now}, time_end - {$diff})"),
-                    ]);
-                ResearchQueueService::clearCache($user->id);
-            }
+                    ->where('building', 1)
+                    ->orderBy('id', 'asc')
+                    ->lockForUpdate()
+                    ->first();
 
-            $player->updateResearchQueue();
-        } elseif ($category === 'fields_planet' || $nameKey === 'fields_planet' || str_contains($nameKey, 'fields_planet') || ((str_contains($nameKey, 'plan') || str_contains($nameKey, 'planet')) && !str_contains($nameKey, 'moon') && !str_contains($nameKey, 'lunaire'))) {
-            if ($planet->isMoon()) {
-                return [
-                    'success' => false,
-                    'message' => 'L\'extension planétaire ne peut être activée que sur une planète.',
-                ];
-            }
-
-            $bonus = match ($item['tier_key'] ?? '') {
-                'platinum' => 20,
-                'gold' => 15,
-                'silver' => 9,
-                'bronze' => 4,
-                default => 4,
-            };
-
-            $planetModel = Planet::find($planet->getPlanetId());
-            if ($planetModel !== null) {
-                $planetModel->field_max += $bonus;
-                $planetModel->save();
-                $planet->reloadPlanet();
-            }
-        } elseif ($category === 'fields_moon' || $nameKey === 'fields_moon' || str_contains($nameKey, 'fields_moon') || (str_contains($nameKey, 'lunaire') || str_contains($nameKey, 'moon')) && !str_contains($nameKey, 'moons') && !str_contains($nameKey, 'm_o_o_n_s')) {
-            if (!$planet->isMoon()) {
-                return [
-                    'success' => false,
-                    'message' => 'L\'extension lunaire ne peut être activée que sur une lune.',
-                ];
-            }
-
-            $bonus = match ($item['tier_key'] ?? '') {
-                'platinum' => 8,
-                'gold' => 6,
-                'silver' => 4,
-                'bronze' => 2,
-                default => 2,
-            };
-
-            $planetModel = Planet::find($planet->getPlanetId());
-            if ($planetModel !== null) {
-                $planetModel->field_max += $bonus;
-                $planetModel->save();
-                $planet->reloadPlanet();
-            }
-        } elseif ($category === 'resources_metal' || str_starts_with($nameKey, 'pack_metal') || str_starts_with($nameKey, 'lot_de_m')) {
-            $storage = $planet->metalStorage()->get();
-            $current = $planet->metal()->get();
-            $toAdd = max(0, $storage - $current);
-            $planet->addResources(new Resources($toAdd, 0, 0, 0));
-        } elseif ($category === 'resources_crystal' || str_starts_with($nameKey, 'pack_crystal') || str_starts_with($nameKey, 'lot_de_c')) {
-            $storage = $planet->crystalStorage()->get();
-            $current = $planet->crystal()->get();
-            $toAdd = max(0, $storage - $current);
-            $planet->addResources(new Resources(0, $toAdd, 0, 0));
-        } elseif ($category === 'resources_deuterium' || str_starts_with($nameKey, 'pack_deuterium') || str_starts_with($nameKey, 'lot_de_d')) {
-            $storage = $planet->deuteriumStorage()->get();
-            $current = $planet->deuterium()->get();
-            $toAdd = max(0, $storage - $current);
-            $planet->addResources(new Resources(0, 0, $toAdd, 0));
-        } elseif ($category === 'resources_full' || str_starts_with($nameKey, 'pack_full') || str_starts_with($nameKey, 'lot_de_ressources')) {
-            $toAddMetal = max(0, $planet->metalStorage()->get() - $planet->metal()->get());
-            $toAddCrystal = max(0, $planet->crystalStorage()->get() - $planet->crystal()->get());
-            $toAddDeut = max(0, $planet->deuteriumStorage()->get() - $planet->deuterium()->get());
-            $planet->addResources(new Resources($toAddMetal, $toAddCrystal, $toAddDeut, 0));
-        } elseif (str_contains($nameKey, 'booster') || str_starts_with($category, 'booster') || in_array($nameKey, ['metal_booster', 'crystal_booster', 'deuterium_booster', 'energy_booster'])) {
-            $itemType = match (true) {
-                str_contains($nameKey, 'energy') || str_contains($nameKey, 'energie') || str_contains($nameKey, 'nergie') || str_contains($nameKey, 'énergie') => 'booster_energy',
-                str_contains($nameKey, 'deuterium') || str_contains($nameKey, 'deut__rium') || str_contains($nameKey, 'deut_rium') || str_contains($nameKey, 'deutérium') => 'booster_deuterium',
-                str_contains($nameKey, 'crystal') || str_contains($nameKey, 'cristal') => 'booster_crystal',
-                str_contains($nameKey, 'metal') || str_contains($nameKey, 'm__tal') || str_contains($nameKey, 'm_tal') || str_contains($nameKey, 'métal') => 'booster_metal',
-                default => 'booster_metal',
-            };
-
-            $tierKey = $item['tier_key'] ?? 'bronze';
-            if ($itemType === 'booster_energy') {
-                $percentage = match ($tierKey) {
-                    'platinum' => 80,
-                    'gold' => 60,
-                    'silver' => 40,
-                    'bronze' => 20,
-                    default => 20,
-                };
-            } else {
-                $percentage = match ($tierKey) {
-                    'platinum' => 40,
-                    'gold' => 30,
-                    'silver' => 20,
-                    'bronze' => 10,
-                    default => 10,
-                };
-            }
-
-            if (preg_match('/\+(\d+)%/', ($item['description'] ?? '') . ' ' . ($item['effect'] ?? ''), $pm)) {
-                $percentage = (int)$pm[1];
-            }
-
-            $durationSeconds = $this->durationToSeconds($item['duration'] ?? '7d');
-            if ($durationSeconds <= 0) {
-                $durationSeconds = 7 * 86400;
-            }
-
-            $existing = PlanetActiveItem::where('planet_id', $planet->getPlanetId())
-                ->where('item_type', $itemType)
-                ->where('time_end', '>', $now)
-                ->first();
-
-            if ($existing !== null) {
-                $existing->percentage = max($existing->percentage, $percentage);
-                $existing->time_end = max($existing->time_end, $now) + $durationSeconds;
-                $existing->tier = $tierKey;
-                $existing->item_ref = $itemRef;
-                $existing->save();
-            } else {
-                PlanetActiveItem::create([
-                    'planet_id' => $planet->getPlanetId(),
-                    'user_id' => $user->id,
-                    'item_ref' => $itemRef,
-                    'item_type' => $itemType,
-                    'tier' => $tierKey,
-                    'percentage' => $percentage,
-                    'time_start' => $now,
-                    'time_end' => $now + $durationSeconds,
-                ]);
-            }
-
-            $planet->updateResourceProductionStats();
-        } elseif (str_contains($nameKey, 'terraformeur')) {
-            $planetModel = Planet::find($planet->getPlanetId());
-            if ($planetModel !== null) {
-                $planetModel->field_max += 5;
-                $planetModel->save();
-                $planet->reloadPlanet();
-            }
-        } elseif (str_contains($nameKey, 'classe') || $category === 'classes') {
-            $characterClass = match (true) {
-                str_contains($nameKey, 'collector') || str_contains($nameKey, 'collecteur') => CharacterClass::COLLECTOR,
-                str_contains($nameKey, 'general') || str_contains($nameKey, 'g_n_ral') => CharacterClass::GENERAL,
-                str_contains($nameKey, 'discoverer') || str_contains($nameKey, 'explorateur') => CharacterClass::DISCOVERER,
-                default => null,
-            };
-
-            if ($characterClass !== null) {
-                $userModel = User::find($user->id);
-                if ($userModel !== null) {
-                    $userModel->character_class = $characterClass->value;
-                    $userModel->save();
-                    $player->load($user->id);
+                if ($queueItem === null) {
+                    return [
+                        'success' => false,
+                        'message' => 'Aucune recherche en cours.',
+                    ];
                 }
-            }
-        } elseif (str_contains($nameKey, 'artefact')) {
-            // Artefact package - save
-            $planet->save();
-        } elseif (str_contains($nameKey, 'm_o_o_n_s') || str_contains($nameKey, 'moons') || $category === 'moons') {
-            if ($planet->isMoon()) {
-                return [
-                    'success' => false,
-                    'message' => 'Impossible d\'activer un objet M.O.O.N.S. sur une lune.',
-                ];
-            }
 
-            if ($planet->hasMoon()) {
-                return [
-                    'success' => false,
-                    'message' => 'Cette planète possède déjà une lune.',
-                ];
-            }
+                $originalTimeEnd = (int)$queueItem->time_end;
+                $newTimeEnd = max($now, $originalTimeEnd - $seconds);
+                $queueItem->time_end = $newTimeEnd;
+                $queueItem->save();
 
-            // 20% moon chance standard attempt
-            $moonChance = 20;
-            $debrisAmount = 2000000;
-            $roll = mt_rand(1, 100);
+                $diff = $originalTimeEnd - $newTimeEnd;
+                if ($diff > 0) {
+                    ResearchQueue::query()
+                        ->whereHas('planet', function ($q) use ($user) {
+                            $q->where('user_id', $user->id);
+                        })
+                        ->where('processed', 0)
+                        ->where('canceled', 0)
+                        ->where('id', '>', $queueItem->id)
+                        ->update([
+                            'time_start' => DB::raw("GREATEST({$now}, time_start - {$diff})"),
+                            'time_end' => DB::raw("GREATEST({$now}, time_end - {$diff})"),
+                        ]);
+                    ResearchQueueService::clearCache($user->id);
+                }
 
-            if ($roll <= $moonChance) {
-                /** @var PlanetServiceFactory $planetServiceFactory */
-                $planetServiceFactory = resolve(PlanetServiceFactory::class);
-                $moon = $planetServiceFactory->createMoonForPlanet($planet, $debrisAmount, $moonChance);
-                $moonSize = $moon->getPlanetDiameter();
-                $player->load($user->id);
+                $player->updateResearchQueue();
+            } elseif ($category === 'fields_planet' || $nameKey === 'fields_planet' || str_contains($nameKey, 'fields_planet') || ((str_contains($nameKey, 'plan') || str_contains($nameKey, 'planet')) && !str_contains($nameKey, 'moon') && !str_contains($nameKey, 'lunaire'))) {
+                if ($planet->isMoon()) {
+                    return [
+                        'success' => false,
+                        'message' => 'L\'extension planétaire ne peut être activée que sur une planète.',
+                    ];
+                }
 
-                $customMessage = "Une lune de {$moonSize} km s'est formée avec succès autour de votre planète !";
+                $bonus = match ($item['tier_key'] ?? '') {
+                    'platinum' => 20,
+                    'gold' => 15,
+                    'silver' => 9,
+                    'bronze' => 4,
+                    default => 4,
+                };
+
+                $planetModel = Planet::find($planet->getPlanetId());
+                if ($planetModel !== null) {
+                    $planetModel->field_max += $bonus;
+                    $planetModel->save();
+                    $planet->reloadPlanet();
+                }
+            } elseif ($category === 'fields_moon' || $nameKey === 'fields_moon' || str_contains($nameKey, 'fields_moon') || (str_contains($nameKey, 'lunaire') || str_contains($nameKey, 'moon')) && !str_contains($nameKey, 'moons') && !str_contains($nameKey, 'm_o_o_n_s')) {
+                if (!$planet->isMoon()) {
+                    return [
+                        'success' => false,
+                        'message' => 'L\'extension lunaire ne peut être activée que sur une lune.',
+                    ];
+                }
+
+                $bonus = match ($item['tier_key'] ?? '') {
+                    'platinum' => 8,
+                    'gold' => 6,
+                    'silver' => 4,
+                    'bronze' => 2,
+                    default => 2,
+                };
+
+                $planetModel = Planet::find($planet->getPlanetId());
+                if ($planetModel !== null) {
+                    $planetModel->field_max += $bonus;
+                    $planetModel->save();
+                    $planet->reloadPlanet();
+                }
+            } elseif ($category === 'resources_metal' || str_starts_with($nameKey, 'pack_metal') || str_starts_with($nameKey, 'lot_de_m')) {
+                $storage = $planet->metalStorage()->get();
+                $current = $planet->metal()->get();
+                $toAdd = max(0, $storage - $current);
+                $planet->addResources(new Resources($toAdd, 0, 0, 0));
+            } elseif ($category === 'resources_crystal' || str_starts_with($nameKey, 'pack_crystal') || str_starts_with($nameKey, 'lot_de_c')) {
+                $storage = $planet->crystalStorage()->get();
+                $current = $planet->crystal()->get();
+                $toAdd = max(0, $storage - $current);
+                $planet->addResources(new Resources(0, $toAdd, 0, 0));
+            } elseif ($category === 'resources_deuterium' || str_starts_with($nameKey, 'pack_deuterium') || str_starts_with($nameKey, 'lot_de_d')) {
+                $storage = $planet->deuteriumStorage()->get();
+                $current = $planet->deuterium()->get();
+                $toAdd = max(0, $storage - $current);
+                $planet->addResources(new Resources(0, 0, $toAdd, 0));
+            } elseif ($category === 'resources_full' || str_starts_with($nameKey, 'pack_full') || str_starts_with($nameKey, 'lot_de_ressources')) {
+                $toAddMetal = max(0, $planet->metalStorage()->get() - $planet->metal()->get());
+                $toAddCrystal = max(0, $planet->crystalStorage()->get() - $planet->crystal()->get());
+                $toAddDeut = max(0, $planet->deuteriumStorage()->get() - $planet->deuterium()->get());
+                $planet->addResources(new Resources($toAddMetal, $toAddCrystal, $toAddDeut, 0));
+            } elseif (str_contains($nameKey, 'booster') || str_starts_with($category, 'booster') || in_array($nameKey, ['metal_booster', 'crystal_booster', 'deuterium_booster', 'energy_booster'])) {
+                $itemType = match (true) {
+                    str_contains($nameKey, 'energy') || str_contains($nameKey, 'energie') || str_contains($nameKey, 'nergie') || str_contains($nameKey, 'énergie') => 'booster_energy',
+                    str_contains($nameKey, 'deuterium') || str_contains($nameKey, 'deut__rium') || str_contains($nameKey, 'deut_rium') || str_contains($nameKey, 'deutérium') => 'booster_deuterium',
+                    str_contains($nameKey, 'crystal') || str_contains($nameKey, 'cristal') => 'booster_crystal',
+                    str_contains($nameKey, 'metal') || str_contains($nameKey, 'm__tal') || str_contains($nameKey, 'm_tal') || str_contains($nameKey, 'métal') => 'booster_metal',
+                    default => 'booster_metal',
+                };
+
+                $tierKey = $item['tier_key'] ?? 'bronze';
+                if ($itemType === 'booster_energy') {
+                    $percentage = match ($tierKey) {
+                        'platinum' => 80,
+                        'gold' => 60,
+                        'silver' => 40,
+                        'bronze' => 20,
+                        default => 20,
+                    };
+                } else {
+                    $percentage = match ($tierKey) {
+                        'platinum' => 40,
+                        'gold' => 30,
+                        'silver' => 20,
+                        'bronze' => 10,
+                        default => 10,
+                    };
+                }
+
+                if (preg_match('/\+(\d+)%/', ($item['description'] ?? '') . ' ' . ($item['effect'] ?? ''), $pm)) {
+                    $percentage = (int)$pm[1];
+                }
+
+                $durationSeconds = $this->durationToSeconds($item['duration'] ?? '7d');
+                if ($durationSeconds <= 0) {
+                    $durationSeconds = 7 * 86400;
+                }
+
+                $existing = PlanetActiveItem::where('planet_id', $planet->getPlanetId())
+                    ->where('item_type', $itemType)
+                    ->where('time_end', '>', $now)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($existing !== null) {
+                    $existing->percentage = max($existing->percentage, $percentage);
+                    $existing->time_end = max($existing->time_end, $now) + $durationSeconds;
+                    $existing->tier = $tierKey;
+                    $existing->item_ref = $itemRef;
+                    $existing->save();
+                } else {
+                    PlanetActiveItem::create([
+                        'planet_id' => $planet->getPlanetId(),
+                        'user_id' => $user->id,
+                        'item_ref' => $itemRef,
+                        'item_type' => $itemType,
+                        'tier' => $tierKey,
+                        'percentage' => $percentage,
+                        'time_start' => $now,
+                        'time_end' => $now + $durationSeconds,
+                    ]);
+                }
+
+                $planet->updateResourceProductionStats();
+            } elseif (str_contains($nameKey, 'terraformeur')) {
+                $planetModel = Planet::find($planet->getPlanetId());
+                if ($planetModel !== null) {
+                    $planetModel->field_max += 5;
+                    $planetModel->save();
+                    $planet->reloadPlanet();
+                }
+            } elseif (str_contains($nameKey, 'classe') || $category === 'classes') {
+                $characterClass = match (true) {
+                    str_contains($nameKey, 'collector') || str_contains($nameKey, 'collecteur') => CharacterClass::COLLECTOR,
+                    str_contains($nameKey, 'general') || str_contains($nameKey, 'g_n_ral') => CharacterClass::GENERAL,
+                    str_contains($nameKey, 'discoverer') || str_contains($nameKey, 'explorateur') => CharacterClass::DISCOVERER,
+                    default => null,
+                };
+
+                if ($characterClass !== null) {
+                    $userModel = User::find($user->id);
+                    if ($userModel !== null) {
+                        $userModel->character_class = $characterClass->value;
+                        $userModel->save();
+                        $player->load($user->id);
+                    }
+                }
+            } elseif (str_contains($nameKey, 'artefact')) {
+                $planet->save();
+            } elseif (str_contains($nameKey, 'm_o_o_n_s') || str_contains($nameKey, 'moons') || $category === 'moons') {
+                if ($planet->isMoon()) {
+                    return [
+                        'success' => false,
+                        'message' => 'Impossible d\'activer un objet M.O.O.N.S. sur une lune.',
+                    ];
+                }
+
+                if ($planet->hasMoon()) {
+                    return [
+                        'success' => false,
+                        'message' => 'Cette planète possède déjà une lune.',
+                    ];
+                }
+
+                $moonChance = 20;
+                $debrisAmount = 2000000;
+                $roll = mt_rand(1, 100);
+
+                if ($roll <= $moonChance) {
+                    /** @var PlanetServiceFactory $planetServiceFactory */
+                    $planetServiceFactory = resolve(PlanetServiceFactory::class);
+                    $moon = $planetServiceFactory->createMoonForPlanet($planet, $debrisAmount, $moonChance);
+                    $moonSize = $moon->getPlanetDiameter();
+                    $player->load($user->id);
+
+                    $customMessage = "Une lune de {$moonSize} km s'est formée avec succès autour de votre planète !";
+                } else {
+                    $customMessage = "La tentative M.O.O.N.S. n'a pas permis la formation d'une lune cette fois-ci (20% de chance).";
+                }
+            } elseif (str_contains($nameKey, 'ferrailleur') || $category === 'scrap') {
+                $planet->save();
+            } elseif (str_contains($nameKey, 'slot') || str_contains($nameKey, 'turbo') || $category === 'fleets') {
+                $planet->save();
             } else {
-                $customMessage = "La tentative M.O.O.N.S. n'a pas permis la formation d'une lune cette fois-ci (20% de chance).";
+                return [
+                    'success' => false,
+                    'message' => 'Type d\'objet non reconnu.',
+                ];
             }
-        } elseif (str_contains($nameKey, 'ferrailleur') || $category === 'scrap') {
-            // Scrap merchant boost
-            $planet->save();
-        } elseif (str_contains($nameKey, 'slot') || str_contains($nameKey, 'turbo') || $category === 'fleets') {
-            // Fleet/Expedition perks
-            $planet->save();
-        } else {
+
+            // Deduct item atomically within the same transaction
+            $userItem->amount -= 1;
+            if ($userItem->amount <= 0) {
+                $userItem->delete();
+            } else {
+                $userItem->save();
+            }
+
             return [
-                'success' => false,
-                'message' => 'Type d\'objet non reconnu.',
+                'success' => true,
+                'message' => $customMessage ?? "Objet activé avec succès !",
             ];
-        }
+        }, 5);
 
-        // Deduct item
-        $userItem->amount -= 1;
-        if ($userItem->amount <= 0) {
-            $userItem->delete();
-        } else {
-            $userItem->save();
-        }
-
-        return [
-            'success' => true,
-            'message' => $customMessage ?? "Objet activé avec succès !",
-        ];
+        return $result;
     }
 
     /**

@@ -2,11 +2,13 @@
 
 namespace Modules\ShipArchitect\Tests\Feature;
 
+use Exception;
 use Illuminate\Support\Facades\Date;
 use Modules\ShipArchitect\Models\CustomShipBlueprint;
 use Modules\ShipArchitect\Models\CustomShipQueue;
 use Modules\ShipArchitect\Models\PlanetCustomShip;
 use Modules\ShipArchitect\Services\CustomShipProductionService;
+use Modules\ShipArchitect\Services\ShipArchitectService;
 use OGame\Models\Resources;
 use Tests\IsolatedAccountTestCase;
 
@@ -372,5 +374,61 @@ class ShipArchitectStudioTest extends IsolatedAccountTestCase
             ->value('amount');
 
         $this->assertSame(5, $originAmount);
+    }
+
+    public function test_blueprint_specs_cannot_be_retro_edited_when_ships_exist_and_queue_processing_is_idempotent(): void
+    {
+        $blueprint = CustomShipBlueprint::create([
+            'user_id' => $this->currentUserId,
+            'name' => 'Frigate LockTest',
+            'base_chassis' => 'light',
+            'hull_module' => 'standard',
+            'weapon_module' => 'laser',
+            'engine_module' => 'combustion',
+            'special_module' => 'none',
+            'rapidfire_settings' => [],
+            'cost_metal' => 2000,
+            'cost_crystal' => 1000,
+            'cost_deuterium' => 500,
+            'structural_integrity' => 3000,
+            'shield' => 20,
+            'attack' => 60,
+            'speed' => 12000,
+            'capacity' => 50,
+            'fuel_consumption' => 20,
+        ]);
+
+        $planet = $this->planetService;
+        $planet->addResources(new Resources(100000, 100000, 100000, 0));
+
+        $productionService = app(CustomShipProductionService::class);
+        $queue = $productionService->addProductionOrder($planet, $blueprint->id, 3);
+
+        // Processing completed queue twice must only credit 3 ships once
+        $this->travelTo(Date::createFromTimestamp($queue->time_end + 10));
+        $productionService->processPlanetQueue($planet);
+        $productionService->processPlanetQueue($planet);
+
+        $amount = PlanetCustomShip::where('planet_id', $planet->getPlanetId())
+            ->where('blueprint_id', $blueprint->id)
+            ->value('amount');
+        $this->assertSame(3, $amount);
+
+        // Retro-editing specs of a blueprint with existing ships must be rejected
+        $architectService = app(ShipArchitectService::class);
+        $user = $planet->getPlayer()?->getUser();
+        $this->assertNotNull($user);
+
+        $this->expectException(Exception::class);
+        $architectService->saveBlueprint($user, [
+            'blueprint_id' => $blueprint->id,
+            'name' => 'Frigate LockTest',
+            'base_chassis' => 'light',
+            'hull_module' => 'aerodynamic',
+            'weapon_module' => 'laser',
+            'engine_module' => 'combustion',
+            'special_module' => 'none',
+            'rapidfire_settings' => [],
+        ]);
     }
 }

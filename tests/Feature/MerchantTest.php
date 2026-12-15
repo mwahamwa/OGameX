@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use Exception;
 use OGame\GameMessages\ExpeditionMerchantFound;
 use OGame\Models\Resources;
 use OGame\Services\MerchantService;
@@ -1226,5 +1227,41 @@ class MerchantTest extends IsolatedAccountTestCase
         $user->refresh();
         $actualGainedPoints = $user->military_units_lost_points - $initialLostPoints;
         $this->assertEquals($expectedPoints, $actualGainedPoints, 'Scrapping should add correct military lost points');
+    }
+
+    /**
+     * Regression: buying a daily production package when storage is completely full
+     * must abort BEFORE debiting Dark Matter.
+     */
+    public function testDailyProductionPackageWithFullStorageDoesNotDebitDarkMatter(): void
+    {
+        $player = $this->player();
+        $user = $player->getUser();
+        $user->dark_matter = 50000;
+        $user->save();
+
+        // Fill all storages beyond capacity
+        $this->planetService->addResources(new Resources(
+            $this->planetService->metalStorage()->get() + 10000,
+            $this->planetService->crystalStorage()->get() + 10000,
+            $this->planetService->deuteriumStorage()->get() + 10000,
+            0
+        ));
+
+        $catalog = MerchantService::getDailyProductionPackages($player);
+        $firstUuid = array_key_first($catalog['packages']);
+        $this->assertNotNull($firstUuid);
+
+        $user->refresh();
+        $dmBefore = $user->dark_matter;
+        try {
+            MerchantService::buyDailyProductionPackage($player, (string) $firstUuid);
+            $this->fail('Expected exception when storage is full.');
+        } catch (Exception) {
+            // Expected abort
+        }
+
+        $user->refresh();
+        $this->assertSame($dmBefore, $user->dark_matter, 'Dark Matter must not be debited when 0 resources can be added');
     }
 }

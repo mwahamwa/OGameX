@@ -5,9 +5,12 @@ namespace OGame\Services;
 use Exception;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use OGame\GameObjects\Models\Enums\GameObjectType;
+use OGame\Models\Planet;
 use OGame\Models\ResearchQueue;
 use OGame\Models\Resources;
+use OGame\Models\User;
 use OGame\ViewModels\Queue\ResearchQueueListViewModel;
 use OGame\ViewModels\Queue\ResearchQueueViewModel;
 use RuntimeException;
@@ -147,47 +150,57 @@ class ResearchQueueService
      */
     public function add(PlayerService $player, PlanetService $planet, int $research_object_id): void
     {
-        $research_queue = $this->retrieveQueue($planet);
+        DB::transaction(function () use ($player, $planet, $research_object_id): void {
+            User::where('id', $player->getId())->lockForUpdate()->first();
+            Planet::where('id', $planet->getPlanetId())->lockForUpdate()->first();
+            if (!$planet->getPlanet()->isDirty()) {
+                $planet->reloadPlanet();
+            }
+            self::clearCache($player->getId());
 
-        // Max amount of research items that can be in the queue at a given time.
-        if ($research_queue->isQueueFull()) {
-            // Max amount of research queue items already exist, throw exception.
-            throw new Exception('Maximum number of items already in queue.');
-        }
+            $research_queue = $this->retrieveQueue($planet);
 
-        $object = ObjectService::getObjectById($research_object_id);
+            // Max amount of research items that can be in the queue at a given time.
+            if ($research_queue->isQueueFull()) {
+                // Max amount of research queue items already exist, throw exception.
+                throw new Exception('Maximum number of items already in queue.');
+            }
 
-        // Only research objects can be added to the research queue.
-        if ($object->type !== GameObjectType::Research) {
-            throw new Exception('Only research objects can be added to the research queue.');
-        }
+            $object = ObjectService::getObjectById($research_object_id);
 
-        if ($planet->getPlayer()?->getId() !== $player->getId()) {
-            throw new Exception('Cannot add research on a planet not owned by this player.');
-        }
-        $current_level = $player->getResearchLevel($object->machine_name);
+            // Only research objects can be added to the research queue.
+            if ($object->type !== GameObjectType::Research) {
+                throw new Exception('Only research objects can be added to the research queue.');
+            }
 
-        // Check to see how many other items of this technology there are already
-        // in the queue, because if so then the level needs to be higher than that.
-        $amount = $this->activeResearchQueueItemCount($player, $research_object_id);
-        $next_level = $current_level + $amount + 1;
+            if ($planet->getPlayer()?->getId() !== $player->getId()) {
+                throw new Exception('Cannot add research on a planet not owned by this player.');
+            }
+            $current_level = $player->getResearchLevel($object->machine_name);
 
-        // Check if user satisfies requirements to research this object.
-        $requirements_met = ObjectService::objectRequirementsMetWithQueue($object->machine_name, $next_level, $planet);
-        if (!$requirements_met) {
-            throw new Exception('Requirements not met to build this object.');
-        }
+            // Check to see how many other items of this technology there are already
+            // in the queue, because if so then the level needs to be higher than that.
+            $amount = $this->activeResearchQueueItemCount($player, $research_object_id);
+            $next_level = $current_level + $amount + 1;
 
-        $queue = new $this->model();
-        $queue->planet_id = $planet->getPlanetId();
-        $queue->object_id = $research_object_id;
-        $queue->object_level_target = $next_level;
+            // Check if user satisfies requirements to research this object.
+            $requirements_met = ObjectService::objectRequirementsMetWithQueue($object->machine_name, $next_level, $planet);
+            if (!$requirements_met) {
+                throw new Exception('Requirements not met to build this object.');
+            }
 
-        // Save the new queue item
-        $queue->save();
+            $queue = new $this->model();
+            $queue->planet_id = $planet->getPlanetId();
+            $queue->object_id = $research_object_id;
+            $queue->object_level_target = $next_level;
 
-        // Set the new queue item to start (if applicable)
-        $this->start($player);
+            // Save the new queue item
+            $queue->save();
+            self::clearCache($player->getId());
+
+            // Set the new queue item to start (if applicable)
+            $this->start($player);
+        }, 5);
     }
 
     /**
@@ -323,93 +336,90 @@ class ResearchQueueService
      */
     public function start(PlayerService $player, int $time_start = 0): void
     {
-        $queue_items = $this->model
-            ->join('planets', 'research_queues.planet_id', '=', 'planets.id')
-            ->join('users', 'planets.user_id', '=', 'users.id')
-            ->where([
-                ['users.id', $player->getId()],
-                ['building', 0],
-                ['processed', 0],
-                ['canceled', 0],
-            ])
-            ->select('research_queues.*')
-            ->orderBy('research_queues.id', 'asc')
-            ->get();
+        DB::transaction(function () use ($player, $time_start): void {
+            User::where('id', $player->getId())->lockForUpdate()->first();
+            self::clearCache($player->getId());
 
-        foreach ($queue_items as $queue_item) {
-            $planet = $player->planets->getById($queue_item->planet_id);
-            $object = ObjectService::getResearchObjectById($queue_item->object_id);
+            $queue_items = $this->model
+                ->join('planets', 'research_queues.planet_id', '=', 'planets.id')
+                ->join('users', 'planets.user_id', '=', 'users.id')
+                ->where([
+                    ['users.id', $player->getId()],
+                    ['building', 0],
+                    ['processed', 0],
+                    ['canceled', 0],
+                ])
+                ->select('research_queues.*')
+                ->orderBy('research_queues.id', 'asc')
+                ->lockForUpdate()
+                ->get();
 
-            // See if the planet has enough resources for this research attempt.
-            $price = ObjectService::getObjectPrice($object->machine_name, $planet);
-            $research_time = $planet->getTechnologyResearchTime($object->machine_name);
+            foreach ($queue_items as $queue_item) {
+                Planet::where('id', $queue_item->planet_id)->lockForUpdate()->first();
+                $planet = $player->planets->getById($queue_item->planet_id);
+                if (!$planet->getPlanet()->isDirty()) {
+                    $planet->reloadPlanet();
+                }
+                $object = ObjectService::getResearchObjectById($queue_item->object_id);
 
-            // Only start the queue item if there are no other queue items researching
-            // for this planet.
-            $research_queue = $this->retrieveQueue($planet);
-            $currently_researching = $research_queue->getCurrentlyBuildingFromQueue();
+                // See if the planet has enough resources for this research attempt.
+                $price = ObjectService::getObjectPrice($object->machine_name, $planet);
+                $research_time = $planet->getTechnologyResearchTime($object->machine_name);
 
-            if ($currently_researching !== null) {
-                // There already is something else researching, don't start a new one.
-                break;
+                // Only start the queue item if there are no other queue items researching
+                // for this player.
+                self::clearCache($player->getId());
+                $research_queue = $this->retrieveQueue($planet);
+                $currently_researching = $research_queue->getCurrentlyBuildingFromQueue();
+
+                if ($currently_researching !== null) {
+                    break;
+                }
+
+                // Sanity check: check if the Research Lab is being upgraded
+                if ($player->isBuildingObject('research_lab')) {
+                    $this->cancel($player, $queue_item->id, $queue_item->object_id);
+                    continue;
+                }
+
+                // Sanity check: check if target level is current_level + 1
+                $current_level = $player->getResearchLevel($object->machine_name);
+                if ($queue_item->object_level_target !== ($current_level + 1)) {
+                    $this->cancel($player, $queue_item->id, $queue_item->object_id);
+                    continue;
+                }
+
+                // Sanity check: check if the researching requirements are still met.
+                if (!ObjectService::objectRequirementsWithLevelsMet($object->machine_name, $queue_item->object_level_target, $planet)) {
+                    $this->cancel($player, $queue_item->id, $queue_item->object_id);
+                    continue;
+                }
+
+                // Deduct resources
+                try {
+                    $planet->deductResources($price);
+                } catch (RuntimeException) {
+                    $this->cancel($player, $queue_item->id, $queue_item->object_id);
+                    continue;
+                }
+
+                $effectiveTimeStart = $time_start ?: (int)Date::now()->timestamp;
+
+                $queue_item->time_duration = (int)$research_time;
+                $queue_item->time_start = $effectiveTimeStart;
+                $queue_item->time_end = $queue_item->time_start + $queue_item->time_duration;
+                $queue_item->building = 1;
+                $queue_item->metal = $price->metal->get();
+                $queue_item->crystal = $price->crystal->get();
+                $queue_item->deuterium = $price->deuterium->get();
+                $queue_item->save();
+                self::clearCache($player->getId());
+
+                if ($queue_item->time_end <= Date::now()->timestamp) {
+                    $player->updateResearchQueue();
+                }
             }
-
-            // Sanity check: check if the Research Lab is being upgraded
-            if ($player->isBuildingObject('research_lab')) {
-                // Error, cancel research queue item.
-                $this->cancel($player, $queue_item->id, $queue_item->object_id);
-
-                continue;
-            }
-
-            // Sanity check: check if the target level as stored in the database
-            // is 1 higher than the current level. If not, then it means something
-            // is wrong.
-            $current_level = $player->getResearchLevel($object->machine_name);
-            if ($queue_item->object_level_target !== ($current_level + 1)) {
-                // Error, cancel research queue item.
-                $this->cancel($player, $queue_item->id, $queue_item->object_id);
-
-                continue;
-            }
-
-            // Sanity check: check if the researching requirements are still met. If not,
-            // then cancel research request.
-            if (!ObjectService::objectRequirementsWithLevelsMet($object->machine_name, $queue_item->object_level_target, $planet)) {
-                $this->cancel($player, $queue_item->id, $queue_item->object_id);
-
-                continue;
-            }
-
-            // Deduct resources
-            try {
-                $planet->deductResources($price);
-            } catch (RuntimeException $e) {
-                // Insufficient resources so we cancel the research request.
-                $this->cancel($player, $queue_item->id, $queue_item->object_id);
-                continue;
-            }
-
-            if (!$time_start) {
-                $time_start = (int)Date::now()->timestamp;
-            }
-
-            $queue_item->time_duration = (int)$research_time;
-            $queue_item->time_start = $time_start;
-            $queue_item->time_end = $queue_item->time_start + $queue_item->time_duration;
-            $queue_item->building = 1;
-            $queue_item->metal = $price->metal->get();
-            $queue_item->crystal = $price->crystal->get();
-            $queue_item->deuterium = $price->deuterium->get();
-            $queue_item->save();
-
-            // If the calculated end time is lower than or equal to the current time,
-            // we force that the planet is updated again which will grant
-            // the research immediately without having to wait for a refresh.
-            if ($queue_item->time_end <= Date::now()->timestamp) {
-                $player->updateResearchQueue();
-            }
-        }
+        }, 5);
     }
 
     /**
@@ -422,51 +432,50 @@ class ResearchQueueService
      */
     public function cancel(PlayerService $player, int $research_queue_id, int $research_id): void
     {
-        $queue_item = $this->model
-            ->join('planets', 'research_queues.planet_id', '=', 'planets.id')
-            ->join('users', 'planets.user_id', '=', 'users.id')
-            ->where([
-                ['users.id', $player->getId()],
-                ['research_queues.id', $research_queue_id],
-                ['object_id', $research_id],
-                ['processed', 0],
-                ['canceled', 0],
-            ])
-            ->select('research_queues.*')
-            ->first();
+        DB::transaction(function () use ($player, $research_queue_id, $research_id): void {
+            User::where('id', $player->getId())->lockForUpdate()->first();
 
-        // If object is found: add canceled flag.
-        if ($queue_item) {
-            // Typecast to a new object to avoid issues with the model.
-            $queue_item = $queue_item instanceof ResearchQueue ? $queue_item : new ResearchQueue($queue_item->getAttributes());
-            $planet = $player->planets->getById($queue_item->planet_id);
+            $queue_item = $this->model
+                ->join('planets', 'research_queues.planet_id', '=', 'planets.id')
+                ->join('users', 'planets.user_id', '=', 'users.id')
+                ->where([
+                    ['users.id', $player->getId()],
+                    ['research_queues.id', $research_queue_id],
+                    ['object_id', $research_id],
+                    ['processed', 0],
+                    ['canceled', 0],
+                ])
+                ->select('research_queues.*')
+                ->lockForUpdate()
+                ->first();
 
-            // Gets all research queue records of this target level and all that
-            // come after it. So e.g. if user cancels build order for metal mine
-            // level 5 then any other already queued build orders for lvl 6,7,8 etc.
-            // will also be canceled. Same applies to research requirements,
-            // if user cancels research order for Energy Technology which is requirement
-            // for Impulse Drive then Impulse Drive will also be canceled.
+            // If object is found: add canceled flag and refund atomically.
+            if ($queue_item) {
+                $queue_item = $queue_item instanceof ResearchQueue ? $queue_item : new ResearchQueue($queue_item->getAttributes());
+                Planet::where('id', $queue_item->planet_id)->lockForUpdate()->first();
+                $planet = $player->planets->getById($queue_item->planet_id);
+                if (!$planet->getPlanet()->isDirty()) {
+                    $planet->reloadPlanet();
+                }
 
-            // Give back resources if the current entry was already building.
-            if ($queue_item->building === 1) {
-                $planet->addResources(new Resources($queue_item->metal, $queue_item->crystal, $queue_item->deuterium, 0));
+                if ($queue_item->building === 1) {
+                    $planet->addResources(new Resources($queue_item->metal, $queue_item->crystal, $queue_item->deuterium, 0));
+                }
+
+                $queue_item->building = 0;
+                $queue_item->canceled = 1;
+                $queue_item->save();
+                self::clearCache($player->getId());
+
+                $this->cancelItemMissingRequirements($player, $planet);
+
+                $build_queue = resolve(BuildingQueueService::class);
+                $build_queue->cancelItemMissingRequirements($planet);
+
+                // Set the next queue item to start (if applicable)
+                $this->start($player);
             }
-
-            // Add canceled flag to the main entry.
-            $queue_item->building = 0;
-            $queue_item->canceled = 1;
-
-            $queue_item->save();
-
-            $this->cancelItemMissingRequirements($player, $planet);
-
-            $build_queue = resolve(BuildingQueueService::class);
-            $build_queue->cancelItemMissingRequirements($planet);
-
-            // Set the next queue item to start (if applicable)
-            $this->start($player);
-        }
+        }, 5);
     }
 
     /**

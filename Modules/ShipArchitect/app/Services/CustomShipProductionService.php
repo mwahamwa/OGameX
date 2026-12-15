@@ -3,17 +3,26 @@
 namespace Modules\ShipArchitect\Services;
 
 use Exception;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Modules\ShipArchitect\Models\CustomShipBlueprint;
 use Modules\ShipArchitect\Models\CustomShipQueue;
 use Modules\ShipArchitect\Models\PlanetCustomShip;
 use OGame\Models\Planet;
+use OGame\Models\Resources;
 use OGame\Services\PlanetService;
 use OGame\Services\SettingsService;
 
 class CustomShipProductionService
 {
+    private SettingsService $settingsService;
+
+    public function __construct(SettingsService|null $settingsService = null)
+    {
+        $this->settingsService = $settingsService ?? resolve(SettingsService::class);
+    }
+
     /**
      * Calculate construction time in seconds for 1 unit of the blueprint on a planet.
      */
@@ -27,7 +36,7 @@ class CustomShipProductionService
             ? $planet->getObjectLevel('nano_factory')
             : (int) ($planet->nano_factory ?? 0);
 
-        $speed = (new SettingsService())->fleetSpeed();
+        $speed = $this->settingsService->economySpeed() * $this->settingsService->constructionSpeed();
         if ($speed <= 0) {
             $speed = 1;
         }
@@ -55,20 +64,37 @@ class CustomShipProductionService
             ->get();
 
         foreach ($dueQueues as $queue) {
-            DB::transaction(function () use ($queue) {
-                // Award completed ships
-                $customShip = PlanetCustomShip::firstOrCreate(
-                    [
-                        'planet_id' => $queue->planet_id,
-                        'blueprint_id' => $queue->blueprint_id,
-                    ],
-                    ['amount' => 0]
-                );
+            DB::transaction(function () use ($queue): void {
+                // Re-fetch with row lock so concurrent ticks cannot double-credit completed ships
+                /** @var CustomShipQueue|null $lockedQueue */
+                $lockedQueue = CustomShipQueue::where('id', $queue->id)
+                    ->where('processed', false)
+                    ->lockForUpdate()
+                    ->first();
 
-                $customShip->increment('amount', $queue->amount);
+                if ($lockedQueue === null) {
+                    return;
+                }
 
-                $queue->update(['processed' => true]);
-            });
+                // Mark processed first under row lock, then award ships atomically
+                $lockedQueue->processed = true;
+                $lockedQueue->save();
+
+                $customShip = PlanetCustomShip::where('planet_id', $lockedQueue->planet_id)
+                    ->where('blueprint_id', $lockedQueue->blueprint_id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($customShip !== null) {
+                    $customShip->increment('amount', $lockedQueue->amount);
+                } else {
+                    PlanetCustomShip::create([
+                        'planet_id' => $lockedQueue->planet_id,
+                        'blueprint_id' => $lockedQueue->blueprint_id,
+                        'amount' => $lockedQueue->amount,
+                    ]);
+                }
+            }, 5);
         }
     }
 
@@ -98,19 +124,22 @@ class CustomShipProductionService
         $totalCrystal = $blueprint->cost_crystal * $amount;
         $totalDeut = $blueprint->cost_deuterium * $amount;
 
-        // Verify resources on planet
-        if ($planet->metal()->get() < $totalMetal ||
-            $planet->crystal()->get() < $totalCrystal ||
-            $planet->deuterium()->get() < $totalDeut) {
-            throw new Exception(__('t_ship_architect.error_not_enough_resources'));
-        }
-
         $unitBuildTime = $this->calculateUnitBuildTime($blueprint, $planet);
         $totalDuration = $unitBuildTime * $amount;
 
         return DB::transaction(function () use ($planet, $blueprint, $amount, $totalMetal, $totalCrystal, $totalDeut, $totalDuration) {
+            // Lock planet row and reload before verifying & deducting resources
+            Planet::where('id', $planet->getPlanetId())->lockForUpdate()->firstOrFail();
+            $planet->reloadPlanet();
+
+            if ($planet->metal()->get() < $totalMetal ||
+                $planet->crystal()->get() < $totalCrystal ||
+                $planet->deuterium()->get() < $totalDeut) {
+                throw new Exception(__('t_ship_architect.error_not_enough_resources'));
+            }
+
             // Deduct resources
-            $planet->deductResources(new \OGame\Models\Resources($totalMetal, $totalCrystal, $totalDeut, 0));
+            $planet->deductResources(new Resources($totalMetal, $totalCrystal, $totalDeut, 0));
 
             // Find last active queue end time
             $lastQueue = CustomShipQueue::where('planet_id', $planet->getPlanetId())
@@ -139,7 +168,7 @@ class CustomShipProductionService
      * Retrieve current custom ships on a planet.
      *
      * @param PlanetService|Planet $planet
-     * @return \Illuminate\Database\Eloquent\Collection<int, PlanetCustomShip>
+     * @return Collection<int, PlanetCustomShip>
      */
     public function getPlanetCustomShips(PlanetService|Planet $planet)
     {

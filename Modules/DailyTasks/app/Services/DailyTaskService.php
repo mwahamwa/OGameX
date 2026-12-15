@@ -3,10 +3,14 @@
 namespace Modules\DailyTasks\Services;
 
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Lang;
+use OGame\Enums\DarkMatterTransactionType;
+use OGame\Models\Planet;
 use OGame\Models\Resources;
 use OGame\Models\User;
 use OGame\Services\AchievementService;
+use OGame\Services\DarkMatterService;
 use OGame\Services\ItemService;
 use OGame\Services\PlanetService;
 use Random\Engine\Mt19937;
@@ -283,52 +287,69 @@ class DailyTaskService
      */
     public function claimMilestone(User $user, int $milestoneId, PlanetService $planetService): array
     {
-        $this->ensureDailyTasksInitialized($user);
-        $milestones = $this->getMilestones($user);
-
-        if (!isset($milestones[$milestoneId])) {
+        if (!isset(self::MILESTONES[$milestoneId])) {
             return ['success' => false, 'message' => (string) __('t_dailytasks.rewards.milestone_not_found'), 'metal' => 0, 'crystal' => 0, 'deuterium' => 0, 'dark_matter' => 0, 'item' => null];
         }
 
-        $ms = $milestones[$milestoneId];
-        if (!$ms['reached']) {
-            return ['success' => false, 'message' => (string) __('t_dailytasks.rewards.claim_error_points'), 'metal' => 0, 'crystal' => 0, 'deuterium' => 0, 'dark_matter' => 0, 'item' => null];
-        }
+        /** @var array{success: bool, message: string, metal: int, crystal: int, deuterium: int, dark_matter: int, item: string|null} $result */
+        $result = DB::transaction(function () use ($user, $milestoneId, $planetService): array {
+            /** @var User $lockedUser */
+            $lockedUser = User::where('id', $user->id)->lockForUpdate()->firstOrFail();
+            $this->ensureDailyTasksInitialized($lockedUser);
 
-        if ($ms['claimed']) {
-            return ['success' => false, 'message' => (string) __('t_dailytasks.rewards.claim_error_already'), 'metal' => 0, 'crystal' => 0, 'deuterium' => 0, 'dark_matter' => 0, 'item' => null];
-        }
+            $ms = self::MILESTONES[$milestoneId];
+            $points = (int) $lockedUser->daily_tasks_points;
+            $claimed = $lockedUser->daily_tasks_claimed_milestones ?? [];
 
-        // Add resources to planet
-        if ($ms['metal'] > 0 || $ms['crystal'] > 0 || $ms['deuterium'] > 0) {
-            $planetService->addResources(new Resources($ms['metal'], $ms['crystal'], $ms['deuterium'], 0));
-        }
+            if ($points < $ms['required_points']) {
+                return ['success' => false, 'message' => (string) __('t_dailytasks.rewards.claim_error_points'), 'metal' => 0, 'crystal' => 0, 'deuterium' => 0, 'dark_matter' => 0, 'item' => null];
+            }
 
-        // Add Dark Matter
-        if ($ms['dark_matter'] > 0) {
-            $user->dark_matter += $ms['dark_matter'];
-        }
+            if (in_array($milestoneId, $claimed, true)) {
+                return ['success' => false, 'message' => (string) __('t_dailytasks.rewards.claim_error_already'), 'metal' => 0, 'crystal' => 0, 'deuterium' => 0, 'dark_matter' => 0, 'item' => null];
+            }
 
-        // Add item
-        $itemName = null;
-        if (!empty($ms['item_ref'])) {
-            $this->itemService->addItemToUser($user->id, $ms['item_ref'], 1);
-            $itemName = 'Booster';
-        }
+            // Mark claimed first under the user row lock
+            $claimed[] = $milestoneId;
+            $lockedUser->daily_tasks_claimed_milestones = $claimed;
+            $lockedUser->save();
 
-        $claimed = $user->daily_tasks_claimed_milestones ?? [];
-        $claimed[] = $milestoneId;
-        $user->daily_tasks_claimed_milestones = $claimed;
-        $user->save();
+            // Credit resources under planet row lock
+            $rewardResources = new Resources($ms['metal'], $ms['crystal'], $ms['deuterium'], 0);
+            if ($rewardResources->any()) {
+                Planet::where('id', $planetService->getPlanetId())->lockForUpdate()->first();
+                $planetService->reloadPlanet();
+                $planetService->addResources($rewardResources);
+            }
 
-        return [
-            'success' => true,
-            'message' => (string) __('t_dailytasks.rewards.claim_success'),
-            'metal' => $ms['metal'],
-            'crystal' => $ms['crystal'],
-            'deuterium' => $ms['deuterium'],
-            'dark_matter' => $ms['dark_matter'],
-            'item' => $itemName,
-        ];
+            // Credit Dark Matter through audited DarkMatterService
+            resolve(DarkMatterService::class)->credit(
+                $lockedUser,
+                $ms['dark_matter'],
+                DarkMatterTransactionType::INITIAL_BONUS->value,
+                "Daily Tasks milestone #{$milestoneId} reward"
+            );
+
+            // Add item
+            $itemName = null;
+            if (!empty($ms['item_ref'])) {
+                $this->itemService->addItemToUser($lockedUser->id, $ms['item_ref'], 1);
+                $itemName = 'Booster';
+            }
+
+            return [
+                'success' => true,
+                'message' => (string) __('t_dailytasks.rewards.claim_success'),
+                'metal' => $ms['metal'],
+                'crystal' => $ms['crystal'],
+                'deuterium' => $ms['deuterium'],
+                'dark_matter' => $ms['dark_matter'],
+                'item' => $itemName,
+            ];
+        }, 5);
+
+        $user->refresh();
+
+        return $result;
     }
 }

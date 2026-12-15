@@ -1487,11 +1487,11 @@ class PlanetService
      * @throws Exception
      * @throws Throwable
      */
-    public function update(): void
+    public function update(bool $forceLock = false): void
     {
-        // Skip update if already updated within the current second, unless a newly created planet
-        // has not initialized its storage stats yet.
-        if ($this->planet->time_last_update >= Date::now()->timestamp && (!$this->isPlanet() || $this->planet->metal_max > 0)) {
+        // Skip update if already updated within the current second, unless caller explicitly
+        // requires the InnoDB row lock (e.g. fleet arrival transaction) or storage stats are uninitialized.
+        if (!$forceLock && $this->planet->time_last_update >= Date::now()->timestamp && (!$this->isPlanet() || $this->planet->metal_max > 0)) {
             return;
         }
 
@@ -1504,8 +1504,8 @@ class PlanetService
                 ->first();
 
             if ($planet) {
-                // Refresh the planet object to ensure we have the latest data after retrieving the lock above.
-                $this->reloadPlanet();
+                // Assign the locked, fresh Planet model directly (avoids redundant SELECT).
+                $this->planet = $planet;
 
                 // ------
                 // 1. Update building queue (handles segmented resource calculation)

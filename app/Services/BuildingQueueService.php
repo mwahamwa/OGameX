@@ -5,9 +5,11 @@ namespace OGame\Services;
 use Exception;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use Modules\DailyTasks\Services\DailyTaskService;
 use OGame\GameObjects\Models\Enums\GameObjectType;
 use OGame\Models\BuildingQueue;
+use OGame\Models\Planet;
 use OGame\Models\Resources;
 use OGame\ViewModels\Queue\BuildingQueueListViewModel;
 use OGame\ViewModels\Queue\BuildingQueueViewModel;
@@ -128,88 +130,97 @@ class BuildingQueueService
      */
     public function add(PlanetService $planet, int $building_id): void
     {
-        $build_queue = $this->retrieveQueue($planet);
-
-        // Max amount of buildings that can be in the queue in a given time.
-        if ($build_queue->isQueueFull()) {
-            // Max amount of build queue items already exist, throw exception.
-            throw new Exception('Maximum number of items already in queue.');
-        }
-
-        // Check if user satisfies requirements to build this object.
-        $building = ObjectService::getObjectById($building_id);
-
-        // Only buildings and stations can be added to the building queue.
-        if ($building->type !== GameObjectType::Building && $building->type !== GameObjectType::Station) {
-            throw new Exception('Only buildings and stations can be added to the building queue.');
-        }
-
-        // Check if building can be built on this planet type (planet or moon).
-        $correct_planet_type = ObjectService::objectValidPlanetType($building->machine_name, $planet);
-        if (!$correct_planet_type) {
-            throw new Exception('This building can not be built on this planet type (planet or moon specific).');
-        }
-
-        if (auth()->check() && $planet->getPlayer()?->getId() !== (int) auth()->id()) {
-            throw new Exception('Cannot add building to a planet not owned by the current player.');
-        }
-        $current_level = $planet->getObjectLevel($building->machine_name);
-
-        // Calculate the level after all queue items (upgrades and downgrades) complete
-        // This is the level that the building will be at when this new upgrade starts
-        $level_after_queue = $current_level;
-        $queue_items = $this->retrieveQueueItems($planet);
-        foreach ($queue_items as $item) {
-            $item_object = ObjectService::getObjectById($item->object_id);
-            if ($item_object->machine_name === $building->machine_name) {
-                // Each item sets the level to its target (simulating queue execution)
-                $level_after_queue = $item->object_level_target;
+        DB::transaction(function () use ($planet, $building_id): void {
+            Planet::where('id', $planet->getPlanetId())->lockForUpdate()->first();
+            if (!$planet->getPlanet()->isDirty()) {
+                $planet->reloadPlanet();
             }
-        }
+            self::clearCache($planet->getPlanetId());
 
-        // Next upgrade level should be level_after_queue + 1
-        $next_level = $level_after_queue + 1;
+            $build_queue = $this->retrieveQueue($planet);
 
-        // Check if user satisfies requirements to build this object.
-        $requirements_met = ObjectService::objectRequirementsMetWithQueue($building->machine_name, $next_level, $planet);
-        if (!$requirements_met) {
-            throw new Exception('Requirements not met to build this object.');
-        }
+            // Max amount of buildings that can be in the queue in a given time.
+            if ($build_queue->isQueueFull()) {
+                // Max amount of build queue items already exist, throw exception.
+                throw new Exception('Maximum number of items already in queue.');
+            }
 
-        // Check if planet has enough fields for this building (only for buildings that consume fields)
-        // Ships, defense units, and certain other objects don't consume planet fields
-        if ($building->consumesPlanetField) {
-            $currentBuildingCount = $planet->getBuildingCount();
-            $maxFields = $planet->getPlanetFieldMax();
+            // Check if user satisfies requirements to build this object.
+            $building = ObjectService::getObjectById($building_id);
 
-            // The new building would add 1 to the building count
-            if ($currentBuildingCount >= $maxFields) {
-                if ($planet->isMoon()) {
-                    throw new Exception('Not enough fields on this moon. Upgrade your Moon Base or use a moon field item to get more fields.');
-                } else {
-                    throw new Exception('Not enough fields on this planet. Upgrade your Terraformer or use a planet field item to get more fields.');
+            // Only buildings and stations can be added to the building queue.
+            if ($building->type !== GameObjectType::Building && $building->type !== GameObjectType::Station) {
+                throw new Exception('Only buildings and stations can be added to the building queue.');
+            }
+
+            // Check if building can be built on this planet type (planet or moon).
+            $correct_planet_type = ObjectService::objectValidPlanetType($building->machine_name, $planet);
+            if (!$correct_planet_type) {
+                throw new Exception('This building can not be built on this planet type (planet or moon specific).');
+            }
+
+            if (auth()->check() && $planet->getPlayer()?->getId() !== (int) auth()->id()) {
+                throw new Exception('Cannot add building to a planet not owned by the current player.');
+            }
+            $current_level = $planet->getObjectLevel($building->machine_name);
+
+            // Calculate the level after all queue items (upgrades and downgrades) complete
+            // This is the level that the building will be at when this new upgrade starts
+            $level_after_queue = $current_level;
+            $queue_items = $this->retrieveQueueItems($planet);
+            foreach ($queue_items as $item) {
+                $item_object = ObjectService::getObjectById($item->object_id);
+                if ($item_object->machine_name === $building->machine_name) {
+                    // Each item sets the level to its target (simulating queue execution)
+                    $level_after_queue = $item->object_level_target;
                 }
             }
-        }
 
-        $queue = new BuildingQueue();
-        $queue->planet_id = $planet->getPlanetId();
-        $queue->object_id = $building->id;
-        $queue->object_level_target = $next_level;
-        $queue->is_downgrade = false; // Explicitly set to false for upgrades
+            // Next upgrade level should be level_after_queue + 1
+            $next_level = $level_after_queue + 1;
 
-        // Save the new queue item
-        $queue->save();
+            // Check if user satisfies requirements to build this object.
+            $requirements_met = ObjectService::objectRequirementsMetWithQueue($building->machine_name, $next_level, $planet);
+            if (!$requirements_met) {
+                throw new Exception('Requirements not met to build this object.');
+            }
 
-        // Increment daily task progress for building upgrade
+            // Check if planet has enough fields for this building (only for buildings that consume fields)
+            // Ships, defense units, and certain other objects don't consume planet fields
+            if ($building->consumesPlanetField) {
+                $currentBuildingCount = $planet->getBuildingCount();
+                $maxFields = $planet->getPlanetFieldMax();
+
+                // The new building would add 1 to the building count
+                if ($currentBuildingCount >= $maxFields) {
+                    if ($planet->isMoon()) {
+                        throw new Exception('Not enough fields on this moon. Upgrade your Moon Base or use a moon field item to get more fields.');
+                    } else {
+                        throw new Exception('Not enough fields on this planet. Upgrade your Terraformer or use a planet field item to get more fields.');
+                    }
+                }
+            }
+
+            $queue = new BuildingQueue();
+            $queue->planet_id = $planet->getPlanetId();
+            $queue->object_id = $building->id;
+            $queue->object_level_target = $next_level;
+            $queue->is_downgrade = false; // Explicitly set to false for upgrades
+
+            // Save the new queue item
+            $queue->save();
+            self::clearCache($planet->getPlanetId());
+
+            // Set the new queue item to start (if applicable)
+            $this->start($planet);
+        }, 5);
+
+        // Increment daily task progress for building upgrade (outside planet lock)
         $player = $planet->getPlayer();
         if ($player !== null && app()->bound(DailyTaskService::class)) {
             $dailyTaskService = resolve(DailyTaskService::class);
             $dailyTaskService->incrementProgress($player->getUser(), 'upgrade_building', 1);
         }
-
-        // Set the new queue item to start (if applicable)
-        $this->start($planet);
     }
 
     /**
@@ -393,128 +404,118 @@ class BuildingQueueService
             throw new Exception('Planet has no owner.');
         }
 
-        $queue_items = BuildingQueue::where([
-            ['planet_id', $planet->getPlanetId()],
-            ['canceled', 0],
-            ['processed', 0],
-            ['building', 0],
-        ])
-            ->orderBy('id', 'asc')
-            ->get();
-
-        foreach ($queue_items as $queue_item) {
-            $object = ObjectService::getObjectById($queue_item->object_id);
-            $is_downgrade = $queue_item->is_downgrade ?? false;
-
-            // Get price and build time based on whether it's an upgrade or downgrade
-            if ($is_downgrade) {
-                $price = ObjectService::getObjectDowngradePrice($object->machine_name, $planet);
-                $build_time = $planet->getBuildingDowngradeTime($object->machine_name);
-            } else {
-                $price = ObjectService::getObjectPrice($object->machine_name, $planet);
-                $build_time = $planet->getBuildingConstructionTime($object->machine_name);
+        DB::transaction(function () use ($planet, $player, $time_start): void {
+            Planet::where('id', $planet->getPlanetId())->lockForUpdate()->first();
+            if (!$planet->getPlanet()->isDirty()) {
+                $planet->reloadPlanet();
             }
+            self::clearCache($planet->getPlanetId());
 
-            // Only start the queue item if there are no other queue items building
-            // for this planet.
-            $current_queue = $this->retrieveQueue($planet);
-            $currently_building = $current_queue->getCurrentlyBuildingFromQueue();
-            if (!empty($currently_building)) {
-                // There already is something else building, don't start a new one.
-                break;
+            $queue_items = BuildingQueue::where([
+                ['planet_id', $planet->getPlanetId()],
+                ['canceled', 0],
+                ['processed', 0],
+                ['building', 0],
+            ])
+                ->orderBy('id', 'asc')
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($queue_items as $queue_item) {
+                $object = ObjectService::getObjectById($queue_item->object_id);
+                $is_downgrade = $queue_item->is_downgrade ?? false;
+
+                // Get price and build time based on whether it's an upgrade or downgrade
+                if ($is_downgrade) {
+                    $price = ObjectService::getObjectDowngradePrice($object->machine_name, $planet);
+                    $build_time = $planet->getBuildingDowngradeTime($object->machine_name);
+                } else {
+                    $price = ObjectService::getObjectPrice($object->machine_name, $planet);
+                    $build_time = $planet->getBuildingConstructionTime($object->machine_name);
+                }
+
+                // Only start the queue item if there are no other queue items building
+                // for this planet.
+                self::clearCache($planet->getPlanetId());
+                $current_queue = $this->retrieveQueue($planet);
+                $currently_building = $current_queue->getCurrentlyBuildingFromQueue();
+                if (!empty($currently_building)) {
+                    // There already is something else building, don't start a new one.
+                    break;
+                }
+
+                $current_level = $planet->getObjectLevel($object->machine_name);
+
+                // Sanity check: validate target level
+                if ($is_downgrade) {
+                    $expected_target = $current_level - 1;
+
+                    if ($queue_item->object_level_target != $expected_target) {
+                        $queue_item->object_level_target = $expected_target;
+                        $queue_item->save();
+                    }
+
+                    if ($expected_target < 0) {
+                        $this->cancel($planet, $queue_item->id, $queue_item->object_id);
+                        continue;
+                    }
+
+                    if (!ObjectService::canDowngradeBuilding($object->machine_name, $planet)) {
+                        $this->cancel($planet, $queue_item->id, $queue_item->object_id);
+                        continue;
+                    }
+
+                    if ($object->machine_name === 'research_lab' && $player->isResearching()) {
+                        $this->cancel($planet, $queue_item->id, $queue_item->object_id);
+                        continue;
+                    }
+
+                    if ($object->machine_name === 'shipyard' && $player->isBuildingShipsOrDefense()) {
+                        $this->cancel($planet, $queue_item->id, $queue_item->object_id);
+                        continue;
+                    }
+                } else {
+                    if ($queue_item->object_level_target != ($current_level + 1)) {
+                        $this->cancel($planet, $queue_item->id, $queue_item->object_id);
+                        continue;
+                    }
+
+                    if ($object->machine_name === 'research_lab' && $player->isResearching()) {
+                        $this->cancel($planet, $queue_item->id, $queue_item->object_id);
+                        continue;
+                    }
+
+                    if (!ObjectService::objectRequirementsWithLevelsMet($object->machine_name, $queue_item->object_level_target, $planet)) {
+                        $this->cancel($planet, $queue_item->id, $queue_item->object_id);
+                        continue;
+                    }
+                }
+
+                // Deduct resources
+                try {
+                    $planet->deductResources($price);
+                } catch (RuntimeException) {
+                    $this->cancel($planet, $queue_item->id, $queue_item->object_id);
+                    continue;
+                }
+
+                $effectiveTimeStart = $time_start ?: (int)Date::now()->timestamp;
+
+                $queue_item->time_duration = $build_time;
+                $queue_item->time_start = $effectiveTimeStart;
+                $queue_item->time_end = $queue_item->time_start + $queue_item->time_duration;
+                $queue_item->building = 1;
+                $queue_item->metal = $price->metal->get();
+                $queue_item->crystal = $price->crystal->get();
+                $queue_item->deuterium = $price->deuterium->get();
+                $queue_item->save();
+                self::clearCache($planet->getPlanetId());
+
+                if ($queue_item->time_end <= Date::now()->timestamp) {
+                    $planet->updateBuildingQueue();
+                }
             }
-
-            $current_level = $planet->getObjectLevel($object->machine_name);
-
-            // Sanity check: validate target level
-            if ($is_downgrade) {
-                // For downgrade: target should be current_level - 1
-                // If there was an upgrade before this downgrade in queue,
-                // the current_level might have changed, so we always recalculate the target
-                $expected_target = $current_level - 1;
-
-                // Always update target level to match current level at start time
-                // This handles the case where upgrades completed before this downgrade
-                if ($queue_item->object_level_target != $expected_target) {
-                    $queue_item->object_level_target = $expected_target;
-                    $queue_item->save();
-                }
-
-                // Ensure target is valid (cannot downgrade below 0)
-                if ($expected_target < 0) {
-                    $this->cancel($planet, $queue_item->id, $queue_item->object_id);
-                    continue;
-                }
-
-                // Check if building can still be downgraded (dependencies might have changed)
-                if (!ObjectService::canDowngradeBuilding($object->machine_name, $planet)) {
-                    $this->cancel($planet, $queue_item->id, $queue_item->object_id);
-                    continue;
-                }
-
-                // Check if Research Lab is being downgraded while research is in progress
-                if ($object->machine_name === 'research_lab' && $player->isResearching()) {
-                    $this->cancel($planet, $queue_item->id, $queue_item->object_id);
-                    continue;
-                }
-
-                // Check if Shipyard is being downgraded while ships/defense are being built
-                if ($object->machine_name === 'shipyard' && $player->isBuildingShipsOrDefense()) {
-                    $this->cancel($planet, $queue_item->id, $queue_item->object_id);
-                    continue;
-                }
-            } else {
-                // For upgrade: target should be current_level + 1
-                if ($queue_item->object_level_target != ($current_level + 1)) {
-                    // Error, cancel build queue item.
-                    $this->cancel($planet, $queue_item->id, $queue_item->object_id);
-                    continue;
-                }
-
-                // Sanity check: check if the Research Lab is tried to upgrade when research is in progress
-                if ($object->machine_name === 'research_lab' && $player->isResearching()) {
-                    // Error, cancel build queue item.
-                    $this->cancel($planet, $queue_item->id, $queue_item->object_id);
-                    continue;
-                }
-
-                // Sanity check: check if the building requirements are still met. If not,
-                // then cancel build request.
-                if (!ObjectService::objectRequirementsWithLevelsMet($object->machine_name, $queue_item->object_level_target, $planet)) {
-                    $this->cancel($planet, $queue_item->id, $queue_item->object_id);
-                    continue;
-                }
-            }
-
-            // Deduct resources
-            try {
-                $planet->deductResources($price);
-            } catch (RuntimeException $e) {
-                // Insufficient resources so we cancel the build request.
-                $this->cancel($planet, $queue_item->id, $queue_item->object_id);
-                continue;
-            }
-
-            if (!$time_start) {
-                $time_start = (int)Date::now()->timestamp;
-            }
-
-            $queue_item->time_duration = $build_time;
-            $queue_item->time_start = $time_start;
-            $queue_item->time_end = $queue_item->time_start + $queue_item->time_duration;
-            $queue_item->building = 1;
-            $queue_item->metal = $price->metal->get();
-            $queue_item->crystal = $price->crystal->get();
-            $queue_item->deuterium = $price->deuterium->get();
-            $queue_item->save();
-
-            // If the calculated end time is lower than or equal to the current time,
-            // we force that the planet is updated again which will grant
-            // the building immediately without having to wait for a refresh.
-            if ($queue_item->time_end <= Date::now()->timestamp) {
-                $planet->updateBuildingQueue();
-            }
-        }
+        }, 5);
     }
 
     /**
@@ -528,48 +529,45 @@ class BuildingQueueService
      */
     public function cancel(PlanetService $planet, int $building_queue_id, int $building_id): void
     {
-        $queue_item = BuildingQueue::where([
-            ['id', $building_queue_id],
-            ['planet_id', $planet->getPlanetId()],
-            ['object_id', $building_id],
-            ['processed', 0],
-            ['canceled', 0],
-        ])->first();
-
-        // If object is found: add canceled flag.
-        if ($queue_item) {
-            // Give back resources if the current entry was already building.
-            if ($queue_item->building === 1) {
-                $planet->addResources(new Resources($queue_item->metal, $queue_item->crystal, $queue_item->deuterium, 0));
+        DB::transaction(function () use ($planet, $building_queue_id, $building_id): void {
+            Planet::where('id', $planet->getPlanetId())->lockForUpdate()->first();
+            if (!$planet->getPlanet()->isDirty()) {
+                $planet->reloadPlanet();
             }
 
-            // Add canceled flag to the main entry.
-            $queue_item->building = 0;
-            $queue_item->canceled = 1;
+            $queue_item = BuildingQueue::where([
+                ['id', $building_queue_id],
+                ['planet_id', $planet->getPlanetId()],
+                ['object_id', $building_id],
+                ['processed', 0],
+                ['canceled', 0],
+            ])->lockForUpdate()->first();
 
-            $queue_item->save();
+            // If object is found: add canceled flag and refund resources atomically.
+            if ($queue_item) {
+                if ($queue_item->building === 1) {
+                    $planet->addResources(new Resources($queue_item->metal, $queue_item->crystal, $queue_item->deuterium, 0));
+                }
 
-            // Check if requirements for all other items in the queue are still met.
-            // So e.g. if user cancels build order for metal mine
-            // level 5 then any other already queued build orders for lvl 6,7,8 etc.
-            // will also be canceled. Same applies to building requirements,
-            // if user cancels build order for robotics factory which is requirement
-            // for shipyard then shipyard will also be canceled.
-            // Requirements are checked only for building queue objects as
-            // unit queue objects cannot be canceled.
-            $this->cancelItemMissingRequirements($planet);
+                $queue_item->building = 0;
+                $queue_item->canceled = 1;
+                $queue_item->save();
+                self::clearCache($planet->getPlanetId());
 
-            $player = $planet->getPlayer();
-            if ($player === null) {
-                throw new Exception('Planet has no owner.');
+                $this->cancelItemMissingRequirements($planet);
+
+                $player = $planet->getPlayer();
+                if ($player === null) {
+                    throw new Exception('Planet has no owner.');
+                }
+
+                $research_queue = resolve(ResearchQueueService::class);
+                $research_queue->cancelItemMissingRequirements($player, $planet);
+
+                // Set the next queue item to start (if applicable)
+                $this->start($planet);
             }
-
-            $research_queue = resolve(ResearchQueueService::class);
-            $research_queue->cancelItemMissingRequirements($player, $planet);
-
-            // Set the next queue item to start (if applicable)
-            $this->start($planet);
-        }
+        }, 5);
     }
 
     /**

@@ -487,6 +487,8 @@ abstract class GameMission
                                 $mission->system_to = $parentCoords->system;
                                 $mission->position_to = $parentCoords->position;
                                 $mission->save();
+                                // Acquire the row lock on the redirected parent planet before arrival.
+                                $this->lockTargetPlanet($mission);
                                 // Proceed to processArrival on the parent planet!
                             } else {
                                 // Parent planet also destroyed/not found - return fleet untouched
@@ -539,6 +541,8 @@ abstract class GameMission
                             $mission->system_to = $parentCoords->system;
                             $mission->position_to = $parentCoords->position;
                             $mission->save();
+                            // Acquire the row lock on the redirected parent planet before return credit.
+                            $this->lockTargetPlanet($mission);
                         }
                     }
                 }
@@ -571,7 +575,7 @@ abstract class GameMission
 
         $this->targetPlanetActivityMinutes = $targetPlanet->getMinutesSinceLastUpdate();
 
-        $targetPlanet->update();
+        $targetPlanet->update(true);
     }
 
     /**

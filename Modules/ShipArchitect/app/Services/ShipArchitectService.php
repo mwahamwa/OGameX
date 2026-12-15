@@ -4,6 +4,8 @@ namespace Modules\ShipArchitect\Services;
 
 use Exception;
 use Modules\ShipArchitect\Models\CustomShipBlueprint;
+use Modules\ShipArchitect\Models\CustomShipQueue;
+use Modules\ShipArchitect\Models\PlanetCustomShip;
 use OGame\Models\Planet;
 use OGame\Models\User;
 use OGame\Services\PlayerService;
@@ -229,6 +231,25 @@ class ShipArchitectService
 
         if ($blueprintId !== null) {
             $blueprint = CustomShipBlueprint::where('user_id', $user->id)->where('id', $blueprintId)->firstOrFail();
+
+            $hasBuiltOrQueuedShips = PlanetCustomShip::where('blueprint_id', $blueprint->id)
+                ->where('amount', '>', 0)
+                ->exists()
+                || CustomShipQueue::where('blueprint_id', $blueprint->id)
+                    ->where('processed', false)
+                    ->exists();
+
+            $specsChanged = $blueprint->base_chassis !== $stats['base_chassis']
+                || $blueprint->hull_module !== $stats['hull_module']
+                || $blueprint->weapon_module !== $stats['weapon_module']
+                || $blueprint->engine_module !== $stats['engine_module']
+                || $blueprint->special_module !== $stats['special_module']
+                || $blueprint->rapidfire_settings != $stats['rapidfire_settings'];
+
+            if ($hasBuiltOrQueuedShips && $specsChanged) {
+                throw new Exception('Cannot modify combat or cost specifications of a blueprint with existing or queued ships.');
+            }
+
             $blueprint->update([
                 'name' => $name,
                 'base_chassis' => $stats['base_chassis'],
