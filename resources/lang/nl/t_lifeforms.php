@@ -595,6 +595,7 @@ return [
         'item_not_found' => 'Voorwerp niet gevonden in deze tier.',
         'not_enough_artifacts_error' => 'Je hebt niet genoeg artefacten.',
         'bonus_claimed_success' => 'Bonusvoorwerp succesvol geclaimd en toegevoegd aan je inventaris!',
+        'already_claimed' => 'Deze beloning uit de artefactenwinkel is al geclaimd.',
         'item_bought_success' => 'Voorwerp succesvol gekocht in de Artefactenwinkel!',
         'tier_name' => 'Niveau :tier',
         'items' => [

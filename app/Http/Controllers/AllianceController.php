@@ -1301,9 +1301,23 @@ class AllianceController extends OGameController
     }
 
     /**
+     * Check whether the player is the alliance founder or holds PERMISSION_MANAGE_ALLY.
+     */
+    private function canManageDiplomacy(AllianceService $allianceService, Alliance $alliance, PlayerService $player): bool
+    {
+        if ($alliance->founder_user_id === $player->getId()) {
+            return true;
+        }
+
+        $member = $allianceService->getAllianceMember($alliance->id, $player->getId());
+
+        return $member !== null && $member->hasPermission(AllianceRank::PERMISSION_MANAGE_ALLY);
+    }
+
+    /**
      * Declare war against another alliance.
      */
-    public function declareWar(Request $request, AllianceWarService $warService, PlayerService $player): RedirectResponse
+    public function declareWar(Request $request, AllianceService $allianceService, AllianceWarService $warService, PlayerService $player): RedirectResponse
     {
         $userAllianceId = $player->getUser()->alliance_id;
         if (!$userAllianceId) {
@@ -1313,6 +1327,10 @@ class AllianceController extends OGameController
         $targetAllianceId = (int) $request->input('target_alliance_id');
         $targetAlliance = Alliance::find($targetAllianceId);
         $userAlliance = Alliance::find($userAllianceId);
+
+        if ($userAlliance && !$this->canManageDiplomacy($allianceService, $userAlliance, $player)) {
+            return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.invalid_operation'));
+        }
 
         if ($targetAlliance && $userAlliance && $targetAlliance->id !== $userAlliance->id) {
             $reason = (string) $request->input('reason', __('t_messages.alliance_diplomacy.official_war_reason'));
@@ -1326,15 +1344,18 @@ class AllianceController extends OGameController
     /**
      * Request or accept ceasefire in a war.
      */
-    public function requestCeasefire(Request $request, AllianceWarService $warService, PlayerService $player): RedirectResponse
+    public function requestCeasefire(Request $request, AllianceService $allianceService, AllianceWarService $warService, PlayerService $player): RedirectResponse
     {
         $userAllianceId = $player->getUser()->alliance_id;
         $warId = (int) $request->input('war_id');
         $war = AllianceWar::find($warId);
         $userAlliance = Alliance::find($userAllianceId);
 
-        if ($war && $userAlliance) {
-            $warService->requestCeasefire($war, $userAlliance);
+        if ($userAlliance && !$this->canManageDiplomacy($allianceService, $userAlliance, $player)) {
+            return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.invalid_operation'));
+        }
+
+        if ($war && $userAlliance && $warService->requestCeasefire($war, $userAlliance)) {
             return redirect()->route('alliance.index')->with('success', __('t_messages.alliance_diplomacy.ceasefire_requested'));
         }
 
@@ -1344,7 +1365,7 @@ class AllianceController extends OGameController
     /**
      * Propose diplomatic pact.
      */
-    public function proposePact(Request $request, AllianceWarService $warService, PlayerService $player): RedirectResponse
+    public function proposePact(Request $request, AllianceService $allianceService, AllianceWarService $warService, PlayerService $player): RedirectResponse
     {
         $userAllianceId = $player->getUser()->alliance_id;
         if (!$userAllianceId) {
@@ -1355,6 +1376,10 @@ class AllianceController extends OGameController
         $type = (string) $request->input('type', 'nap');
         $targetAlliance = Alliance::find($targetAllianceId);
         $userAlliance = Alliance::find($userAllianceId);
+
+        if ($userAlliance && !$this->canManageDiplomacy($allianceService, $userAlliance, $player)) {
+            return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.invalid_operation'));
+        }
 
         if ($targetAlliance && $userAlliance && $targetAlliance->id !== $userAlliance->id) {
             $warService->proposePact($userAlliance, $targetAlliance, $type);
@@ -1367,15 +1392,18 @@ class AllianceController extends OGameController
     /**
      * Accept diplomatic pact.
      */
-    public function acceptPact(Request $request, AllianceWarService $warService, PlayerService $player): RedirectResponse
+    public function acceptPact(Request $request, AllianceService $allianceService, AllianceWarService $warService, PlayerService $player): RedirectResponse
     {
         $userAllianceId = $player->getUser()->alliance_id;
         $pactId = (int) $request->input('pact_id');
         $pact = AlliancePact::find($pactId);
         $userAlliance = Alliance::find($userAllianceId);
 
-        if ($pact && $userAlliance) {
-            $warService->acceptPact($pact, $userAlliance);
+        if ($userAlliance && !$this->canManageDiplomacy($allianceService, $userAlliance, $player)) {
+            return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.invalid_operation'));
+        }
+
+        if ($pact && $userAlliance && $warService->acceptPact($pact, $userAlliance)) {
             return redirect()->route('alliance.index')->with('success', __('t_messages.alliance_diplomacy.pact_accepted_success'));
         }
 
@@ -1385,11 +1413,15 @@ class AllianceController extends OGameController
     /**
      * Deploy alliance jump beacon on current planet.
      */
-    public function deployBeacon(Request $request, AllianceJumpBeaconService $beaconService, PlayerService $player): RedirectResponse
+    public function deployBeacon(Request $request, AllianceService $allianceService, AllianceJumpBeaconService $beaconService, PlayerService $player): RedirectResponse
     {
         $userAlliance = $player->getAlliance();
         if (!$userAlliance) {
             return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.no_alliance'));
+        }
+
+        if (!$this->canManageDiplomacy($allianceService, $userAlliance, $player)) {
+            return redirect()->route('alliance.index')->with('error', __('t_messages.alliance_diplomacy.invalid_operation'));
         }
 
         $currentPlanet = $player->planets->current();

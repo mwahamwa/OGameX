@@ -129,7 +129,7 @@ abstract class GameMessage
             $this->message->params = [];
         }
 
-        $params = $this->checkParams($this->message->params);
+        $params = $this->escapeParams($this->checkParams($this->message->params));
 
         // Get the message subject from the language files.
         $translatedSubject = __('t_messages.' . $this->key . '.subject', $params);
@@ -152,8 +152,8 @@ abstract class GameMessage
 
         $params = $this->checkParams($this->message->params);
 
-        // Certain reserved params such as resources should be formatted with number_format.
-        $params = $this->formatReservedParams($params);
+        // Certain reserved params such as resources should be formatted with number_format, then HTML-escaped.
+        $params = $this->escapeParams($this->formatReservedParams($params));
 
         // Get the message body from the language files.
         $translatedBody = nl2br(__('t_messages.' . $this->key . '.body', $params));
@@ -283,6 +283,22 @@ abstract class GameMessage
     }
 
     /**
+     * HTML-escape message parameters before injecting into translated bodies rendered via {!! ... !!}.
+     *
+     * @param array<string, mixed> $params
+     * @return array<string, string>
+     */
+    protected function escapeParams(array $params): array
+    {
+        $escaped = [];
+        foreach ($params as $key => $value) {
+            $escaped[(string) $key] = e((string) $value);
+        }
+
+        return $escaped;
+    }
+
+    /**
      * Replace placeholders in the message body with actual values.
      *
      * @param string $body
@@ -305,7 +321,7 @@ abstract class GameMessage
             }
 
             if ($playerService !== null && $playerService->getId() > 0) {
-                $playerName = $playerService->getUsername();
+                $playerName = e($playerService->getUsername());
             } else {
                 $playerName = 'Unknown Player';
             }
@@ -344,7 +360,7 @@ abstract class GameMessage
                 }
                 $planetName = '<a href="' . route('galaxy.index', ['galaxy' => $planetService->getPlanetCoordinates()->galaxy, 'system' => $planetService->getPlanetCoordinates()->system, 'position' => $planetService->getPlanetCoordinates()->position]) . '" class="txt_link">'
                                 . $planetIconHtml . ' '
-                                . $planetService->getPlanetName() . ' [' . $planetService->getPlanetCoordinates()->asString() . ']</a>';
+                                . e($planetService->getPlanetName()) . ' [' . $planetService->getPlanetCoordinates()->asString() . ']</a>';
             } else {
                 $planetName = __('Unknown Planet');
             }

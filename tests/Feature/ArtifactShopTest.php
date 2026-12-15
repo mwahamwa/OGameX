@@ -126,5 +126,45 @@ class ArtifactShopTest extends IsolatedAccountTestCase
             'item_ref' => 'item_d6139fe75fe33446_240',
             'amount' => 2,
         ]);
+
+        // Second claim of the same bonus slot must be rejected (no infinite free items)
+        $repeat = $this->actingAs($user)->postJson(route('artifactshop.buy'), [
+            'tier_id' => 1,
+            'item_id' => 'bonus_item',
+        ]);
+        $repeat->assertStatus(400);
+        $repeat->assertJson(['success' => false]);
+    }
+
+    /**
+     * Security: players cannot skip straight to Tier 7 artifact_pack_2000 or loop it for infinite artifacts.
+     */
+    public function testArtifactShopEnforcesSequentialTiersAndPreventsArtifactPackLoop(): void
+    {
+        $user = User::findOrFail($this->currentUserId);
+        $user->artifacts = 5000;
+        $user->save();
+
+        // Jumping directly to Tier 7 without claiming Tiers 1..6 must fail
+        $skip = $this->actingAs($user)->postJson(route('artifactshop.buy'), [
+            'tier_id' => 7,
+            'item_id' => 'artifact_pack_2000',
+        ]);
+        $skip->assertStatus(400);
+        $skip->assertJson(['success' => false]);
+
+        // Duplicate purchase of Tier 1 standard slot must also fail
+        $first = $this->actingAs($user)->postJson(route('artifactshop.buy'), [
+            'tier_id' => 1,
+            'item_id' => 'kraken_platine_lf',
+        ]);
+        $first->assertStatus(200);
+
+        $second = $this->actingAs($user)->postJson(route('artifactshop.buy'), [
+            'tier_id' => 1,
+            'item_id' => 'newtron_platine_lf',
+        ]);
+        $second->assertStatus(400);
+        $second->assertJson(['success' => false]);
     }
 }

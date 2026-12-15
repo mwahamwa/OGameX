@@ -91,20 +91,29 @@ class TwoFactorAuthenticationTest extends IsolatedAccountTestCase
     public function test_user_can_view_and_regenerate_recovery_codes(): void
     {
         // Enable & confirm 2FA
-        $this->postJson(route('options.two-factor.enable'));
+        $password = 'RecoveryPass123!';
         $user = User::findOrFail($this->currentUserId);
+        $user->password = bcrypt($password);
+        $user->save();
+
+        $this->postJson(route('options.two-factor.enable'));
+        $user->refresh();
         $this->assertNotNull($user->two_factor_secret);
         $validCode = resolve(Google2FA::class)->getCurrentOtp((string) decrypt($user->two_factor_secret));
         $this->postJson(route('options.two-factor.confirm'), ['code' => $validCode]);
 
-        // Get recovery codes
-        $getCodesResponse = $this->getJson(route('options.two-factor.recovery-codes'));
+        // Without password, recovery codes & regeneration are rejected
+        $this->postJson(route('options.two-factor.recovery-codes'))->assertStatus(422);
+        $this->postJson(route('options.two-factor.regenerate-recovery-codes'))->assertStatus(422);
+
+        // Get recovery codes with password confirmation
+        $getCodesResponse = $this->postJson(route('options.two-factor.recovery-codes'), ['password' => $password]);
         $getCodesResponse->assertOk();
         $initialCodes = $getCodesResponse->json('recovery_codes');
         $this->assertCount(8, $initialCodes);
 
-        // Regenerate recovery codes
-        $regenResponse = $this->postJson(route('options.two-factor.regenerate-recovery-codes'));
+        // Regenerate recovery codes with password confirmation
+        $regenResponse = $this->postJson(route('options.two-factor.regenerate-recovery-codes'), ['password' => $password]);
         $regenResponse->assertOk();
         $newCodes = $regenResponse->json('recovery_codes');
         $this->assertCount(8, $newCodes);
@@ -112,19 +121,27 @@ class TwoFactorAuthenticationTest extends IsolatedAccountTestCase
     }
 
     /**
-     * Test disabling 2FA clears secret, recovery codes, and confirmation timestamp.
+     * Test disabling 2FA requires current password and clears secret, recovery codes, and confirmation timestamp.
      */
     public function test_user_can_disable_two_factor_authentication(): void
     {
+        $password = 'DisablePass123!';
+        $user = User::findOrFail($this->currentUserId);
+        $user->password = bcrypt($password);
+        $user->save();
+
         // Enable & confirm 2FA
         $this->postJson(route('options.two-factor.enable'));
-        $user = User::findOrFail($this->currentUserId);
+        $user->refresh();
         $this->assertNotNull($user->two_factor_secret);
         $validCode = resolve(Google2FA::class)->getCurrentOtp((string) decrypt($user->two_factor_secret));
         $this->postJson(route('options.two-factor.confirm'), ['code' => $validCode]);
 
-        // Disable 2FA
-        $disableResponse = $this->postJson(route('options.two-factor.disable'));
+        // Disabling without valid password must fail
+        $this->postJson(route('options.two-factor.disable'), ['password' => 'wrong'])->assertStatus(422);
+
+        // Disable 2FA with valid password
+        $disableResponse = $this->postJson(route('options.two-factor.disable'), ['password' => $password]);
         $disableResponse->assertOk();
         $disableResponse->assertJson(['success' => true]);
 

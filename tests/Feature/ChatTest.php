@@ -750,4 +750,28 @@ class ChatTest extends IsolatedAccountTestCase
         ]);
         $throttled->assertStatus(429);
     }
+
+    /**
+     * Security: msg2reply cannot exfiltrate private messages belonging to other players.
+     */
+    public function testReplyToIdCannotExfiltrateForeignMessages(): void
+    {
+        $alice = User::factory()->create(['username' => 'AliceSecret_' . uniqid()]);
+        $bob = User::factory()->create(['username' => 'BobSecret_' . uniqid()]);
+        $chatService = resolve(ChatService::class);
+
+        $privateMsg = $chatService->sendDirectMessage($alice->id, $bob->id, 'TOP_SECRET_FLEET_COORD_42');
+
+        $response = $this->post('/chat/send', [
+            'mode' => 1,
+            'playerId' => $alice->id,
+            'text' => 'Probe reply',
+            'msg2reply' => $privateMsg->id,
+        ]);
+
+        $response->assertStatus(200);
+        $response->assertJson(['status' => 'OK']);
+        $this->assertArrayNotHasKey('refContent', $response->json());
+        $this->assertArrayNotHasKey('refAuthor', $response->json());
+    }
 }

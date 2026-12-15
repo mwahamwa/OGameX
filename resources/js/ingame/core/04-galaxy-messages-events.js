@@ -4464,8 +4464,11 @@ function initOverview() {
     var locationObj = window.location;
     errorBoxDecision(planetMoveLoca["askTitle"], planetMoveLoca["askCancel"], planetMoveLoca["yes"], planetMoveLoca["no"], function () {
       $.ajax({
-        method: "get",
+        method: "post",
         url: thisObj.attr("rel"),
+        data: {
+          _token: (typeof token !== "undefined" ? token : $('meta[name="csrf-token"]').attr("content"))
+        },
         dataType: "json",
         cache: false,
         success: function (data) {

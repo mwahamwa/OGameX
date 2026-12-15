@@ -109,6 +109,14 @@ class PlanetMoveService
             return false;
         }
 
+        // Bypass any stale in-memory static queue caches before re-validating blocking queues.
+        BuildingQueueService::clearCache($move->planet_id);
+        UnitQueueService::clearCache($move->planet_id);
+        $planetPlayerForCache = $planet->getPlayer();
+        if ($planetPlayerForCache !== null) {
+            ResearchQueueService::clearCache($planetPlayerForCache->getId());
+        }
+
         // Re-validate no active building queue.
         $buildingQueue = $buildingQueueService->retrieveQueueItems($planet);
         if ($buildingQueue->isNotEmpty()) {

@@ -57,7 +57,7 @@
     initNotes();
     @if (isset($success) && !empty($success))
     $(document).ready(function () {
-        fadeBox("{!! $success !!}", 0);
+        fadeBox(@json($success), 0);
     });
     @endif
 </script>

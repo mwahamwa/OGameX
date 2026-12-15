@@ -4,6 +4,7 @@ namespace OGame\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 use Laravel\Fortify\Actions\ConfirmTwoFactorAuthentication;
 use Laravel\Fortify\Actions\DisableTwoFactorAuthentication;
@@ -86,6 +87,13 @@ class TwoFactorAuthenticationController extends OGameController
         DisableTwoFactorAuthentication $disable
     ): JsonResponse {
         $user = $player->getUser();
+        if (!Hash::check((string) $request->input('password', ''), (string) $user->password)) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.options.msg_password_incorrect'),
+            ], 422);
+        }
+
         $disable($user);
 
         return response()->json([
@@ -95,14 +103,22 @@ class TwoFactorAuthenticationController extends OGameController
     }
 
     /**
-     * Get recovery codes for the current player.
+     * Get recovery codes for the current player (requires current password confirmation).
      *
+     * @param Request $request
      * @param PlayerService $player
      * @return JsonResponse
      */
-    public function recoveryCodes(PlayerService $player): JsonResponse
+    public function recoveryCodes(Request $request, PlayerService $player): JsonResponse
     {
         $user = $player->getUser();
+        if (!Hash::check((string) $request->input('password', ''), (string) $user->password)) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.options.msg_password_incorrect'),
+                'recovery_codes' => [],
+            ], 422);
+        }
 
         if (empty($user->two_factor_secret)) {
             return response()->json([
@@ -116,17 +132,26 @@ class TwoFactorAuthenticationController extends OGameController
     }
 
     /**
-     * Regenerate recovery codes for the current player.
+     * Regenerate recovery codes for the current player (requires current password confirmation).
      *
+     * @param Request $request
      * @param PlayerService $player
      * @param GenerateNewRecoveryCodes $generate
      * @return JsonResponse
      */
     public function regenerateRecoveryCodes(
+        Request $request,
         PlayerService $player,
         GenerateNewRecoveryCodes $generate
     ): JsonResponse {
         $user = $player->getUser();
+        if (!Hash::check((string) $request->input('password', ''), (string) $user->password)) {
+            return response()->json([
+                'success' => false,
+                'message' => __('t_ingame.options.msg_password_incorrect'),
+                'recovery_codes' => [],
+            ], 422);
+        }
 
         if (empty($user->two_factor_secret)) {
             return response()->json([

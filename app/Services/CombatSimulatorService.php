@@ -9,6 +9,7 @@ use OGame\GameMissions\BattleEngine\PhpBattleEngine;
 use OGame\GameMissions\BattleEngine\RustBattleEngine;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\EspionageReport;
+use OGame\Models\Message;
 use OGame\Models\Resources;
 use OGame\Models\UserTech;
 
@@ -69,8 +70,12 @@ class CombatSimulatorService
         $targetPlayerName = null;
 
         if ($reportId) {
+            // Prevent cross-user IDOR: only load espionage reports present in the player's own messages.
+            $canAccessReport = Message::where('user_id', $player->getId())
+                ->where('espionage_report_id', $reportId)
+                ->exists();
             /** @var EspionageReport|null $report */
-            $report = EspionageReport::find($reportId);
+            $report = $canAccessReport ? EspionageReport::find($reportId) : null;
             if ($report) {
                 $targetCoordinates = $report->planet_galaxy . ':' . $report->planet_system . ':' . $report->planet_position;
 
@@ -154,13 +159,14 @@ class CombatSimulatorService
      */
     public function simulate(PlayerService $attackerPlayer, array $params, int $iterations = 10): array
     {
-        $iterations = max(1, min(50, $iterations));
+        $iterations = max(1, min(20, $iterations));
+        $maxUnitsPerType = 10_000_000;
 
         // Build Attacker Units
         $attackerUnits = new UnitCollection();
         $attackerInputShips = $params['attacker_ships'] ?? [];
         foreach (ObjectService::getShipObjects() as $ship) {
-            $amount = (int)($attackerInputShips[$ship->machine_name] ?? 0);
+            $amount = min($maxUnitsPerType, max(0, (int)($attackerInputShips[$ship->machine_name] ?? 0)));
             if ($amount > 0) {
                 $attackerUnits->addUnit($ship, $amount);
             }
@@ -170,7 +176,7 @@ class CombatSimulatorService
         $defenderUnits = new UnitCollection();
         $defenderInputShips = $params['defender_ships'] ?? [];
         foreach (ObjectService::getShipObjects() as $ship) {
-            $amount = (int)($defenderInputShips[$ship->machine_name] ?? 0);
+            $amount = min($maxUnitsPerType, max(0, (int)($defenderInputShips[$ship->machine_name] ?? 0)));
             if ($amount > 0) {
                 $defenderUnits->addUnit($ship, $amount);
             }
@@ -181,13 +187,19 @@ class CombatSimulatorService
             if (in_array($defense->machine_name, ['interplanetary_missile', 'anti_ballistic_missile'])) {
                 continue;
             }
-            $amount = (int)($defenderInputDefense[$defense->machine_name] ?? 0);
+            $amount = min($maxUnitsPerType, max(0, (int)($defenderInputDefense[$defense->machine_name] ?? 0)));
             if (in_array($defense->machine_name, ['small_shield_dome', 'large_shield_dome'])) {
                 $amount = min(1, max(0, $amount));
             }
             if ($amount > 0) {
                 $defenderUnits->addUnit($defense, $amount);
             }
+        }
+
+        $engineType = $this->settingsService->get('battle_engine', 'rust');
+        if ($engineType === 'php' && ($attackerUnits->getAmount() + $defenderUnits->getAmount()) > 50_000) {
+            // Prevent synchronous OOM on pure-PHP engine when simulating huge unit counts
+            $iterations = min($iterations, 2);
         }
 
         // Target Resources for loot calculation

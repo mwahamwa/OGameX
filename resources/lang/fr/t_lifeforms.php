@@ -722,6 +722,7 @@ return array(
     'item_not_found' => 'Objet introuvable dans ce rang.',
     'not_enough_artifacts_error' => 'Vous n\'avez pas assez d\'artéfacts.',
     'bonus_claimed_success' => 'Objet bonus réclamé avec succès et ajouté à votre inventaire !',
+    'already_claimed' => 'Cette récompense de la boutique d\'artéfacts a déjà été récupérée.',
     'item_bought_success' => 'Objet acheté avec succès dans la boutique d\'artéfacts !',
     'tier_name' => 'Rang :tier',
     'items' =>

@@ -595,6 +595,7 @@ return [
         'item_not_found' => '在此階級找不到該物品。',
         'not_enough_artifacts_error' => '您沒有足夠的神器。',
         'bonus_claimed_success' => '成功領取獎勵物品並已加入您的物品欄！',
+        'already_claimed' => '此神器商店階級獎勵已被領取。',
         'item_bought_success' => '已成功從神器商店購買物品！',
         'tier_name' => '第 :tier 階級',
         'items' => [

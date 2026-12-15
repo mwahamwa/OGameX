@@ -265,8 +265,8 @@ class PlanetMoveTest extends IsolatedAccountTestCase
             'position' => $emptyCoordinate->position,
         ]);
 
-        // Cancel the move.
-        $response = $this->get('/ajax/planet-move/cancel');
+        // Cancel the move (POST with CSRF).
+        $response = $this->post('/ajax/planet-move/cancel', ['_token' => csrf_token()]);
         $response->assertStatus(200);
         $response->assertJson(['error' => '']);
 
@@ -496,8 +496,8 @@ class PlanetMoveTest extends IsolatedAccountTestCase
             'position' => $emptyCoordinate->position,
         ]);
 
-        // Cancel it.
-        $response = $this->get('/ajax/planet-move/cancel');
+        // Cancel it (POST with CSRF).
+        $response = $this->post('/ajax/planet-move/cancel', ['_token' => csrf_token()]);
         $response->assertStatus(200);
         $response->assertJson(['error' => '']);
 
@@ -512,6 +512,23 @@ class PlanetMoveTest extends IsolatedAccountTestCase
 
         $response->assertStatus(200);
         $response->assertJson(['error' => 'Relocation is on cooldown. Please wait before relocating again.']);
+    }
+
+    /**
+     * Security: out-of-bounds coordinates and GET cancel must be rejected.
+     */
+    public function testRelocationRejectsOutOfBoundsCoordinatesAndGetCancel(): void
+    {
+        $oob = $this->post('/ajax/planet-move', [
+            '_token' => csrf_token(),
+            'galaxy' => 999,
+            'system' => 999,
+            'position' => 4,
+        ]);
+        $oob->assertStatus(422);
+
+        $getCancel = $this->get('/ajax/planet-move/cancel');
+        $getCancel->assertStatus(405);
     }
 
     /**

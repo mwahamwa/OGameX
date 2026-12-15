@@ -595,6 +595,7 @@ return [
         'item_not_found' => 'Oggetto non trovato in questo livello.',
         'not_enough_artifacts_error' => 'Non hai abbastanza artefatti.',
         'bonus_claimed_success' => 'Oggetto bonus riscattato con successo e aggiunto al tuo inventario!',
+        'already_claimed' => 'Questa ricompensa del negozio di artefatti è già stata riscattata.',
         'item_bought_success' => 'Oggetto acquistato con successo dal Negozio Artefatti!',
         'tier_name' => 'Livello :tier',
         'items' => [

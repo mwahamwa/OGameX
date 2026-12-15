@@ -2,9 +2,13 @@
 
 namespace Tests\Feature;
 
+use OGame\Factories\GameMessageFactory;
+use OGame\Models\Alliance;
+use OGame\Models\Message;
 use OGame\Models\User;
 use OGame\Services\AllianceService;
 use OGame\Services\AllianceWarService;
+use OGame\Services\BbCodeParserService;
 use Tests\IsolatedAccountTestCase;
 
 class AllianceWarTest extends IsolatedAccountTestCase
@@ -83,5 +87,53 @@ class AllianceWarTest extends IsolatedAccountTestCase
         $this->assertTrue($cancelled);
         $pact->refresh();
         $this->assertEquals('cancelled', $pact->status);
+    }
+
+    /**
+     * Security: third-party alliances cannot accept pacts, ended wars are not matched as active,
+     * BBCode/URLs block javascript:, and GameMessage escapes user params.
+     */
+    public function testDiplomacySecurityAndXssSanitization(): void
+    {
+        $allianceService = resolve(AllianceService::class);
+        $warService = resolve(AllianceWarService::class);
+
+        $ally1 = $allianceService->createAlliance($this->currentUserId, $this->uniqueTag('S1'), $this->uniqueName('Sec Alpha'));
+        $u2 = User::factory()->create();
+        $ally2 = $allianceService->createAlliance($u2->id, $this->uniqueTag('S2'), $this->uniqueName('Sec Beta'));
+        $u3 = User::factory()->create();
+        $ally3 = $allianceService->createAlliance($u3->id, $this->uniqueTag('S3'), $this->uniqueName('Sec Gamma'));
+
+        // Third-party Alliance C cannot accept a pending pact between A and B
+        $pact = $warService->proposePact($ally1, $ally2, 'nap');
+        $this->assertFalse($warService->acceptPact($pact, $ally3));
+        $pact->refresh();
+        $this->assertSame('pending', $pact->status);
+
+        // Ended historical war must NOT be returned by getActiveWarBetween()
+        $war = $warService->declareWar($ally1, $ally2, 'History test');
+        $warService->endWarWithPeace($war);
+        $this->assertNull($warService->getActiveWarBetween($ally1->id, $ally2->id));
+
+        // BBCode rejects javascript: URLs and AllianceService rejects javascript: homepage
+        $bbcode = resolve(BbCodeParserService::class);
+        $parsed = $bbcode->parse('[url=javascript:alert(1)]Click[/url] <img src=x onerror=alert(1)>');
+        $this->assertStringNotContainsString('href="javascript:', $parsed);
+        $this->assertStringNotContainsString('<img', $parsed);
+
+        $this->expectExceptionMessage('http://');
+        try {
+            $allianceService->updateSettings($ally1->id, $this->currentUserId, ['homepage' => 'javascript:alert(1)']);
+        } finally {
+            // Also verify GameMessage escapes HTML payloads inside user-controlled params
+            $msg = new Message();
+            $msg->user_id = $this->currentUserId;
+            $msg->key = 'alliance_broadcast';
+            $msg->params = ['alliance_name' => '<b>Ally</b>', 'sender_name' => 'Eve', 'message' => '<img src=x onerror=alert(1)>'];
+            $msg->save();
+            $body = GameMessageFactory::createGameMessage($msg)->getBody();
+            $this->assertStringNotContainsString('<img', $body);
+            $this->assertStringContainsString('&lt;img', $body);
+        }
     }
 }

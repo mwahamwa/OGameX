@@ -4,10 +4,14 @@ namespace OGame\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
+use OGame\Models\User;
 use OGame\Services\ItemService;
 use OGame\Services\LifeformService;
 use OGame\Services\PlayerService;
+use RuntimeException;
 
 class ArtifactShopController extends OGameController
 {
@@ -175,7 +179,13 @@ class ArtifactShopController extends OGameController
         $user = $player->getUser();
         $artifacts = $user->artifacts ?? 0;
         $hasCommandingStaff = $player->hasCommandingStaff();
-        $currentTier = 1;
+        $claimedStandardTiers = DB::table('artifact_shop_claims')
+            ->where('user_id', $user->id)
+            ->where('slot_type', 'standard')
+            ->pluck('tier_id')
+            ->map(static fn (mixed $v): int => (int) $v)
+            ->all();
+        $currentTier = min(8, ($claimedStandardTiers === [] ? 0 : max($claimedStandardTiers)) + 1);
 
         $localizedTiers = [];
         foreach (self::TIERS as $tierId => $tier) {
@@ -224,7 +234,6 @@ class ArtifactShopController extends OGameController
     {
         $tierId = (int) $request->input('tier_id');
         $itemId = (string) $request->input('item_id');
-        $user = $player->getUser();
 
         $tierDef = self::TIERS[$tierId] ?? null;
         if ($tierDef === null) {
@@ -232,6 +241,7 @@ class ArtifactShopController extends OGameController
         }
 
         $isBonus = ($itemId === 'bonus_item' || $itemId === $tierDef['bonus']['id']);
+        $slotType = $isBonus ? 'bonus' : 'standard';
         $targetItem = null;
 
         if ($isBonus) {
@@ -250,27 +260,70 @@ class ArtifactShopController extends OGameController
             if ($targetItem === null) {
                 return response()->json(['success' => false, 'error' => (string) __('t_lifeforms.artifact_shop.item_not_found')], 400);
             }
-
-            $cost = $tierDef['cost'];
-            if (($user->artifacts ?? 0) < $cost) {
-                return response()->json(['success' => false, 'error' => (string) __('t_lifeforms.artifact_shop.not_enough_artifacts_error')], 400);
-            }
-
-            $user->artifacts -= $cost;
         }
 
-        // Specific bonus for artifact pack
-        if ($itemId === 'artifact_pack_2000') {
-            $user->artifacts += 2000;
-        }
+        $userId = $player->getId();
 
-        // Add to player inventory if it corresponds to an inventory item
-        if (!empty($targetItem['item_ref'])) {
-            $amount = (int) $targetItem['amount'];
-            $itemService->addItemToUser($user->id, $targetItem['item_ref'], $amount);
-        }
+        try {
+            $updatedArtifacts = DB::transaction(function () use ($userId, $tierId, $tierDef, $isBonus, $slotType, $targetItem, $itemId, $itemService): int {
+                /** @var User $lockedUser */
+                $lockedUser = User::whereKey($userId)->lockForUpdate()->firstOrFail();
 
-        $user->save();
+                // Enforce sequential tier unlocks (tier T > 1 requires tier T-1 standard slot claimed)
+                if ($tierId > 1) {
+                    $prevUnlocked = DB::table('artifact_shop_claims')
+                        ->where('user_id', $userId)
+                        ->where('tier_id', $tierId - 1)
+                        ->where('slot_type', 'standard')
+                        ->exists();
+                    if (!$prevUnlocked) {
+                        throw new RuntimeException((string) __('t_lifeforms.artifact_shop.invalid_tier'));
+                    }
+                }
+
+                // Each tier's standard and bonus slots are strictly one-time claims (prevents infinite bonus / +350 artifact loops)
+                $alreadyClaimed = DB::table('artifact_shop_claims')
+                    ->where('user_id', $userId)
+                    ->where('tier_id', $tierId)
+                    ->where('slot_type', $slotType)
+                    ->exists();
+                if ($alreadyClaimed) {
+                    throw new RuntimeException((string) __('t_lifeforms.artifact_shop.already_claimed'));
+                }
+
+                if (!$isBonus) {
+                    $cost = (int) $tierDef['cost'];
+                    if (($lockedUser->artifacts ?? 0) < $cost) {
+                        throw new RuntimeException((string) __('t_lifeforms.artifact_shop.not_enough_artifacts_error'));
+                    }
+                    $lockedUser->artifacts = (int) $lockedUser->artifacts - $cost;
+                }
+
+                // Specific one-time bonus for Tier 7 artifact pack
+                if (!$isBonus && $itemId === 'artifact_pack_2000') {
+                    $lockedUser->artifacts = (int) ($lockedUser->artifacts ?? 0) + 2000;
+                }
+
+                DB::table('artifact_shop_claims')->insert([
+                    'user_id' => $userId,
+                    'tier_id' => $tierId,
+                    'slot_type' => $slotType,
+                    'item_id' => (string) $targetItem['id'],
+                    'claimed_at' => Date::now(),
+                ]);
+
+                if (!empty($targetItem['item_ref'])) {
+                    $amount = (int) $targetItem['amount'];
+                    $itemService->addItemToUser($userId, (string) $targetItem['item_ref'], $amount);
+                }
+
+                $lockedUser->save();
+
+                return (int) ($lockedUser->artifacts ?? 0);
+            });
+        } catch (RuntimeException $e) {
+            return response()->json(['success' => false, 'error' => $e->getMessage()], 400);
+        }
 
         $message = $isBonus
             ? (string) __('t_lifeforms.artifact_shop.bonus_claimed_success')
@@ -279,7 +332,7 @@ class ArtifactShopController extends OGameController
         return response()->json([
             'success' => true,
             'message' => $message,
-            'artifacts' => $user->artifacts,
+            'artifacts' => $updatedArtifacts,
             'next_tier' => min(8, $tierId + 1),
         ]);
     }

@@ -2296,17 +2296,17 @@
 
     @if (\Session::has('success'))
     $(document).ready(function () {
-        fadeBox("{!! \Session::get('success') !!}", 0);
+        fadeBox(@json(\Session::get('success')), 0);
     });
     @endif
     @if (\Session::has('error'))
     $(document).ready(function () {
-        fadeBox("{!! \Session::get('error') !!}", 1);
+        fadeBox(@json(\Session::get('error')), 1);
     });
     @endif
     @if (\Session::has('success_logout'))
     $(document).ready(function () {
-        errorBoxNotify(LocalizationStrings.ok, "{!! \Session::get('success_logout') !!}", LocalizationStrings.ok, redirectLogout);
+        errorBoxNotify(LocalizationStrings.ok, @json(\Session::get('success_logout')), LocalizationStrings.ok, redirectLogout);
     });
     @endif
 </script>

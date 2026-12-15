@@ -722,6 +722,7 @@ return array(
     'item_not_found' => 'Item not found in this tier.',
     'not_enough_artifacts_error' => 'You do not have enough artifacts.',
     'bonus_claimed_success' => 'Bonus item claimed successfully and added to your inventory!',
+    'already_claimed' => 'This Artifact Shop tier reward has already been claimed.',
     'item_bought_success' => 'Item purchased successfully from the Artifact Shop!',
     'tier_name' => 'Tier :tier',
     'items' =>

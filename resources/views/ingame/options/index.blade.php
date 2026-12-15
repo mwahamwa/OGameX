@@ -725,12 +725,17 @@
                 if (!confirm(@json(__('t_ingame.options.two_factor_disable_confirm')))) {
                     return;
                 }
+                var password = prompt(@json(__('t_ingame.options.enter_password_confirm')));
+                if (!password) {
+                    return;
+                }
 
                 $.ajax({
                     url: '{{ route('options.two-factor.disable') }}',
                     type: 'POST',
                     data: {
-                        _token: '{{ csrf_token() }}'
+                        _token: '{{ csrf_token() }}',
+                        password: password
                     },
                     success: function(response) {
                         if (response.success) {
@@ -752,19 +757,30 @@
                     $('#twoFactorRecoveryBox').slideUp();
                     return;
                 }
+                var password = prompt(@json(__('t_ingame.options.enter_password_confirm')));
+                if (!password) {
+                    return;
+                }
 
                 $.ajax({
                     url: '{{ route('options.two-factor.recovery-codes') }}',
-                    type: 'GET',
+                    type: 'POST',
+                    data: {
+                        _token: '{{ csrf_token() }}',
+                        password: password
+                    },
                     success: function(response) {
                         if (response.recovery_codes && response.recovery_codes.length > 0) {
                             var codesHtml = '';
                             $.each(response.recovery_codes, function(idx, c) {
-                                codesHtml += '<div>' + c + '</div>';
+                                codesHtml += '<div>' + $('<span>').text(c).html() + '</div>';
                             });
                             $('#twoFactorRecoveryList').html(codesHtml);
                             $('#twoFactorRecoveryBox').slideDown();
                         }
+                    },
+                    error: function(xhr) {
+                        fadeBox(xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : @json(__('t_ingame.shared.error')), true);
                     }
                 });
             });
@@ -774,21 +790,29 @@
                 if (!confirm(@json(__('t_ingame.options.two_factor_regenerate_confirm')))) {
                     return;
                 }
+                var password = prompt(@json(__('t_ingame.options.enter_password_confirm')));
+                if (!password) {
+                    return;
+                }
 
                 $.ajax({
                     url: '{{ route('options.two-factor.regenerate-recovery-codes') }}',
                     type: 'POST',
                     data: {
-                        _token: '{{ csrf_token() }}'
+                        _token: '{{ csrf_token() }}',
+                        password: password
                     },
                     success: function(response) {
                         if (response.success && response.recovery_codes) {
                             var codesHtml = '';
                             $.each(response.recovery_codes, function(idx, c) {
-                                codesHtml += '<div>' + c + '</div>';
+                                codesHtml += '<div>' + $('<span>').text(c).html() + '</div>';
                             });
                             $('#twoFactorRecoveryList').html(codesHtml);
                         }
+                    },
+                    error: function(xhr) {
+                        fadeBox(xhr.responseJSON && xhr.responseJSON.message ? xhr.responseJSON.message : @json(__('t_ingame.shared.error')), true);
                     }
                 });
             });

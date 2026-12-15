@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use OGame\Models\EspionageReport;
+use OGame\Models\Message;
+use OGame\Models\User;
 use OGame\Services\PlayerService;
 use Tests\IsolatedAccountTestCase;
 
@@ -58,12 +60,54 @@ class CombatSimulatorTest extends IsolatedAccountTestCase
         $report->resources = ['metal' => 100000, 'crystal' => 50000, 'deuterium' => 20000];
         $report->save();
 
+        // Attach espionage report message to the player so ownership check succeeds
+        $message = new Message();
+        $message->user_id = $player->getId();
+        $message->key = 'espionage_report';
+        $message->params = [];
+        $message->espionage_report_id = $report->id;
+        $message->save();
+
         $response = $this->get('/simulator?report_id=' . $report->id);
         $response->assertStatus(200);
         $response->assertSee('1:234:8');
         $response->assertSee('value="12"', false);
         $response->assertSee('value="50"', false);
         $response->assertSee('value="100000"', false);
+    }
+
+    /**
+     * Security: cross-user IDOR must not prefill another player's espionage report.
+     */
+    public function testCombatSimulatorBlocksForeignEspionageReportIdor(): void
+    {
+        $otherUser = User::factory()->create();
+
+        $foreignReport = new EspionageReport();
+        $foreignReport->planet_galaxy = 2;
+        $foreignReport->planet_system = 345;
+        $foreignReport->planet_position = 9;
+        $foreignReport->planet_type = 1;
+        $foreignReport->planet_user_id = $otherUser->id;
+        $foreignReport->player_info = ['player_name' => 'SecretTarget', 'player_id' => (string) $otherUser->id];
+        $foreignReport->ships = ['deathstar' => 77];
+        $foreignReport->defense = ['plasma_turret' => 88];
+        $foreignReport->research = ['weapon_technology' => 19];
+        $foreignReport->resources = ['metal' => 987654, 'crystal' => 123456, 'deuterium' => 45678];
+        $foreignReport->save();
+
+        $foreignMessage = new Message();
+        $foreignMessage->user_id = $otherUser->id;
+        $foreignMessage->key = 'espionage_report';
+        $foreignMessage->params = [];
+        $foreignMessage->espionage_report_id = $foreignReport->id;
+        $foreignMessage->save();
+
+        $response = $this->get('/simulator?report_id=' . $foreignReport->id);
+        $response->assertStatus(200);
+        $response->assertDontSee('SecretTarget');
+        $response->assertDontSee('2:345:9');
+        $response->assertDontSee('987654');
     }
 
     /**

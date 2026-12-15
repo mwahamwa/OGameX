@@ -21,10 +21,12 @@ class AllianceWarService
         }
 
         // Cancel any existing active pacts
-        AlliancePact::where(function ($query) use ($attacker, $defender) {
-            $query->where('alliance_1_id', $attacker->id)->where('alliance_2_id', $defender->id);
-        })->orWhere(function ($query) use ($attacker, $defender) {
-            $query->where('alliance_1_id', $defender->id)->where('alliance_2_id', $attacker->id);
+        AlliancePact::where(function ($outer) use ($attacker, $defender) {
+            $outer->where(function ($query) use ($attacker, $defender) {
+                $query->where('alliance_1_id', $attacker->id)->where('alliance_2_id', $defender->id);
+            })->orWhere(function ($query) use ($attacker, $defender) {
+                $query->where('alliance_1_id', $defender->id)->where('alliance_2_id', $attacker->id);
+            });
         })->where('status', 'active')->update([
             'status' => 'cancelled',
             'ended_at' => Date::now(),
@@ -46,10 +48,12 @@ class AllianceWarService
      */
     public function getActiveWarBetween(int $alliance1Id, int $alliance2Id): AllianceWar|null
     {
-        return AllianceWar::where(function ($query) use ($alliance1Id, $alliance2Id) {
-            $query->where('attacker_alliance_id', $alliance1Id)->where('defender_alliance_id', $alliance2Id);
-        })->orWhere(function ($query) use ($alliance1Id, $alliance2Id) {
-            $query->where('attacker_alliance_id', $alliance2Id)->where('defender_alliance_id', $alliance1Id);
+        return AllianceWar::where(function ($outer) use ($alliance1Id, $alliance2Id) {
+            $outer->where(function ($query) use ($alliance1Id, $alliance2Id) {
+                $query->where('attacker_alliance_id', $alliance1Id)->where('defender_alliance_id', $alliance2Id);
+            })->orWhere(function ($query) use ($alliance1Id, $alliance2Id) {
+                $query->where('attacker_alliance_id', $alliance2Id)->where('defender_alliance_id', $alliance1Id);
+            });
         })->whereIn('status', ['active', 'ceasefire_requested_by_attacker', 'ceasefire_requested_by_defender'])->first();
     }
 
@@ -157,7 +161,11 @@ class AllianceWarService
      */
     public function acceptPact(AlliancePact $pact, Alliance $acceptingAlliance): bool
     {
-        if ($pact->status !== 'pending' || $pact->initiated_by_alliance_id === $acceptingAlliance->id) {
+        if (
+            $pact->status !== 'pending'
+            || !in_array($acceptingAlliance->id, [$pact->alliance_1_id, $pact->alliance_2_id], true)
+            || $pact->initiated_by_alliance_id === $acceptingAlliance->id
+        ) {
             return false;
         }
 

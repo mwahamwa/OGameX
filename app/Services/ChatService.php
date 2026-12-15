@@ -23,6 +23,23 @@ class ChatService
      */
     public function sendDirectMessage(int $senderId, int $recipientId, string $message, int|null $replyToId = null): ChatMessage
     {
+        // Prevent cross-user IDOR: reply_to_id must belong to this exact direct conversation.
+        if ($replyToId !== null) {
+            $validReply = ChatMessage::whereKey($replyToId)
+                ->whereNull('alliance_id')
+                ->where(static function ($q) use ($senderId, $recipientId): void {
+                    $q->where(static function ($q2) use ($senderId, $recipientId): void {
+                        $q2->where('sender_id', $senderId)->where('recipient_id', $recipientId);
+                    })->orWhere(static function ($q2) use ($senderId, $recipientId): void {
+                        $q2->where('sender_id', $recipientId)->where('recipient_id', $senderId);
+                    });
+                })
+                ->exists();
+            if (!$validReply) {
+                $replyToId = null;
+            }
+        }
+
         $chatMessage = ChatMessage::create([
             'sender_id' => $senderId,
             'recipient_id' => $recipientId,
@@ -42,6 +59,16 @@ class ChatService
      */
     public function sendAllianceMessage(int $senderId, int $allianceId, string $message, int|null $replyToId = null): ChatMessage
     {
+        // Prevent cross-alliance IDOR: reply_to_id must belong to this exact alliance chat.
+        if ($replyToId !== null) {
+            $validReply = ChatMessage::whereKey($replyToId)
+                ->where('alliance_id', $allianceId)
+                ->exists();
+            if (!$validReply) {
+                $replyToId = null;
+            }
+        }
+
         $chatMessage = ChatMessage::create([
             'sender_id' => $senderId,
             'alliance_id' => $allianceId,

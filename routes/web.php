@@ -175,7 +175,7 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
 
     // Combat Simulator
     Route::get('/simulator', [CombatSimulatorController::class, 'index'])->name('simulator.index');
-    Route::post('/ajax/simulator/simulate', [CombatSimulatorController::class, 'simulate'])->name('simulator.simulate');
+    Route::post('/ajax/simulator/simulate', [CombatSimulatorController::class, 'simulate'])->middleware('throttle:10,1')->name('simulator.simulate');
 
     Route::get('/ajax/fleet/eventbox/fetch', [FleetEventsController::class, 'fetchEventBox'])->name('fleet.eventbox.fetch');
     Route::get('/ajax/fleet/eventlist/fetch', [FleetEventsController::class, 'fetchEventList'])->name('fleet.eventlist.fetch');
@@ -269,7 +269,7 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::post('/options/two-factor/enable', [TwoFactorAuthenticationController::class, 'enable'])->name('options.two-factor.enable');
     Route::post('/options/two-factor/confirm', [TwoFactorAuthenticationController::class, 'confirm'])->name('options.two-factor.confirm');
     Route::post('/options/two-factor/disable', [TwoFactorAuthenticationController::class, 'disable'])->name('options.two-factor.disable');
-    Route::get('/options/two-factor/recovery-codes', [TwoFactorAuthenticationController::class, 'recoveryCodes'])->name('options.two-factor.recovery-codes');
+    Route::post('/options/two-factor/recovery-codes/view', [TwoFactorAuthenticationController::class, 'recoveryCodes'])->name('options.two-factor.recovery-codes');
     Route::post('/options/two-factor/recovery-codes', [TwoFactorAuthenticationController::class, 'regenerateRecoveryCodes'])->name('options.two-factor.regenerate-recovery-codes');
 
     Route::get('/highscore', [HighscoreController::class, 'index'])->name('highscore.index');
@@ -305,7 +305,7 @@ Route::middleware(['auth', 'banned', 'globalgame', 'locale', 'firstlogin'])->gro
     Route::get('/directives', [DirectivesController::class, 'index'])->name('directives.index');
     Route::get('/planet-move', [PlanetMoveController::class, 'index'])->name('planetMove.index');
     Route::post('/ajax/planet-move', [PlanetMoveController::class, 'move'])->name('planetMove.move');
-    Route::get('/ajax/planet-move/cancel', [PlanetMoveController::class, 'cancel'])->name('planetMove.cancel');
+    Route::post('/ajax/planet-move/cancel', [PlanetMoveController::class, 'cancel'])->name('planetMove.cancel');
 
     Route::get('/overlay/search', [SearchController::class, 'overlay'])->name('search.overlay');
     Route::post('/ajax/search', [SearchController::class, 'search'])->name('search.ajax');

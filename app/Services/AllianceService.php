@@ -582,10 +582,18 @@ class AllianceService
         $alliance = Alliance::findOrFail($allianceId);
 
         if (isset($settings['homepage'])) {
-            $alliance->homepage_url = $settings['homepage'];
+            $homepage = trim((string) $settings['homepage']);
+            if ($homepage !== '' && !preg_match('/^https?:\/\//i', $homepage)) {
+                throw new Exception('Homepage URL must start with http:// or https://');
+            }
+            $alliance->homepage_url = $homepage;
         }
         if (isset($settings['logo_url'])) {
-            $alliance->logo_url = $settings['logo_url'];
+            $logoUrl = trim((string) $settings['logo_url']);
+            if ($logoUrl !== '' && !preg_match('/^https?:\/\//i', $logoUrl)) {
+                throw new Exception('Logo URL must start with http:// or https://');
+            }
+            $alliance->logo_url = $logoUrl;
         }
         if (isset($settings['open'])) {
             $alliance->is_open = (bool)$settings['open'];

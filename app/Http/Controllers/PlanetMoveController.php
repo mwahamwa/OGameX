@@ -32,7 +32,21 @@ class PlanetMoveController extends OGameController
         $system = (int) $request->input('system');
         $position = (int) $request->input('position');
 
+        $maxGalaxies = $settingsService->numberOfGalaxies();
+        $maxSystems = $settingsService->numberOfSystems();
+        if ($galaxy < 1 || $galaxy > $maxGalaxies || $system < 1 || $system > $maxSystems || $position < 1 || $position > 15) {
+            return response()->json(['error' => __('t_ingame.planet_move.target_not_empty')], 422);
+        }
+
         $targetCoordinate = new Coordinate($galaxy, $system, $position);
+
+        $planet = $player->planets->current();
+        if ($planet->isMoon()) {
+            return response()->json(['error' => __('t_ingame.planet_move.target_not_empty')], 422);
+        }
+        if ($player->isInVacationMode()) {
+            return response()->json(['error' => __('t_ingame.planet_move.cannot_relocate_fleets')], 422);
+        }
 
         // Validate the target position is empty.
         $existingPlanet = $planetServiceFactory->makePlanetForCoordinate($targetCoordinate, false);
@@ -40,7 +54,6 @@ class PlanetMoveController extends OGameController
             return response()->json(['error' => __('t_ingame.planet_move.target_not_empty')]);
         }
 
-        $planet = $player->planets->current();
         $user = $player->getUser();
 
         // Validate the player doesn't already have an active move for this planet.
