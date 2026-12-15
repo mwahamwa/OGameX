@@ -3,6 +3,7 @@
 namespace Modules\ProjectOrion\Services;
 
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -568,11 +569,8 @@ class OrionAnomalyService
     {
         $now = Date::now();
 
-        // Mark expired untouched anomalies
-        OrionAnomaly::where('user_id', $userId)
-            ->where('status', OrionAnomaly::STATUS_DISCOVERED)
-            ->where('expires_at', '<=', $now)
-            ->update(['status' => OrionAnomaly::STATUS_EXPIRED]);
+        // Mark expired untouched, idle in-progress, or unclaimed completed anomalies (never active in-flight waves)
+        $this->expireStaleAnomalies($now, $userId);
 
         $dueIds = OrionAnomaly::where('status', OrionAnomaly::STATUS_IN_PROGRESS)
             ->whereNotNull('wave_resolves_at')
@@ -608,9 +606,7 @@ class OrionAnomalyService
     {
         $now = Date::now();
 
-        OrionAnomaly::where('status', OrionAnomaly::STATUS_DISCOVERED)
-            ->where('expires_at', '<=', $now)
-            ->update(['status' => OrionAnomaly::STATUS_EXPIRED]);
+        $this->expireStaleAnomalies($now);
 
         $dueIds = OrionAnomaly::where('status', OrionAnomaly::STATUS_IN_PROGRESS)
             ->whereNotNull('wave_resolves_at')
@@ -634,6 +630,27 @@ class OrionAnomalyService
         }
 
         return $resolved;
+    }
+
+    /**
+     * Transition expired anomalies without an in-flight wave to STATUS_EXPIRED so stale rows never linger or lock groups.
+     */
+    private function expireStaleAnomalies(Carbon $now, int|null $userId = null): void
+    {
+        $query = OrionAnomaly::where('expires_at', '<=', $now)
+            ->where(static function ($q): void {
+                $q->whereIn('status', [OrionAnomaly::STATUS_DISCOVERED, OrionAnomaly::STATUS_COMPLETED])
+                    ->orWhere(static function ($q2): void {
+                        $q2->where('status', OrionAnomaly::STATUS_IN_PROGRESS)
+                            ->whereNull('wave_resolves_at');
+                    });
+            });
+
+        if ($userId !== null) {
+            $query->where('user_id', $userId);
+        }
+
+        $query->update(['status' => OrionAnomaly::STATUS_EXPIRED]);
     }
 
     /**

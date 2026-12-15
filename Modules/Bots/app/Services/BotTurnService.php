@@ -1014,7 +1014,8 @@ class BotTurnService
                                 $afterEnergy,
                                 $isAutonomousAi ? $this->botAiFfiService->getLastAux() : null,
                                 $this->botAiFfiService->getMode(),
-                                $decisionSource
+                                $decisionSource,
+                                $beforeProdMsu
                             );
                         }
                     }

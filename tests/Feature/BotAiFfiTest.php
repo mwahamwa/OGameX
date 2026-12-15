@@ -2537,4 +2537,221 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $this->assertSame(1.0, $featsUpgraded[$leg + 53]);
         $this->assertSame(1.0, $featsUpgraded[$leg + 54]);
     }
+
+    public function test_lot42_deferred_multi_tick_rewards_rescue_non_instant_energy_and_mine_builds(): void
+    {
+        $tmpDir = storage_path('app/bot_ai/test_lot42_deferred_' . uniqid());
+        $logPath = $tmpDir . '/trajectories.jsonl';
+        $outPath = $tmpDir . '/dataset.jsonl';
+        @mkdir($tmpDir, 0775, true);
+
+        try {
+            config([
+                'bots.trajectory_log_enabled' => true,
+                'bots.trajectory_log_path' => $logPath,
+                'bots.trajectory_unit_sample_rate' => 1,
+            ]);
+
+            $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+            $planet = $playerService->planets->current();
+            $context = new BotContext(
+                botId: $this->currentUserId,
+                botName: 'Lot42DeferredBot',
+                planetId: $planet->getPlanetId(),
+                planetName: $planet->getPlanetName(),
+                profile: BotTurnService::PROFILE_MINER,
+                playerService: $playerService,
+                planetService: $planet,
+                researches: [],
+                characterClass: 0,
+                subType: BotTurnService::SUBTYPE_BALANCED
+            );
+
+            $feats = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.2);
+            $logger = resolve(BotAiTrajectoryLogger::class);
+
+            $t0 = Date::createFromTimestamp(1_765_000_000);
+            Date::setTestNow($t0);
+            // Non-instant solar_plant during energy deficit: +1ms energy is STILL -50 (immediate reward = -0.05 -> previously dropped!)
+            $logger->recordMacroTransition($context, $feats, 3, 'build_building:solar_plant', true, false, true, $feats, 0.0, -50.0, -50.0, null, 'autonomous', 'onnx', 1000.0);
+
+            Date::setTestNow($t0->copy()->addSeconds(180));
+            // 3 minutes later: solar_plant finished -> energy is +120, prod jumped to 2000 MSU/h; bot now queues a metal_mine (+1ms delta=0)
+            $logger->recordMacroTransition($context, $feats, 0, 'build_building:metal_mine', true, false, false, $feats, 0.0, 120.0, 120.0, null, 'autonomous', 'onnx', 2000.0);
+
+            Date::setTestNow($t0->copy()->addSeconds(540));
+            // 6 minutes later: metal_mine finished -> prod jumped to 4500 MSU/h!
+            $logger->recordMacroTransition($context, $feats, 47, 'strategic:save_resources', true, false, false, $feats, 0.0, 90.0, 90.0, null, 'autonomous', 'onnx', 4500.0);
+
+            $exitCode = Artisan::call('bot:export-ai-dataset', [
+                '--output' => $outPath,
+                '--plain' => true,
+                '--limit-bots' => 1,
+                '--limit-battles' => 0,
+                '--limit-trajectories' => 100,
+            ]);
+            $this->assertSame(0, $exitCode);
+
+            $lines = file($outPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($lines);
+
+            $byBucket = [];
+            foreach ($lines as $raw) {
+                $row = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                if (($row['kind'] ?? '') === 'macro_transition') {
+                    $byBucket[(int) $row['action_bucket']] = $row;
+                }
+            }
+
+            // Solar plant rescue was kept (not dropped at -0.05) and got deferred energy recovery + prod gain reward
+            $this->assertArrayHasKey(3, $byBucket, 'Non-instant solar_plant energy rescue must be retained via deferred reward.');
+            $this->assertGreaterThanOrEqual(0.35, (float) $byBucket[3]['reward']);
+            $this->assertSame(180, (int) ($byBucket[3]['deferred_dt'] ?? 0));
+            $this->assertEqualsWithDelta(1000.0, (float) ($byBucket[3]['deferred_delta_prod_msu'] ?? 0.0), 0.1);
+
+            // Metal mine got real deferred +2500 MSU/h gain (not +0 from +1ms post-queue snapshot)
+            $this->assertArrayHasKey(0, $byBucket, 'Non-instant metal_mine must receive deferred prod delta.');
+            $this->assertGreaterThan(0.50, (float) $byBucket[0]['reward']);
+            $this->assertSame(360, (int) ($byBucket[0]['deferred_dt'] ?? 0));
+            $this->assertEqualsWithDelta(2500.0, (float) ($byBucket[0]['deferred_delta_prod_msu'] ?? 0.0), 0.1);
+        } finally {
+            Date::setTestNow();
+            foreach (glob($tmpDir . '/*') ?: [] as $leftover) {
+                @unlink($leftover);
+            }
+            @rmdir($tmpDir);
+        }
+    }
+
+    public function test_lot42_raid_export_matches_planet_type_causally_and_supports_long_flights(): void
+    {
+        $tmpDir = storage_path('app/bot_ai/test_lot42_raid_' . uniqid());
+        $logPath = $tmpDir . '/trajectories.jsonl';
+        $outPath = $tmpDir . '/dataset.jsonl';
+        @mkdir($tmpDir, 0775, true);
+
+        $planetReportId = null;
+        $moonReportId = null;
+
+        try {
+            config([
+                'bots.trajectory_log_enabled' => true,
+                'bots.trajectory_log_path' => $logPath,
+            ]);
+
+            $logger = resolve(BotAiTrajectoryLogger::class);
+            $planetId = $this->planetService->getPlanetId();
+
+            $planetFeats = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.0);
+            $planetFeats[28] = 0.77777;
+            $planetFeats[30] = 0.25;
+
+            $moonFeats = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.0);
+            $moonFeats[28] = 0.33333;
+            $moonFeats[30] = 0.25;
+
+            $futureFeats = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.0);
+            $futureFeats[28] = 0.99999;
+            $futureFeats[30] = 0.25;
+
+            $dispatchBase = Date::now()->subHours(6);
+            $planetArrivalTs = (int) $dispatchBase->copy()->addHours(5)->timestamp; // 5h flight (> old 2h cutoff!)
+            $moonArrivalTs = (int) $dispatchBase->copy()->addMinutes(20)->timestamp;
+
+            // Dispatch #1: 5h flight targeting Planet [9:499:7] (planet_type = 1)
+            Date::setTestNow($dispatchBase);
+            $logger->recordRaidDispatch($this->currentUserId, $planetId, '9:499:7', $planetFeats, 400000, 50000, 0.80, 1, $planetArrivalTs);
+
+            // Dispatch #2: 20m flight targeting Moon [9:499:7] (planet_type = 3)
+            $logger->recordRaidDispatch($this->currentUserId, $planetId, '9:499:7', $moonFeats, 120000, 10000, 0.55, 3, $moonArrivalTs);
+
+            // Dispatch #3 (non-causal future dispatch logged AFTER the planet battle): must NEVER match
+            Date::setTestNow(Date::createFromTimestamp($planetArrivalTs + 600));
+            $logger->recordRaidDispatch($this->currentUserId, $planetId, '9:499:7', $futureFeats, 999999, 99999, 0.99, 1, $planetArrivalTs + 1200);
+            Date::setTestNow();
+
+            $planetReport = new BattleReport();
+            $planetReport->planet_galaxy = 9;
+            $planetReport->planet_system = 499;
+            $planetReport->planet_position = 7;
+            $planetReport->planet_type = 1;
+            $planetReport->planet_user_id = $this->currentUserId;
+            $planetReport->general = ['battle_timestamp' => $planetArrivalTs];
+            $planetReport->attacker = [
+                'player_id' => $this->currentUserId,
+                'resource_loss' => 0,
+                'weapon_technology' => 10,
+                'fleets' => [['units' => ['cruiser' => 20, 'large_cargo' => 15], 'units_result' => ['cruiser' => 20, 'large_cargo' => 15]]],
+            ];
+            $planetReport->defender = ['units' => ['rocket_launcher' => 10], 'fleets' => []];
+            $planetReport->loot = ['metal' => 200000, 'crystal' => 150000, 'deuterium' => 50000];
+            $planetReport->debris = ['metal' => 30000, 'crystal' => 20000];
+            $planetReport->rounds = [];
+            $planetReport->repaired_defenses = [];
+            $appTz = (string) config('app.timezone', 'UTC');
+            $planetReport->created_at = Date::createFromTimestamp($planetArrivalTs + 10, $appTz);
+            $planetReport->updated_at = Date::createFromTimestamp($planetArrivalTs + 10, $appTz);
+            $planetReport->save();
+            $planetReportId = $planetReport->id;
+
+            $moonReport = new BattleReport();
+            $moonReport->planet_galaxy = 9;
+            $moonReport->planet_system = 499;
+            $moonReport->planet_position = 7;
+            $moonReport->planet_type = 3;
+            $moonReport->planet_user_id = $this->currentUserId;
+            $moonReport->general = ['battle_timestamp' => $moonArrivalTs];
+            $moonReport->attacker = [
+                'player_id' => $this->currentUserId,
+                'resource_loss' => 0,
+                'weapon_technology' => 10,
+                'fleets' => [['units' => ['cruiser' => 10, 'large_cargo' => 5], 'units_result' => ['cruiser' => 10, 'large_cargo' => 5]]],
+            ];
+            $moonReport->defender = ['units' => ['rocket_launcher' => 5], 'fleets' => []];
+            $moonReport->loot = ['metal' => 80000, 'crystal' => 40000, 'deuterium' => 0];
+            $moonReport->debris = ['metal' => 5000, 'crystal' => 5000];
+            $moonReport->rounds = [];
+            $moonReport->repaired_defenses = [];
+            $moonReport->created_at = Date::createFromTimestamp($moonArrivalTs + 5, $appTz);
+            $moonReport->updated_at = Date::createFromTimestamp($moonArrivalTs + 5, $appTz);
+            $moonReport->save();
+            $moonReportId = $moonReport->id;
+
+            $exitCode = Artisan::call('bot:export-ai-dataset', [
+                '--output' => $outPath,
+                '--plain' => true,
+                '--limit-bots' => 1,
+                '--limit-trajectories' => 0,
+                '--limit-battles' => 20,
+            ]);
+            $this->assertSame(0, $exitCode);
+
+            $lines = file($outPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($lines);
+
+            $matchedF28 = [];
+            foreach ($lines as $raw) {
+                $row = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                if (($row['kind'] ?? '') === 'raid' && !empty($row['real_features'])) {
+                    $matchedF28[] = round((float) $row['features'][28], 5);
+                }
+            }
+
+            $this->assertContains(0.77777, $matchedF28, '5h planet raid must match planet dispatch via expected_arrival_ts.');
+            $this->assertContains(0.33333, $matchedF28, 'Moon raid must match moon dispatch (target_planet_type=3) without colliding with planet.');
+            $this->assertNotContains(0.99999, $matchedF28, 'Future non-causal dispatch logged after battle must never match.');
+        } finally {
+            Date::setTestNow();
+            if ($planetReportId !== null) {
+                BattleReport::where('id', $planetReportId)->delete();
+            }
+            if ($moonReportId !== null) {
+                BattleReport::where('id', $moonReportId)->delete();
+            }
+            foreach (glob($tmpDir . '/*') ?: [] as $leftover) {
+                @unlink($leftover);
+            }
+            @rmdir($tmpDir);
+        }
+    }
 }

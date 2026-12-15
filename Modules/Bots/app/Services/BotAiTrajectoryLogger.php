@@ -21,38 +21,20 @@ class BotAiTrajectoryLogger
     }
 
     /**
+     * Compute single-step macro transition reward in [-1.0, 1.0].
+     * Shared by live logging (immediate fallback) and ExportBotAiDataset (deferred t -> t+Δt outcome scoring).
+     *
      * @param array<int, float> $stateFeatures
-     * @param array<int, float> $nextStateFeatures
-     * @param array{batch_scale?: float, strategy?: array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float}}|null $auxMeta
      */
-    public function recordMacroTransition(
-        BotContext $context,
-        array $stateFeatures,
+    public static function computeTransitionReward(
         int $actionBucket,
-        string $actionKey,
+        array $stateFeatures,
         bool $executed,
-        bool $aiOverrode,
         bool $safetyLocked,
-        array $nextStateFeatures,
         float $deltaProdMsu,
         float $energyBefore,
         float $energyAfter,
-        array|null $auxMeta = null,
-        string $aiMode = 'off',
-        string $decisionSource = 'php',
-    ): void {
-        if (!$this->isEnabled()) {
-            return;
-        }
-
-        // Sub-sample repetitive shipyard/defense queue transitions while retaining 100% of buildings, techs & saves.
-        if ($actionBucket >= 28 && $actionBucket <= 45) {
-            $unitSampleRate = max(1, (int) config('bots.trajectory_unit_sample_rate', 8));
-            if ($unitSampleRate > 1 && random_int(1, $unitSampleRate) !== 1) {
-                return;
-            }
-        }
-
+    ): float {
         $prodGain = min(0.6, log1p(max(0.0, $deltaProdMsu)) / 12.0);
         if ($energyBefore < 0.0 && $energyAfter > $energyBefore) {
             $energyBonus = 0.35;
@@ -79,7 +61,53 @@ class BotAiTrajectoryLogger
         }
 
         $execBonus = $executed ? (($actionBucket >= 28 && $actionBucket <= 45) ? 0.01 : 0.05) : -0.10;
-        $reward = max(-1.0, min(1.0, $prodGain + $energyBonus + $execBonus + $shapingAdj));
+
+        return max(-1.0, min(1.0, $prodGain + $energyBonus + $execBonus + $shapingAdj));
+    }
+
+    /**
+     * @param array<int, float> $stateFeatures
+     * @param array<int, float> $nextStateFeatures
+     * @param array{batch_scale?: float, strategy?: array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float}}|null $auxMeta
+     */
+    public function recordMacroTransition(
+        BotContext $context,
+        array $stateFeatures,
+        int $actionBucket,
+        string $actionKey,
+        bool $executed,
+        bool $aiOverrode,
+        bool $safetyLocked,
+        array $nextStateFeatures,
+        float $deltaProdMsu,
+        float $energyBefore,
+        float $energyAfter,
+        array|null $auxMeta = null,
+        string $aiMode = 'off',
+        string $decisionSource = 'php',
+        float $prodMsuBefore = 0.0,
+    ): void {
+        if (!$this->isEnabled()) {
+            return;
+        }
+
+        // Sub-sample repetitive shipyard/defense queue transitions while retaining 100% of buildings, techs & saves.
+        if ($actionBucket >= 28 && $actionBucket <= 45) {
+            $unitSampleRate = max(1, (int) config('bots.trajectory_unit_sample_rate', 8));
+            if ($unitSampleRate > 1 && random_int(1, $unitSampleRate) !== 1) {
+                return;
+            }
+        }
+
+        $reward = self::computeTransitionReward(
+            $actionBucket,
+            $stateFeatures,
+            $executed,
+            $safetyLocked,
+            $deltaProdMsu,
+            $energyBefore,
+            $energyAfter
+        );
 
         $payload = [
             'kind' => 'macro_transition',
@@ -100,6 +128,8 @@ class BotAiTrajectoryLogger
             'ai_overrode' => $aiOverrode,
             'safety_locked' => $safetyLocked,
             'reward' => round($reward, 4),
+            'prod_msu_before' => round($prodMsuBefore, 2),
+            'energy_before' => round($energyBefore, 2),
             'delta_prod_msu' => round($deltaProdMsu, 2),
             'next_features' => array_map(static fn (float $v): float => round($v, 5), $nextStateFeatures),
         ];
@@ -128,12 +158,14 @@ class BotAiTrajectoryLogger
         int $expectedLoot,
         int $expectedDebris,
         float $aiRaidScore,
+        int $targetPlanetType = 1,
+        int|null $expectedArrivalTs = null,
     ): void {
         if (!$this->isEnabled()) {
             return;
         }
 
-        $this->appendLine([
+        $payload = [
             'kind' => 'raid_dispatch',
             'schema_version' => BotAiFfiService::SCHEMA_VERSION,
             'feature_dim' => count($features),
@@ -142,11 +174,18 @@ class BotAiTrajectoryLogger
             'bot_id' => $botId,
             'planet_id' => $planetId,
             'target' => $targetCoord,
+            'target_planet_type' => $targetPlanetType,
             'features' => array_map(static fn (float $v): float => round($v, 5), $features),
             'expected_loot' => $expectedLoot,
             'expected_debris' => $expectedDebris,
             'ai_raid_score' => round($aiRaidScore, 4),
-        ]);
+        ];
+
+        if ($expectedArrivalTs !== null && $expectedArrivalTs > 0) {
+            $payload['expected_arrival_ts'] = $expectedArrivalTs;
+        }
+
+        $this->appendLine($payload);
     }
 
     /**

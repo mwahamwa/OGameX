@@ -187,6 +187,7 @@ class OrionGroupService
 
             $activeWave = OrionAnomaly::where('group_id', $lockedGroup->id)
                 ->where('status', OrionAnomaly::STATUS_IN_PROGRESS)
+                ->whereNotNull('wave_resolves_at')
                 ->exists();
             if ($activeWave) {
                 throw new RuntimeException(__('projectorion::t_orion.errors.group_wave_in_progress'));
@@ -239,6 +240,7 @@ class OrionGroupService
         return DB::transaction(function () use ($group, $userId, $planet, $cleanShips): OrionGroupMember {
             $activeWave = OrionAnomaly::where('group_id', $group->id)
                 ->where('status', OrionAnomaly::STATUS_IN_PROGRESS)
+                ->whereNotNull('wave_resolves_at')
                 ->exists();
             if ($activeWave) {
                 throw new RuntimeException(__('projectorion::t_orion.errors.group_wave_in_progress'));
@@ -288,6 +290,7 @@ class OrionGroupService
         DB::transaction(function () use ($group, $userId): void {
             $activeWave = OrionAnomaly::where('group_id', $group->id)
                 ->where('status', OrionAnomaly::STATUS_IN_PROGRESS)
+                ->whereNotNull('wave_resolves_at')
                 ->exists();
             if ($activeWave) {
                 throw new RuntimeException(__('projectorion::t_orion.errors.group_wave_in_progress'));

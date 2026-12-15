@@ -6,11 +6,15 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Log;
 use Modules\ProjectOrion\Models\OrionAnomaly;
+use Modules\ProjectOrion\Models\OrionGroup;
+use Modules\ProjectOrion\Models\OrionGroupMember;
 use Modules\ProjectOrion\Services\ControlCenterService;
 use Modules\ProjectOrion\Services\LithiumService;
 use Modules\ProjectOrion\Services\OrionAnomalyService;
+use Modules\ProjectOrion\Services\OrionGroupService;
 use OGame\Enums\LifeformType;
 use OGame\Models\Resources;
+use OGame\Models\User;
 use OGame\Services\BuildingQueueService;
 use OGame\Services\LifeformService;
 use OGame\Services\ObjectService;
@@ -52,6 +56,12 @@ class BotOrionService
 
     /** Maximum share of any single ship stack committed to an Orion anomaly wave. */
     public const float WAVE_MAX_SHIP_SHARE = 0.50;
+
+    /** Conservative share of combat ships staged into an allied Orion Group pool (never starves fleetsave/raids). */
+    public const float GROUP_STAGING_SHIP_SHARE = 0.15;
+
+    /** Maximum active Orion Groups automatically formed per alliance by bots. */
+    public const int MAX_BOT_GROUPS_PER_ALLIANCE = 2;
 
     /**
      * Approximate combat power weights per ship type for fast, zero-SQL wave safety checks.
@@ -211,6 +221,7 @@ class BotOrionService
         }
 
         if ($turnActions < $maxActionsPerTurn && microtime(true) < $turnDeadline) {
+            $this->manageBotOrionGroup($player, $logger);
             $this->processOrionAnomalies($player, $controlCenter, $profile, $subType, $logger, $turnActions, $maxActionsPerTurn);
         }
     }
@@ -464,12 +475,12 @@ class BotOrionService
         $userId = $player->getId();
         $anomalies = $anomalyService->getPlayerAnomalies($userId);
 
-        // 1. Claim completed anomalies first (never spend Dark Matter)
+        // 1. Claim completed OWN anomalies first (never claim a human/teammate's group anomaly, never spend Dark Matter)
         foreach ($anomalies as $anomaly) {
             if ($turnActions >= $maxActionsPerTurn) {
                 return;
             }
-            if ($anomaly->status !== OrionAnomaly::STATUS_COMPLETED) {
+            if ($anomaly->user_id !== $userId || $anomaly->status !== OrionAnomaly::STATUS_COMPLETED) {
                 continue;
             }
 
@@ -507,13 +518,14 @@ class BotOrionService
             }
         }
 
-        // 2. Engage idle waves on active anomalies
+        // 2. Engage idle waves on active OWN anomalies (teammates assist via Orion Group staged ships)
         foreach ($anomalies as $anomaly) {
             if ($turnActions >= $maxActionsPerTurn) {
                 return;
             }
             if (
-                !in_array($anomaly->status, [OrionAnomaly::STATUS_DISCOVERED, OrionAnomaly::STATUS_IN_PROGRESS], true)
+                $anomaly->user_id !== $userId
+                || !in_array($anomaly->status, [OrionAnomaly::STATUS_DISCOVERED, OrionAnomaly::STATUS_IN_PROGRESS], true)
                 || $anomaly->wave_resolves_at !== null
             ) {
                 continue;
@@ -525,7 +537,7 @@ class BotOrionService
                 return;
             }
 
-            // Abandon unwinnable idle anomaly after 4 hours so the bot isn't permanently stuck
+            // Abandon unwinnable idle own anomaly after 4 hours so the bot isn't permanently stuck
             if ($anomaly->created_at !== null && $anomaly->created_at->diffInHours(Date::now()) >= 4) {
                 try {
                     $anomalyService->abandonAnomaly($player, $anomaly->id);
@@ -537,8 +549,9 @@ class BotOrionService
             return;
         }
 
-        // 3. Scan at most 1 active anomaly per bot, gated by Valkey cooldown
-        if ($anomalies->isNotEmpty() || $turnActions >= $maxActionsPerTurn) {
+        // 3. Scan at most 1 active own anomaly per bot, gated by Valkey cooldown
+        $ownActive = $anomalies->contains(static fn (OrionAnomaly $a): bool => $a->user_id === $userId);
+        if ($ownActive || $turnActions >= $maxActionsPerTurn) {
             return;
         }
 
@@ -651,8 +664,21 @@ class BotOrionService
             return false;
         }
 
+        $useGroup = false;
+        if (!$isDelivery && app()->bound(OrionGroupService::class)) {
+            /** @var OrionGroupService $groupService */
+            $groupService = app(OrionGroupService::class);
+            $activeGroup = $groupService->getActiveGroupForUser($player->getId());
+            if ($activeGroup !== null) {
+                $alliesWithShips = $activeGroup->members->filter(
+                    static fn (OrionGroupMember $m): bool => $m->user_id !== $player->getId() && !empty($m->committed_ships)
+                )->count();
+                $useGroup = $alliesWithShips >= 1;
+            }
+        }
+
         try {
-            $anomalyService->launchWave($player, $chosenPlanet, $anomaly->id, $chosenShips, false);
+            $anomalyService->launchWave($player, $chosenPlanet, $anomaly->id, $chosenShips, $useGroup);
             if ($logger) {
                 $logger("   🚀 [Orion] Vague {$anomaly->current_wave}/{$anomaly->total_waves} lancée sur anomalie #{$anomaly->id} depuis {$chosenPlanet->getPlanetName()}");
             }
@@ -770,24 +796,217 @@ class BotOrionService
         return ($accumulatedPower >= $targetPower && $selectedCount >= $minShipCount) ? $selected : [];
     }
 
-    private function estimateSafeAnomalyLevel(PlanetService $planet): int
+    /**
+     * Cooperate with alliance mates (humans and bots) in Project Orion Groups:
+     * join open alliance squads (prioritizing human-led squads), form a squad when none is open,
+     * and stage a conservative combat detachment when idle.
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    private function manageBotOrionGroup(PlayerService $player, callable|null $logger): void
+    {
+        if (!app()->bound(OrionGroupService::class)) {
+            return;
+        }
+
+        $user = $player->getUser();
+        $allianceId = $user->alliance_id;
+        if ($allianceId === null) {
+            return;
+        }
+
+        /** @var OrionGroupService $groupService */
+        $groupService = app(OrionGroupService::class);
+        $userId = $player->getId();
+        $activeGroup = $groupService->getActiveGroupForUser($userId);
+
+        if ($activeGroup === null) {
+            $allianceMemberIds = User::where('alliance_id', $allianceId)->pluck('id')->all();
+            if ($allianceMemberIds === []) {
+                return;
+            }
+
+            // Look for active alliance Orion Groups, prioritizing human-led groups first
+            $allianceGroups = OrionGroup::where('status', OrionGroup::STATUS_ACTIVE)
+                ->whereIn('leader_user_id', $allianceMemberIds)
+                ->withCount('members')
+                ->with('leader:id,is_bot')
+                ->get()
+                ->sortBy(static fn (OrionGroup $g): int => (int) ($g->leader->is_bot ?? 1));
+
+            $bestPlanet = $this->selectBestCombatOrCargoPlanet($player);
+            if ($bestPlanet === null) {
+                return;
+            }
+
+            foreach ($allianceGroups as $candidate) {
+                if ((int) ($candidate->members_count ?? 0) < (int) $candidate->max_members) {
+                    try {
+                        $activeGroup = $groupService->joinGroup($player, $bestPlanet, $candidate->invite_code);
+                        if ($logger) {
+                            $logger("   🤝 [Orion] Groupe d'alliance '{$activeGroup->name}' rejoint");
+                        }
+                        $this->logEvent('BOT_ORION_GROUP_JOINED', [
+                            'bot_id' => $userId,
+                            'group_id' => $activeGroup->id,
+                            'leader_user_id' => $activeGroup->leader_user_id,
+                        ]);
+                    } catch (Throwable) {
+                        // Safe skip (concurrently filled or already in group)
+                    }
+                    break;
+                }
+            }
+
+            // If no open alliance group exists, form one if under alliance cap and bot has Alliance Depot + combat fleet
+            if ($activeGroup === null && $allianceGroups->count() < self::MAX_BOT_GROUPS_PER_ALLIANCE) {
+                $depotPlanet = $this->selectAllianceDepotPlanet($player);
+                if ($depotPlanet !== null && $this->estimateSafeAnomalyLevel($bestPlanet) >= 3) {
+                    try {
+                        $tag = $user->alliance->alliance_tag ?? 'ALLY';
+                        $activeGroup = $groupService->createGroup($player, $depotPlanet, "[{$tag}] Orion Squad");
+                        if ($logger) {
+                            $logger("   🛡️ [Orion] Groupe d'alliance '{$activeGroup->name}' créé sur {$depotPlanet->getPlanetName()}");
+                        }
+                        $this->logEvent('BOT_ORION_GROUP_CREATED', [
+                            'bot_id' => $userId,
+                            'group_id' => $activeGroup->id,
+                            'planet_id' => $depotPlanet->getPlanetId(),
+                        ]);
+                    } catch (Throwable) {
+                        // Safe skip
+                    }
+                }
+            }
+        }
+
+        if ($activeGroup === null) {
+            return;
+        }
+
+        // Stage a conservative 15% combat contribution when idle and no group wave is currently in flight
+        /** @var OrionGroupMember|null $membership */
+        $membership = $activeGroup->members->firstWhere('user_id', $userId);
+        if ($membership === null || !empty($membership->committed_ships)) {
+            return;
+        }
+
+        $waveInFlight = OrionAnomaly::where('group_id', $activeGroup->id)
+            ->where('status', OrionAnomaly::STATUS_IN_PROGRESS)
+            ->whereNotNull('wave_resolves_at')
+            ->exists();
+        if ($waveInFlight) {
+            return;
+        }
+
+        $combatPlanet = $this->selectBestCombatOrCargoPlanet($player);
+        if ($combatPlanet === null) {
+            return;
+        }
+
+        $staged = $this->buildGroupStagingFleet($combatPlanet);
+        if ($staged === []) {
+            return;
+        }
+
+        try {
+            $groupService->commitShips($player, $combatPlanet, $staged);
+            if ($logger) {
+                $logger("   🚀 [Orion] Flotte coopérative engagée dans '{$activeGroup->name}' depuis {$combatPlanet->getPlanetName()}");
+            }
+        } catch (Throwable) {
+            // Safe skip
+        }
+    }
+
+    private function selectAllianceDepotPlanet(PlayerService $player): PlanetService|null
+    {
+        $best = null;
+        $bestLevel = 0;
+
+        foreach ($player->planets->allPlanets() as $planet) {
+            if ($planet->isMoon()) {
+                continue;
+            }
+            $depotLevel = $planet->getObjectLevel('alliance_depot');
+            if ($depotLevel > $bestLevel) {
+                $bestLevel = $depotLevel;
+                $best = $planet;
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * Build a safe <= 15% combat ship detachment for allied Orion Group staging.
+     *
+     * @return array<string, int>
+     */
+    private function buildGroupStagingFleet(PlanetService $planet): array
+    {
+        $staged = [];
+        foreach (['cruiser', 'battlecruiser', 'battle_ship', 'destroyer'] as $ship) {
+            $available = $planet->getObjectAmount($ship);
+            if ($available < 10) {
+                continue;
+            }
+            $take = (int) floor($available * self::GROUP_STAGING_SHIP_SHARE);
+            if ($take > 0) {
+                $staged[$ship] = $take;
+            }
+        }
+
+        return $staged;
+    }
+
+    /**
+     * Exact worst-case final-wave NPC combat power for anomaly level L, matching OrionAnomalyService::generateWaves() 1:1
+     * so bots only scan levels whose boss wave (including Lv>=8 Deathstar) they can actually clear.
+     */
+    public function estimateBossWavePowerForLevel(int $level): float
+    {
+        $level = max(1, $level);
+        $waveCount = $level >= 15 ? 5 : ($level >= 10 ? 4 : ($level >= 6 ? 3 : ($level >= 3 ? 2 : 1)));
+        $scale = $level * $waveCount;
+
+        if ($waveCount === 1) {
+            return (6 * $scale * self::SHIP_COMBAT_POWER['light_fighter'])
+                + (2 * $scale * self::SHIP_COMBAT_POWER['heavy_fighter'])
+                + ($level >= 2 ? max(1, (int) floor($scale / 2)) * self::SHIP_COMBAT_POWER['cruiser'] : 0.0);
+        }
+
+        if ($waveCount === 2) {
+            return (5 * $scale * self::SHIP_COMBAT_POWER['heavy_fighter'])
+                + (2 * $scale * self::SHIP_COMBAT_POWER['cruiser'])
+                + (max(1, (int) floor($scale / 3)) * self::SHIP_COMBAT_POWER['battle_ship']);
+        }
+
+        // Waves 3..5: Cruisers + Battlecruisers + Destroyers + worst-case Deathstar (alien_dreadnought Lv>=8, all Lv>=12)
+        return (3 * $scale * self::SHIP_COMBAT_POWER['cruiser'])
+            + (max(1, (int) floor($scale / 2)) * self::SHIP_COMBAT_POWER['battlecruiser'])
+            + (max(1, (int) floor($scale / 4)) * self::SHIP_COMBAT_POWER['destroyer'])
+            + ($level >= 8 ? self::SHIP_COMBAT_POWER['deathstar'] : 0.0);
+    }
+
+    public function estimateSafeAnomalyLevel(PlanetService $planet): int
     {
         $availablePower = 0.0;
-        foreach (['destroyer', 'battlecruiser', 'battle_ship', 'cruiser', 'bomber', 'heavy_fighter', 'light_fighter'] as $ship) {
+        foreach (['deathstar', 'destroyer', 'battlecruiser', 'battle_ship', 'cruiser', 'bomber', 'heavy_fighter', 'light_fighter'] as $ship) {
             $usable = (int) floor($planet->getObjectAmount($ship) * self::WAVE_MAX_SHIP_SHARE);
             $availablePower += $usable * self::SHIP_COMBAT_POWER[$ship];
         }
 
-        // Approximate hardest wave power for level L: ~350 * L^1.45; require 1.8x safety margin
-        $safePower = $availablePower / self::WAVE_COMBAT_SAFETY_MULTIPLIER;
-        if ($safePower < 80.0) {
+        // Match exact 2.2x boss-wave combat margin required by buildSafeCombatFleet()
+        $requiredMultiplier = max(2.2, self::WAVE_COMBAT_SAFETY_MULTIPLIER);
+        $safePower = $availablePower / $requiredMultiplier;
+        if ($safePower < $this->estimateBossWavePowerForLevel(1)) {
             return 0;
         }
 
         $level = 1;
         while ($level < 20) {
-            $nextWavePower = 120.0 * (($level + 1) ** 1.6);
-            if ($safePower < $nextWavePower) {
+            if ($safePower < $this->estimateBossWavePowerForLevel($level + 1)) {
                 break;
             }
             $level++;

@@ -5,6 +5,7 @@ namespace Modules\Bots\Console\Commands;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Modules\Bots\Services\BotAiFfiService;
 use Modules\Bots\Services\BotAiTrajectoryLogger;
@@ -169,7 +170,7 @@ class ExportBotAiDataset extends Command
         }
 
         // Stream logged RL transitions and pre-raid dispatch feature vectors (active + rotated .1)
-        /** @var array<string, array<int, array{ts: int, features: array<int, float>}>> $raidDispatchIndex */
+        /** @var array<string, array<int, array{ts: int, expected_arrival_ts: int|null, features: array<int, float>}>> $raidDispatchIndex */
         $raidDispatchIndex = [];
         /** @var array<int, array<int, string>> $transitionBuckets */
         $transitionBuckets = [];
@@ -177,7 +178,7 @@ class ExportBotAiDataset extends Command
         $transitionBucketTotals = [];
         if ($limitTrajectories > 0 || $limitBattles > 0) {
             $baseLogPath = $trajectoryLogger->getLogPath();
-            /** @var array<string, array<int, array{ts: int, reward: float}>> $planetStepSeq */
+            /** @var array<string, array<int, array{ts: int, reward: float, prod_msu: float|null, energy: float|null, bucket: int, executed: bool, safety_locked: bool, shaping_feats: array<int, float>, deferred_dt: int, deferred_delta_prod: float|null}>> $planetStepSeq */
             $planetStepSeq = [];
             /** @var array<string, int> $planetStepCursor */
             $planetStepCursor = [];
@@ -197,13 +198,107 @@ class ExportBotAiDataset extends Command
                         }
                         if (!empty($decoded['bot_id']) && !empty($decoded['planet_id'])) {
                             $seqKey = ((int) $decoded['bot_id']) . ':' . ((int) $decoded['planet_id']);
+                            $featsRaw = is_array($decoded['features'] ?? null) ? $decoded['features'] : [];
+                            $shapingFeats = [];
+                            foreach ([3, 4, 5, 6, 53, 54] as $fIdx) {
+                                if (isset($featsRaw[$fIdx])) {
+                                    $shapingFeats[$fIdx] = (float) $featsRaw[$fIdx];
+                                }
+                            }
                             $planetStepSeq[$seqKey][] = [
                                 'ts' => (int) ($decoded['ts'] ?? 0),
                                 'reward' => (float) ($decoded['reward'] ?? 0.0),
+                                'prod_msu' => isset($decoded['prod_msu_before']) ? (float) $decoded['prod_msu_before'] : null,
+                                'energy' => isset($decoded['energy_before']) ? (float) $decoded['energy_before'] : null,
+                                'bucket' => (int) ($decoded['action_bucket'] ?? -1),
+                                'executed' => !array_key_exists('executed', $decoded) || (bool) $decoded['executed'],
+                                'safety_locked' => !empty($decoded['safety_locked']),
+                                'shaping_feats' => $shapingFeats,
+                                'deferred_dt' => 0,
+                                'deferred_delta_prod' => null,
                             ];
                         }
                     }
                     fclose($fh);
+                }
+
+                // Lot 4.2: recompute deferred multi-tick outcomes (t -> t+Δt, 30s..7200s) so non-instant
+                // buildings/energy rescues reflect real completion gains instead of +1ms post-queue zeros.
+                foreach ($planetStepSeq as $seqKey => $steps) {
+                    $stepCount = count($steps);
+                    $updatedSteps = $steps;
+                    for ($i = 0; $i < $stepCount; $i++) {
+                        $curStep = $steps[$i];
+                        $curProd = $curStep['prod_msu'];
+                        $curEnergy = $curStep['energy'];
+                        if ($curProd === null || $curEnergy === null) {
+                            continue;
+                        }
+
+                        $curTs = $curStep['ts'];
+                        $bestIdx = null;
+                        $bestProdDelta = 0.0;
+                        $energyRecovered = false;
+                        $maxLookahead = min($stepCount - 1, $i + 24);
+
+                        for ($j = $i + 1; $j <= $maxLookahead; $j++) {
+                            $futStep = $steps[$j];
+                            $dt = $futStep['ts'] - $curTs;
+                            if ($dt > 7200) {
+                                break;
+                            }
+                            if ($dt < 30 || $futStep['prod_msu'] === null || $futStep['energy'] === null) {
+                                continue;
+                            }
+
+                            $futProd = $futStep['prod_msu'];
+                            $futEnergy = $futStep['energy'];
+                            $prodDelta = $futProd - $curProd;
+
+                            if ($curEnergy < 0.0) {
+                                if ($futEnergy > $curEnergy) {
+                                    $bestIdx = $j;
+                                    $energyRecovered = true;
+                                    break;
+                                }
+                                if ($dt <= 3600) {
+                                    $bestIdx = $j;
+                                }
+                            } else {
+                                if ($prodDelta > $bestProdDelta + 0.01) {
+                                    $bestProdDelta = $prodDelta;
+                                    $bestIdx = $j;
+                                } elseif ($bestIdx === null && $dt <= 3600) {
+                                    $bestIdx = $j;
+                                } elseif ($bestProdDelta <= 0.01 && $futEnergy < 0.0 && $dt <= 3600) {
+                                    $bestIdx = $j;
+                                }
+                            }
+                        }
+
+                        if ($bestIdx !== null && ($energyRecovered || $steps[$bestIdx]['prod_msu'] !== null)) {
+                            $bestStep = $steps[$bestIdx];
+                            $futProd = (float) $bestStep['prod_msu'];
+                            $futEnergy = (float) $bestStep['energy'];
+                            $deferredDeltaProd = $futProd - $curProd;
+                            $curStep['reward'] = round(
+                                BotAiTrajectoryLogger::computeTransitionReward(
+                                    $curStep['bucket'],
+                                    $curStep['shaping_feats'],
+                                    $curStep['executed'],
+                                    $curStep['safety_locked'],
+                                    $deferredDeltaProd,
+                                    $curEnergy,
+                                    $futEnergy
+                                ),
+                                4
+                            );
+                            $curStep['deferred_dt'] = $bestStep['ts'] - $curTs;
+                            $curStep['deferred_delta_prod'] = round($deferredDeltaProd, 2);
+                            $updatedSteps[$i] = $curStep;
+                        }
+                    }
+                    $planetStepSeq[$seqKey] = $updatedSteps;
                 }
             }
 
@@ -222,12 +317,18 @@ class ExportBotAiDataset extends Command
                     }
                     $kind = (string) $decoded['kind'];
                     if ($kind === 'macro_transition' && $limitTrajectories > 0 && is_array($decoded['features'] ?? null) && is_array($decoded['next_features'] ?? null)) {
-                        $return5Step = (float) ($decoded['reward'] ?? 0.0);
+                        $reward = (float) ($decoded['reward'] ?? 0.0);
+                        $return5Step = $reward;
+                        $deferredDt = 0;
+                        $deferredDeltaProd = null;
                         if (!empty($decoded['bot_id']) && !empty($decoded['planet_id'])) {
                             $seqKey = ((int) $decoded['bot_id']) . ':' . ((int) $decoded['planet_id']);
                             $pos = $planetStepCursor[$seqKey] ?? 0;
                             $planetStepCursor[$seqKey] = $pos + 1;
                             if (isset($planetStepSeq[$seqKey][$pos])) {
+                                $reward = $planetStepSeq[$seqKey][$pos]['reward'];
+                                $deferredDt = $planetStepSeq[$seqKey][$pos]['deferred_dt'];
+                                $deferredDeltaProd = $planetStepSeq[$seqKey][$pos]['deferred_delta_prod'];
                                 $g5 = 0.0;
                                 $gammaPow = 1.0;
                                 $prevStepTs = $planetStepSeq[$seqKey][$pos]['ts'];
@@ -269,7 +370,6 @@ class ExportBotAiDataset extends Command
                         if (array_key_exists('executed', $decoded) && !$decoded['executed']) {
                             continue;
                         }
-                        $reward = (float) ($decoded['reward'] ?? 0.0);
                         if ($reward < 0.05) {
                             continue;
                         }
@@ -311,6 +411,12 @@ class ExportBotAiDataset extends Command
                             'executed' => true,
                             'ai_overrode' => (bool) ($decoded['ai_overrode'] ?? false),
                         ];
+                        if ($deferredDt > 0) {
+                            $rowPayload['deferred_dt'] = $deferredDt;
+                            if ($deferredDeltaProd !== null) {
+                                $rowPayload['deferred_delta_prod_msu'] = $deferredDeltaProd;
+                            }
+                        }
                         if (isset($decoded['batch_scale'], $decoded['strategy']) && is_array($decoded['strategy'])) {
                             $rowPayload['batch_scale'] = (float) $decoded['batch_scale'];
                             $rowPayload['strategy'] = array_map('floatval', $decoded['strategy']);
@@ -326,7 +432,8 @@ class ExportBotAiDataset extends Command
                             }
                         }
                     } elseif ($kind === 'raid_dispatch' && !empty($decoded['bot_id']) && !empty($decoded['target']) && is_array($decoded['features'] ?? null)) {
-                        $key = ((int) $decoded['bot_id']) . ':' . ((string) $decoded['target']);
+                        $targetPlanetType = (int) ($decoded['target_planet_type'] ?? 1);
+                        $key = ((int) $decoded['bot_id']) . ':' . ((string) $decoded['target']) . ':' . $targetPlanetType;
                         $rfCount = count($decoded['features']);
                         if (in_array($rfCount, [
                             64,
@@ -343,6 +450,7 @@ class ExportBotAiDataset extends Command
                             );
                             $raidDispatchIndex[$key][] = [
                                 'ts' => (int) ($decoded['ts'] ?? 0),
+                                'expected_arrival_ts' => isset($decoded['expected_arrival_ts']) ? (int) $decoded['expected_arrival_ts'] : null,
                                 'features' => array_pad($baseSlice, BotAiFfiService::FEATURE_DIM, 0.0),
                             ];
                         }
@@ -385,7 +493,7 @@ class ExportBotAiDataset extends Command
                     ->where('id', '<', $lastReportId)
                     ->orderByDesc('id')
                     ->limit($batchSize)
-                    ->get(['id', 'planet_galaxy', 'planet_system', 'planet_position', 'attacker', 'defender', 'loot', 'debris', 'created_at']);
+                    ->get(['id', 'planet_galaxy', 'planet_system', 'planet_position', 'planet_type', 'attacker', 'defender', 'loot', 'debris', 'created_at']);
 
                 if ($reports->isEmpty()) {
                     break;
@@ -465,18 +573,33 @@ class ExportBotAiDataset extends Command
                     $attackerId = is_array($attacker['player_id'] ?? null) ? 0 : (int) ($attacker['player_id'] ?? 0);
                     $won = ($attSurvivors > 0 && $defSurvivors === 0) || $lootTotal > 0.0;
 
-                    // Match real pre-raid state vector when available
+                    // Match real pre-raid state vector causally by (attacker, coord, planet_type) + exact arrival window (>2h flights supported)
                     $matchedFeatures = null;
                     $targetCoordStr = "{$report->planet_galaxy}:{$report->planet_system}:{$report->planet_position}";
-                    $matchKey = "{$attackerId}:{$targetCoordStr}";
+                    $reportPlanetType = (int) ($report->planet_type ?? 1);
+                    $matchKey = "{$attackerId}:{$targetCoordStr}:{$reportPlanetType}";
                     if ($attackerId > 0 && isset($raidDispatchIndex[$matchKey])) {
-                        $reportTs = $report->created_at !== null ? (int) strtotime((string) $report->created_at) : 0;
-                        $bestDelta = 7201;
+                        $reportTs = $report->created_at !== null
+                            ? (int) Date::parse((string) $report->created_at, (string) config('app.timezone', 'UTC'))->timestamp
+                            : 0;
+                        $bestDelta = PHP_INT_MAX;
                         foreach ($raidDispatchIndex[$matchKey] as $entry) {
-                            $delta = abs($reportTs - $entry['ts']);
-                            if ($delta < $bestDelta) {
-                                $bestDelta = $delta;
-                                $matchedFeatures = $entry['features'];
+                            // Never match a dispatch logged after the battle already happened
+                            if ($entry['ts'] > $reportTs + 5) {
+                                continue;
+                            }
+                            if ($entry['expected_arrival_ts'] !== null && $entry['expected_arrival_ts'] > 0) {
+                                $arrivalDelta = abs($reportTs - $entry['expected_arrival_ts']);
+                                if ($arrivalDelta <= 1800 && $arrivalDelta < $bestDelta) {
+                                    $bestDelta = $arrivalDelta;
+                                    $matchedFeatures = $entry['features'];
+                                }
+                            } else {
+                                $flightDelta = max(0, $reportTs - $entry['ts']);
+                                if ($flightDelta <= 28800 && $flightDelta < $bestDelta) {
+                                    $bestDelta = $flightDelta;
+                                    $matchedFeatures = $entry['features'];
+                                }
                             }
                         }
                     }

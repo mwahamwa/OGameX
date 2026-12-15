@@ -206,10 +206,10 @@ class BotCombatService
                     continue;
                 }
 
-                $this->launchAttackAndRecycle($player, $planet, $raidPlan, $logger);
+                $attackMission = $this->launchAttackAndRecycle($player, $planet, $raidPlan, $logger);
                 PlayerService::clearFleetSlotCache();
 
-                if ($this->trajectoryLogger->isEnabled() && $raidPlan['ai_features'] !== []) {
+                if ($attackMission !== null && $this->trajectoryLogger->isEnabled() && $raidPlan['ai_features'] !== []) {
                     $this->trajectoryLogger->recordRaidDispatch(
                         $player->getId(),
                         $planet->getPlanetId(),
@@ -217,7 +217,9 @@ class BotCombatService
                         $raidPlan['ai_features'],
                         $raidPlan['expected_loot'],
                         $raidPlan['expected_debris'],
-                        $raidPlan['ai_raid_score']
+                        $raidPlan['ai_raid_score'],
+                        $raidPlan['planet_type']->value,
+                        (int) $attackMission->time_arrival
                     );
                 }
             }
@@ -1069,13 +1071,13 @@ class BotCombatService
      * @param PlanetService $planet
      * @param array{coordinate: Coordinate, planet_type: PlanetType, units: UnitCollection, expected_loot: int, expected_debris: int, target_user_id: int, is_war_target?: bool, score?: float, ai_features?: array<int, float>, ai_raid_score?: float} $raidPlan
      * @param (callable(string): void)|null $logger
-     * @return void
+     * @return FleetMission|null Dispatched attack mission, or null if aborted/failed.
      */
-    public function launchAttackAndRecycle(PlayerService $player, PlanetService $planet, array $raidPlan, callable|null $logger = null): void
+    public function launchAttackAndRecycle(PlayerService $player, PlanetService $planet, array $raidPlan, callable|null $logger = null): FleetMission|null
     {
         $freeSlots = $player->getFleetSlotsMax() - $player->getFleetSlotsInUse();
         if ($freeSlots <= 0) {
-            return;
+            return null;
         }
 
         $targetCoord = $raidPlan['coordinate'];
@@ -1084,13 +1086,14 @@ class BotCombatService
         // Verify target planet still exists and mission is still legal before dispatching
         $targetPlanet = $this->planetServiceFactory->makeForCoordinate($targetCoord, true, $raidPlan['planet_type']);
         if ($targetPlanet === null || $targetPlanet->isDestroyed() || $targetPlanet->getPlayer()?->isInVacationMode()) {
-            return;
+            return null;
         }
 
         if (!$this->fleetDispatchGuard->canDispatch($planet, $targetCoord, $raidPlan['planet_type'], 1, $units, null, 10.0, 0)) {
-            return;
+            return null;
         }
 
+        $attackMission = null;
         try {
             // 0. Soften target defenses with Interplanetary Missiles (MIP) if available and in range
             $availableMips = $planet->getObjectAmount('interplanetary_missile');
@@ -1133,8 +1136,9 @@ class BotCombatService
             }
 
             // 1. Dispatch Attack Mission
-            retry(3, function () use ($planet, $targetCoord, $raidPlan, $units): void {
-                $this->fleetMissionService->createNewFromPlanet(
+            /** @var FleetMission $attackMission */
+            $attackMission = retry(3, function () use ($planet, $targetCoord, $raidPlan, $units): FleetMission {
+                return $this->fleetMissionService->createNewFromPlanet(
                     planet: $planet,
                     targetCoordinate: $targetCoord,
                     targetType: $raidPlan['planet_type'],
@@ -1210,6 +1214,8 @@ class BotCombatService
                 'target' => $targetCoord->asString(),
             ], $e);
         }
+
+        return $attackMission;
     }
 
     /**

@@ -15,8 +15,13 @@ use Modules\ProjectOrion\Models\OrionControlBuilding;
 use Modules\ProjectOrion\Services\ControlCenterService;
 use Modules\ProjectOrion\Services\LithiumService;
 use Modules\ProjectOrion\Services\OrionAnomalyService;
+use Modules\ProjectOrion\Services\OrionGroupService;
+use OGame\Factories\PlayerServiceFactory;
+use OGame\Models\Planet;
 use OGame\Models\Resources;
 use OGame\Models\User;
+use OGame\Models\UserTech;
+use OGame\Services\AllianceService;
 use OGame\Services\BuildingQueueService;
 use Tests\IsolatedAccountTestCase;
 
@@ -415,5 +420,218 @@ class BotOrionServiceTest extends IsolatedAccountTestCase
                 || $colony->getObjectLevel('interstellar_anomaly_scanner') >= 1,
             'Passive save_resources must not burn $turnActions and starve Project Orion IAS on wealthy colonies'
         );
+    }
+
+    public function test_stale_in_progress_and_completed_anomalies_expire_cleanly_without_locking_groups(): void
+    {
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        $this->planetService->setObjectLevel(BotOrionService::IAS_OBJECT_ID, 5);
+        $this->planetService->setObjectLevel(34, 2); // alliance_depot
+
+        /** @var OrionGroupService $groupService */
+        $groupService = app(OrionGroupService::class);
+        /** @var OrionAnomalyService $anomalyService */
+        $anomalyService = app(OrionAnomalyService::class);
+
+        $group = $groupService->createGroup($player, $this->planetService, 'Expiry Test Squad');
+
+        $staleInProgress = OrionAnomaly::create([
+            'user_id' => $player->getId(),
+            'group_id' => $group->id,
+            'galaxy' => 1,
+            'system' => 1,
+            'position' => 5,
+            'level' => 5,
+            'mode' => OrionAnomaly::MODE_PVE,
+            'mission_archetype' => 'pirate_skirmish',
+            'total_waves' => 3,
+            'current_wave' => 3,
+            'status' => OrionAnomaly::STATUS_IN_PROGRESS,
+            'waves_payload' => [],
+            'rewards_payload' => [],
+            'scan_lithium_cost' => 100,
+            'claim_lithium_cost' => 50,
+            'wave_resolves_at' => null,
+            'expires_at' => Date::now()->subMinutes(10),
+        ]);
+
+        $staleCompleted = OrionAnomaly::create([
+            'user_id' => $player->getId(),
+            'group_id' => $group->id,
+            'galaxy' => 1,
+            'system' => 1,
+            'position' => 6,
+            'level' => 5,
+            'mode' => OrionAnomaly::MODE_PVE,
+            'mission_archetype' => 'pirate_skirmish',
+            'total_waves' => 2,
+            'current_wave' => 2,
+            'status' => OrionAnomaly::STATUS_COMPLETED,
+            'waves_payload' => [],
+            'rewards_payload' => [],
+            'scan_lithium_cost' => 100,
+            'claim_lithium_cost' => 50,
+            'wave_resolves_at' => null,
+            'expires_at' => Date::now()->subMinutes(10),
+        ]);
+
+        $activeWave = OrionAnomaly::create([
+            'user_id' => $player->getId(),
+            'group_id' => null,
+            'galaxy' => 1,
+            'system' => 1,
+            'position' => 7,
+            'level' => 5,
+            'mode' => OrionAnomaly::MODE_PVE,
+            'mission_archetype' => 'pirate_skirmish',
+            'total_waves' => 2,
+            'current_wave' => 1,
+            'status' => OrionAnomaly::STATUS_IN_PROGRESS,
+            'waves_payload' => [],
+            'rewards_payload' => [],
+            'scan_lithium_cost' => 100,
+            'claim_lithium_cost' => 50,
+            'wave_resolves_at' => Date::now()->addMinutes(5),
+            'expires_at' => Date::now()->subMinutes(1),
+        ]);
+
+        // Idle/expired group anomaly must NOT deadlock group management
+        $groupService->leaveOrDisbandGroup($player);
+        $this->assertNull($groupService->getActiveGroupForUser($player->getId()));
+
+        // Global sweep expires stale idle in_progress and completed anomalies, while leaving active in-flight waves alone
+        $anomalyService->resolveAllDueWaves();
+        $staleInProgress->refresh();
+        $staleCompleted->refresh();
+        $activeWave->refresh();
+
+        $this->assertSame(OrionAnomaly::STATUS_EXPIRED, $staleInProgress->status);
+        $this->assertSame(OrionAnomaly::STATUS_EXPIRED, $staleCompleted->status);
+        $this->assertSame(OrionAnomaly::STATUS_IN_PROGRESS, $activeWave->status);
+    }
+
+    public function test_estimate_safe_anomaly_level_accounts_for_boss_wave_deathstar_and_margin(): void
+    {
+        $service = app(BotOrionService::class);
+
+        // Mid-game fleet (200 cruisers + 100 battlecruisers -> 50% usable = 7,150 power; /2.2 = 3,250 safe power)
+        // Must NOT over-scan into Lv>=8 Deathstar boss waves (power >= 12,860)!
+        $this->planetService->addUnit('cruiser', 200);
+        $this->planetService->addUnit('battlecruiser', 100);
+        $this->planetService->reloadPlanet();
+
+        $midLevel = $service->estimateSafeAnomalyLevel($this->planetService);
+        $this->assertGreaterThanOrEqual(4, $midLevel);
+        $this->assertLessThan(8, $midLevel, 'Mid-game fleet without Deathstar power must stay below Lv.8 boss Deathstar wave.');
+
+        // Late-game capital fleet (+20 Deathstars -> 10 usable * 9,000 = 90,000 extra power -> /2.2 >= 44,000 safe power)
+        $this->planetService->addUnit('deathstar', 20);
+        $this->planetService->reloadPlanet();
+
+        $lateLevel = $service->estimateSafeAnomalyLevel($this->planetService);
+        $this->assertGreaterThanOrEqual(15, $lateLevel);
+    }
+
+    public function test_alliance_bot_joins_human_orion_group_commits_ships_and_never_steals_human_anomaly(): void
+    {
+        $botPlayer = $this->planetService->getPlayer();
+        $this->assertNotNull($botPlayer);
+        $botUser = $botPlayer->getUser();
+        $botUser->is_bot = true;
+        $botUser->save();
+
+        // Human ally creates an alliance and an Orion Group
+        $humanUser = User::factory()->create([
+            'is_bot' => false,
+            'username' => 'HumanAlly_' . uniqid(),
+            'email' => 'human_ally_' . uniqid() . '@test.com',
+        ]);
+        UserTech::create(['user_id' => $humanUser->id]);
+        $humanPlanetModel = Planet::factory()->create([
+            'user_id' => $humanUser->id,
+            'galaxy' => 9,
+            'system' => 480,
+            'planet' => 7,
+            'interstellar_anomaly_scanner' => 4,
+            'alliance_depot' => 3,
+        ]);
+        $humanUser->planet_current = $humanPlanetModel->id;
+        $humanUser->save();
+
+        $allianceService = app(AllianceService::class);
+        $alliance = $allianceService->createAlliance(
+            $humanUser->id,
+            'OR' . substr(md5(uniqid('', true)), 0, 4),
+            'OrionHumanAlly_' . substr(md5(uniqid('', true)), 0, 6)
+        );
+        $botUser->alliance_id = $alliance->id;
+        $botUser->save();
+
+        $playerFactory = app(PlayerServiceFactory::class);
+        $playerFactory->clearInstances();
+        $humanPlayer = $playerFactory->make($humanUser->id, true);
+        $humanPlanet = $humanPlayer->planets->current();
+
+        /** @var OrionGroupService $groupService */
+        $groupService = app(OrionGroupService::class);
+        $humanGroup = $groupService->createGroup($humanPlayer, $humanPlanet, 'Human Orion Squad');
+
+        // Human owns a COMPLETED anomaly inside the group — bot must NEVER claim or abandon it!
+        $humanAnomaly = OrionAnomaly::create([
+            'user_id' => $humanUser->id,
+            'group_id' => $humanGroup->id,
+            'galaxy' => 1,
+            'system' => 1,
+            'position' => 9,
+            'level' => 3,
+            'mode' => OrionAnomaly::MODE_PVE,
+            'mission_archetype' => 'pirate_skirmish',
+            'total_waves' => 2,
+            'current_wave' => 2,
+            'status' => OrionAnomaly::STATUS_COMPLETED,
+            'waves_payload' => [],
+            'rewards_payload' => ['metal' => 100000, 'claim_expires_at' => Date::now()->addHour()->timestamp],
+            'scan_lithium_cost' => 100,
+            'claim_lithium_cost' => 50,
+            'expires_at' => Date::now()->addHours(6),
+        ]);
+
+        // Equip bot with IAS + 100 cruisers + Lithium
+        $this->planetService->setObjectLevel(BotOrionService::IAS_OBJECT_ID, 4);
+        $this->planetService->addUnit('cruiser', 100);
+        $this->planetService->reloadPlanet();
+        app(LithiumService::class)->creditLithium($botUser->id, 5000.0);
+
+        $playerFactory->clearInstances();
+        $reloadedBot = $playerFactory->make($botUser->id, true);
+        OrionGroupService::clearCache();
+        ControlCenterService::clearCache();
+
+        $turnActions = 0;
+        app(BotOrionService::class)->processEmpireOrion(
+            $reloadedBot,
+            BotTurnService::PROFILE_RAIDER,
+            BotTurnService::SUBTYPE_BALANCED,
+            false,
+            null,
+            $turnActions,
+            10,
+            microtime(true) + 10.0
+        );
+
+        OrionGroupService::clearCache();
+        $joinedGroup = $groupService->getActiveGroupForUser($botUser->id);
+        $this->assertNotNull($joinedGroup, 'Bot in same alliance must join human-led Orion Group.');
+        $this->assertSame($humanGroup->id, $joinedGroup->id);
+
+        $botMember = $joinedGroup->members->firstWhere('user_id', $botUser->id);
+        $this->assertNotNull($botMember);
+        $this->assertSame(15, (int) ($botMember->committed_ships['cruiser'] ?? 0), 'Bot must stage conservative 15% cruiser detachment.');
+
+        // Human's completed anomaly must remain untouched (bot never steals human rewards)
+        $humanAnomaly->refresh();
+        $this->assertSame(OrionAnomaly::STATUS_COMPLETED, $humanAnomaly->status);
     }
 }
