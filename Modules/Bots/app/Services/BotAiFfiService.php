@@ -1234,6 +1234,9 @@ class BotAiFfiService
      *     readiness: array<int, float>,
      *     affordable: array<int, bool>,
      *     saveEligible: array<int, bool>,
+     *     bestSaveProg: float,
+     *     bestSaveIdx: int,
+     *     unreachableTargets: int,
      *     buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>,
      *     researches: array<int, array{name: string, targetLevel: int}>,
      *     units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>,
@@ -1378,7 +1381,7 @@ class BotAiFfiService
             . '|' . sprintf('%.3f', $fleetAggression);
 
         if (self::$lastPlanetSnapshot !== null && self::$lastPlanetSnapshotKey === $snapshotKey) {
-            /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, lifeforms: array<int, array{target: string, roi: float}>, lifeform: array<string, mixed>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
+            /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, bestSaveProg: float, bestSaveIdx: int, unreachableTargets: int, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, lifeforms: array<int, array{target: string, roi: float}>, lifeform: array<string, mixed>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
             $cached = self::$lastPlanetSnapshot;
 
             return $cached;
@@ -1655,15 +1658,25 @@ class BotAiFfiService
             || ($crystalRatio >= 0.88 && !isset($queuedBuildingObjectIds[$storeIds['crystal']]) && ($legal[6] ?? 0.0) >= 0.5)
             || ($deutRatio >= 0.88 && !isset($queuedBuildingObjectIds[$storeIds['deut']]) && ($legal[7] ?? 0.0) >= 0.5)
         );
-        if ((!$hasEnergyEmergency && !$overflowWithoutQueuedStore) || !$anyLegal) {
+        // Saving is pointless while metal AND crystal storages are already full (production is wasted): block it
+        // whenever any other legal action exists. PHP-side guard for now; to be learned by the AI in v12.
+        $saturatedStorage = (bool) config('bots.save_overflow_guard', true)
+            && $metalRatio >= 0.95 && $crystalRatio >= 0.95;
+        if ((!$hasEnergyEmergency && !$overflowWithoutQueuedStore && !$saturatedStorage) || !$anyLegal) {
             $legal[47] = 1.0;
         }
 
         $bestSaveProg = 0.0;
+        $bestSaveIdx = -1;
+        $unreachableTargets = 0;
         foreach (self::SAVE_TARGET_BUCKETS as $targetIdx) {
             $rk = $readiness[$targetIdx] ?? 0.0;
             if ($rk >= 0.25 && $rk < 1.0 && $rk > $bestSaveProg) {
                 $bestSaveProg = $rk;
+                $bestSaveIdx = $targetIdx;
+            }
+            if (abs($rk - 0.05) < 1e-9) {
+                $unreachableTargets++; // cost exceeds storage capacity: can never be saved for
             }
         }
         $readiness[47] = $bestSaveProg;
@@ -1673,6 +1686,9 @@ class BotAiFfiService
             'readiness' => $readiness,
             'affordable' => $affordable,
             'saveEligible' => $saveEligible,
+            'bestSaveProg' => $bestSaveProg,
+            'bestSaveIdx' => $bestSaveIdx,
+            'unreachableTargets' => $unreachableTargets,
             'buildings' => $buildings,
             'researches' => $researches,
             'units' => $units,
@@ -2132,6 +2148,9 @@ class BotAiFfiService
                         'ai_prob' => round($prob, 4),
                         'ai_bucket' => $bucketName,
                         'saving_for_top_target' => $savingForTopTarget,
+                        'save_target' => $state['bestSaveIdx'] >= 0 ? (int) $state['bestSaveIdx'] : null, // macro bucket index (ml/bot_ai_schema.json)
+                        'save_progress' => round((float) $state['bestSaveProg'], 3),
+                        'unreachable_targets' => (int) $state['unreachableTargets'],
                     ]
                 );
             }
@@ -2221,6 +2240,10 @@ class BotAiFfiService
             // Save-audit telemetry (Phase 5B prerequisite): is the "save" forced, waiting for a target, or idle with full stock?
             'is_moon' => $context->planetService->isMoon(),
             'saving_for_top_target' => (bool) ($chosenAction->payload['saving_for_top_target'] ?? false),
+            // Best refused target while saving: macro bucket index, stock/cost progress (0.05 = cost above storage), unreachable count
+            'save_target' => $chosenAction->payload['save_target'] ?? null,
+            'save_progress' => $chosenAction->payload['save_progress'] ?? null,
+            'unreachable_targets' => $chosenAction->payload['unreachable_targets'] ?? null,
             'fill' => [
                 'm' => round($context->getMetal() / max(1.0, $context->getMetalStorage()), 3),
                 'c' => round($context->getCrystal() / max(1.0, $context->getCrystalStorage()), 3),
