@@ -1,4 +1,4 @@
-FROM php:8.5-fpm
+FROM dunglas/frankenphp:1.14.2-php8.5
 
 # Copy composer.lock and composer.json
 COPY composer.lock composer.json /var/www/
@@ -24,15 +24,11 @@ RUN apt-get update && apt-get install -y \
     curl \
     dos2unix \
     pkg-config \
-    libffi-dev  # Install PHP FFI development files required to interface with Rust for BattleEngine  \
-    && \ apt-get clean && rm -rf /var/lib/apt/lists/ # Clear cache
+    libffi-dev \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Install extensions
-RUN docker-php-ext-install ffi pdo_mysql mbstring zip exif pcntl && \
-    docker-php-ext-configure gd --with-freetype=/usr/include/ --with-jpeg=/usr/include/ && \
-    docker-php-ext-install gd && \
-    pecl install redis && \
-    docker-php-ext-enable redis
+# Install extensions (mbstring & opcache are already bundled in dunglas/frankenphp:1.14.2-php8.5)
+RUN install-php-extensions ffi pdo_mysql zip exif pcntl gd redis
 
 # Enable and configure opcache only if OPCACHE_ENABLE is set to "1"
 ARG OPCACHE_ENABLE=0

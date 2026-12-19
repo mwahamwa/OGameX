@@ -125,9 +125,10 @@ elif [ "$role" = "app" ]; then
     fi
 
     if [ "${OCTANE_ENABLE:-1}" = "1" ]; then
-        # Ensure frankenphp binary exists; pin to PHP 8.5-compatible release (avoids PHP 8.6 Laravel deprecation crashes)
-        if [ ! -f /var/www/frankenphp ]; then
-            FP_VER="${FRANKENPHP_VERSION:-v1.13.6}"
+        # Prefer patched system FrankenPHP binary from image (dunglas/frankenphp:1.14.2-php8.5);
+        # avoid stale /var/www/frankenphp binaries overriding PATH.
+        if ! command -v frankenphp >/dev/null 2>&1 && [ ! -f /var/www/frankenphp ]; then
+            FP_VER="${FRANKENPHP_VERSION:-v1.14.2}"
             FP_ARCH="$(uname -m)"
             [ "$FP_ARCH" = "arm64" ] && FP_ARCH="aarch64"
             echo "FrankenPHP binary not found, downloading pinned ${FP_VER} (${FP_ARCH})..."
@@ -138,7 +139,7 @@ elif [ "$role" = "app" ]; then
                 php artisan octane:install --server=frankenphp --no-interaction
             fi
         fi
-        echo "Starting Laravel Octane (FrankenPHP) on port 8000..."
+        echo "Starting Laravel Octane (FrankenPHP: $(frankenphp version 2>/dev/null | head -n1 || echo local)) on port 8000..."
         exec php artisan octane:start --server=frankenphp --host=0.0.0.0 --port=8000 --workers="${OCTANE_WORKERS:-auto}" --max-requests="${OCTANE_MAX_REQUESTS:-500}"
     else
         echo "Starting standard PHP-FPM on port 9000..."
