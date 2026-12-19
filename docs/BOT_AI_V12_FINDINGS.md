@@ -6,9 +6,9 @@ Source: Prod `.196` (28 bots) + Preprod (220 bots) `bots.log`, DB audits, `/diag
 - ~54% **forced** (`legal_candidates=1`, mostly moons: only lunar base/phalanx/jump gate possible) — not an AI choice.
 - ~32% **free choice by the model** (always its own top bucket, `ai_prob` often 0.2–0.5 = hesitation, 150 cases at 1.0).
 - Of free saves (1008 sampled): **61% with metal AND crystal storage >= 100%**, 71% with deut >= 100%; only 15% with stock < 25%. `saving_for_top_target` was never true.
-- Docs: `BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md` — `r_invest` rewards raw spending; `save_resources` was never logged in live trajectories → the model never learned useful saving.
+- Docs: `BOT_AI_V11_AUDIT_AND_PHASE4_PLAN.md` — `r_invest` rewards raw spending; `save_resources` **is** logged in live `trajectories.jsonl` (see §8), but receives a risk-free `+0.15` reward instead of a deferred purchase-linked reward.
 - **Done (PHP, `9b3540a4`)**: `legal[47]` blocked when metal+crystal fill >= 95% and another action is legal (`bots.save_overflow_guard`). Telemetry: `is_moon`, `saving_for_top_target`, `fill{m,c,d}`, `save_target`, `save_progress` (0.05 = cost above storage), `unreachable_targets`.
-- **v12 TODO**: put the guard in `ogame_sim.py` legal mask + a waste-by-overflow penalty in the reward; log `save_resources` in trajectories; remove train/serve skew.
+- **v12 TODO**: put the guard in `ogame_sim.py` legal mask + a waste-by-overflow penalty in the reward; fix the free `+0.15` save reward & sub-sample saves in `BotAiTrajectoryLogger`; remove train/serve skew.
 
 ## 2. Research "0%" — NOT an AI refusal
 - Preprod avg tech levels 16–21 (not neglected). `launch_research` is legal only if affordable and no research in progress.
@@ -32,3 +32,9 @@ Source: Prod `.196` (28 bots) + Preprod (220 bots) `bots.log`, DB audits, `/diag
 
 ## 7. Phase 5B (Orion neural, schema bump)
 - 0 of 55 actions are Orion; rules in `BotOrionService`. See brain plan `phase_5b_plan.md`. Decide after the 24h save measurement.
+
+## 8. Training stack audit (2026-12-19) — ROOT CAUSE of the "save" bias
+- Live replay (`storage/app/bot_ai/trajectories.jsonl`, 80k transitions): **95% are `strategic:save_resources`** (kept at 100% by the logger sub-sampling rule), 1.3% `lifeform:tech_fleet`, <0.3% each for the rest. *(Note: `merge_replay_buffer.py` caps bucket 47 at `4,500` rows and `train_bot_ai.py` caps it at `1,500` rows, so the raw 95% bloats disk/export rather than dominating the training buffer directly — the main training bias is the free `+0.15` reward below.)*
+- `BotAiTrajectoryLogger::computeTransitionReward()` gives a save `0 (prodGain) + 0.10 (energy >= 0) + 0.05 (executed) = 0.15`, i.e. **more than a unit build (0.11)** and equal to most buildings, because `prodGain` is ~0 at log time for slow-payoff actions. Saving is a free, risk-free +0.15 every cycle → the policy learns it.
+- Fixes for v12: (1) drop/zero the unconditional `+0.10` energy bonus for no-op saves; (2) reward saves only when followed by a larger purchase (deferred), penalise overflow waste; (3) sub-sample saves (e.g. 5–10%) or class-balance the buffer; (4) measure with `ml/benchmark_ai.py` before promotion.
+- Healthy parts: VecEnv 91.6k vs scalar 5.0k steps/s (18.4x), schema parity tests, ONNX masking in-graph, Promotion Gate (216 empires x 168h), strict live benchmark.
