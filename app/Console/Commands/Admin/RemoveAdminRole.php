@@ -17,7 +17,8 @@ class RemoveAdminRole extends Command
      */
     public function handle(): int
     {
-        $username = $this->argument('username');
+        $rawUsername = $this->argument('username');
+        $username = is_string($rawUsername) ? $rawUsername : '';
 
         $user = User::where('username', $username)->first();
 

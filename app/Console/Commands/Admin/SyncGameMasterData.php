@@ -20,7 +20,8 @@ class SyncGameMasterData extends Command
      */
     public function handle(SettingsService $settingsService): int
     {
-        $path = base_path((string) $this->option('path'));
+        $rawPath = $this->option('path');
+        $path = base_path(is_string($rawPath) ? $rawPath : '');
         if (!File::exists($path)) {
             $this->error("Master JSON file not found at: {$path}");
             return self::FAILURE;

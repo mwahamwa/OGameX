@@ -72,7 +72,8 @@ class ResetUniverse extends Command
      */
     public function handle(InitialUserDataService $initialUserDataService): int
     {
-        $confirm = (string) $this->option('confirm');
+        $rawConfirm = $this->option('confirm');
+        $confirm = is_string($rawConfirm) ? $rawConfirm : '';
 
         if ($confirm !== 'RESET') {
             $this->error('Operation aborted! Double confirmation required: you must pass --confirm=RESET to proceed.');

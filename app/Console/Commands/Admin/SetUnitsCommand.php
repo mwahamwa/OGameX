@@ -20,10 +20,12 @@ class SetUnitsCommand extends Command
      */
     public function handle(PlayerServiceFactory $playerServiceFactory, PlanetServiceFactory $planetServiceFactory): int
     {
-        $userArg = $this->argument('user');
+        $rawUserArg = $this->argument('user');
+        $userArg = is_scalar($rawUserArg) ? (string) $rawUserArg : '';
         $planetId = (int) $this->argument('planet');
         $amount = (int) $this->argument('amount');
-        $type = (string) $this->option('type');
+        $rawType = $this->option('type');
+        $type = is_string($rawType) ? $rawType : '';
 
         $user = is_numeric($userArg)
             ? User::find((int) $userArg)

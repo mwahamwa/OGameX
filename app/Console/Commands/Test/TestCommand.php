@@ -8,7 +8,7 @@ use Exception;
 use GuzzleHttp\Client;
 use GuzzleHttp\Cookie\CookieJar;
 use GuzzleHttp\Exception\GuzzleException;
-use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Exception\ResponseException;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\BindingResolutionException;
 use Illuminate\Validation\ValidationException;
@@ -246,7 +246,7 @@ abstract class TestCommand extends Command
                 },
                 function ($exception) use (&$timeLogs, $i) {
                     $timeLogs[$i]['end'] = new DateTime(); // Capture the end time even if the request fails
-                    return $exception instanceof RequestException ? $exception->getResponse() : null;
+                    return $exception instanceof ResponseException ? $exception->getResponse() : null;
                 }
             );
         }
