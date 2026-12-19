@@ -2218,6 +2218,14 @@ class BotAiFfiService
             'ai_top_prob' => round($prediction['top_prob'], 4),
             'legal_candidates' => $legalCandidates,
             'latency_us' => $prediction['latency_us'],
+            // Save-audit telemetry (Phase 5B prerequisite): is the "save" forced, waiting for a target, or idle with full stock?
+            'is_moon' => $context->planetService->isMoon(),
+            'saving_for_top_target' => (bool) ($chosenAction->payload['saving_for_top_target'] ?? false),
+            'fill' => [
+                'm' => round($context->getMetal() / max(1.0, $context->getMetalStorage()), 3),
+                'c' => round($context->getCrystal() / max(1.0, $context->getCrystalStorage()), 3),
+                'd' => round($context->getDeuterium() / max(1.0, $context->getDeuteriumStorage()), 3),
+            ],
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
         if ($json !== false) {
