@@ -15,8 +15,20 @@
 node_modules
 vendor
 
-# Editor / IDE
+# Editor / IDE & local scratch
 .idea
 .vscode
-storage/logs
+scratch
+
+# Runtime/generated data (repo is bind-mounted at /var/www)
+storage/logs/*
+storage/app/*
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+storage/framework/testing/*
+storage/debugbar/*
+storage/rust-libs/*
+rust/target
+rust/*/target
 frankenphp

@@ -48,25 +48,20 @@ RUN if [ $OPCACHE_ENABLE = "1" ]; then \
 # Install composer
 RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
 
-# Copy necessary folders with correct permissions in a single layer
-COPY --chown=www-data:www-data \
-    storage \
-    bootstrap/cache \
-    rust \
-    /var/www/
-
-# Then copy remaining files with default permissions
-COPY . /var/www/
+# Setup Rust/Cargo before copying app sources so changing repo files never invalidates it
+ENV PATH="/root/.cargo/bin:${PATH}"
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y && \
+    echo 'source $HOME/.cargo/env' >> ~/.bashrc
 
 # Copy entry point, convert line endings and set permissions
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint
 RUN dos2unix /usr/local/bin/entrypoint && \
     chmod +x /usr/local/bin/entrypoint
 
-# Setup Rust/Cargo
-ENV PATH="/root/.cargo/bin:${PATH}"
-RUN curl https://sh.rustup.rs -sSf | sh -s -- -y && \
-    echo 'source $HOME/.cargo/env' >> ~/.bashrc
+# Copy project files last so runtime/code changes keep all heavy layers cached
+COPY . /var/www/
+RUN mkdir -p /var/www/storage /var/www/bootstrap/cache && \
+    chown -R www-data:www-data /var/www/storage /var/www/bootstrap/cache
 
 # Clear inherited FrankenPHP Caddy metrics healthcheck (:2019); ogamex-app defines its own in compose
 HEALTHCHECK NONE
