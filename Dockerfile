@@ -68,5 +68,8 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 RUN curl https://sh.rustup.rs -sSf | sh -s -- -y && \
     echo 'source $HOME/.cargo/env' >> ~/.bashrc
 
+# Clear inherited FrankenPHP Caddy metrics healthcheck (:2019); ogamex-app defines its own in compose
+HEALTHCHECK NONE
+
 # Run entrypoint
 CMD ["/usr/local/bin/entrypoint"]
