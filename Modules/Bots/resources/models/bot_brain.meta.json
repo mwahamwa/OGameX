@@ -1,9 +1,14 @@
 {
-  "model_version": "v11",
-  "onnx_sha256": "9e6317783b375e68397fe4355fc9b1a99bd2c46ad66e4cd1cd9ca7e3ae151cfb",
-  "dataset_sha256": "f4c93aec96768fc292ef333be132c8e5b6c1ca23bb8a6129539f6c742f8d13f8",
-  "git_sha": "26c4d35c343e",
-  "gpu": "L4",
-  "seed": 6160,
-  "promoted_at": "2026-12-14T02:12:21.551682+00:00"
+  "model_version": "v12",
+  "schema_version": 12,
+  "feature_dim": 204,
+  "action_dim": 57,
+  "onnx_sha256": "73cbe0797dd76627f1afc4e7ad4c38a674e9c1fd5628717813dea0be6b249f92",
+  "dataset_sha256": "67a82a1c7133785f1649769ca955621a55da42eea0bd642fe4d8928d6e00f33b",
+  "git_sha": "ab394bed",
+  "gpu": "RTX 5060 Ti (local, 0 CU)",
+  "ppo_turns": 436469760,
+  "seed": 20261221,
+  "gate_composite_delta": "+0.9810 (93.1891 -> 94.1701, 95% CI [+0.5958, +1.3476])",
+  "promoted_at": "2026-12-20T23:38:01+00:00"
 }

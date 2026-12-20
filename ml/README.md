@@ -1,4 +1,4 @@
-# OGameX Bot AI `v11` (`BotBrainNetV5` — `194D -> 55` Action-Aware ONNX + Rust `tract-onnx` FFI ABI v3)
+# OGameX Bot AI `v11/v12` (`BotBrainNetV5` — `194D -> 55` active / `204D -> 57` V12 ready, Action-Aware ONNX + Rust `tract-onnx` FFI ABI v3)
 
 Voir [`docs/BOT_AI_ARCHITECTURE.md`](file:///home/toor/ogamex_preprod/docs/BOT_AI_ARCHITECTURE.md) et [`ml/bot_ai_schema.json`](file:///home/toor/ogamex_preprod/ml/bot_ai_schema.json) pour la spécification complète des `194` entrées (`84` état + `55` masque légal + `55` disponibilité) et `55` actions (`0..47` classique, `48..51` Formes de vie, `52..54` Lunes).
 
