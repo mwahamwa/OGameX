@@ -63,6 +63,8 @@ return [
 
     'trajectory_unit_sample_rate' => max(1, (int) env('BOT_AI_UNIT_SAMPLE_RATE', 8)),
 
+    'trajectory_save_sample_rate' => max(1, (int) env('BOT_AI_SAVE_SAMPLE_RATE', 10)),
+
     'battle_retention_hours' => max(1, (int) env('BOT_BATTLE_RETENTION_HOURS', 24)),
 
     /*

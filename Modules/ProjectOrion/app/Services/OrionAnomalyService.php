@@ -637,7 +637,9 @@ class OrionAnomalyService
             $query->where('user_id', $userId);
         }
 
-        $query->update(['status' => OrionAnomaly::STATUS_EXPIRED]);
+        DB::transaction(static function () use ($query): void {
+            $query->update(['status' => OrionAnomaly::STATUS_EXPIRED]);
+        }, 3);
     }
 
     /**

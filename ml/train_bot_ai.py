@@ -455,9 +455,10 @@ def infer_bc_legal_mask(feats: torch.Tensor, targets: torch.Tensor) -> torch.Ten
     mask[:, 45] = u_ok & (sy >= 7.9)
     mask[:, 46] = u_ok & (sy >= 3.9) & (feats[:, 38] > 0.0)
 
-    # 47: save_resources
+    # 47: save_resources (align with PHP save_overflow_guard: block when metal+crystal >= 95%)
     max_sr = feats[:, 3:6].max(dim=1).values
-    mask[:, 47] = (~non_moon) | (eb_nonneg & (max_sr < 0.88))
+    mc_full = (feats[:, 3] >= 0.95) & (feats[:, 4] >= 0.95)
+    mask[:, 47] = (~non_moon) | (eb_nonneg & (max_sr < 0.88) & (~mc_full))
 
     # 48..51: Lifeforms & 52..54: Moons (fallback when embedded legal_mask is absent)
     if MACRO_ACTION_DIM >= 52 and feats.shape[1] >= 80:

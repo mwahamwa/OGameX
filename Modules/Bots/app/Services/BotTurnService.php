@@ -935,7 +935,7 @@ class BotTurnService
                         } elseif ($action->type === 'build_building' && $action->score >= 1000.0) {
                             $blockLowerBuildings = true;
                             $shouldSaveResources = true;
-                        } elseif (!$executed && ($action->score >= 1000.0 || ($action->score >= 200.0 && isset($action->payload['milestone_goal'])))) {
+                        } elseif (!$executed && in_array($action->type, ['build_building', 'launch_research', 'build_unit'], true) && ($action->score >= 1000.0 || ($action->score >= 200.0 && isset($action->payload['milestone_goal'])))) {
                             $price = $this->objectService->getObjectPrice($action->target, $planetService);
                             $reqMetal = $price->metal->get();
                             $reqCrystal = $price->crystal->get();

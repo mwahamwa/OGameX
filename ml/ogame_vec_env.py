@@ -948,13 +948,15 @@ class TorchOGameVecEnv:
         )
         raw_non_save = req & afford
 
-        # 47: save_resources (block only when energy deficit OR a legally buildable overflow store exists)
+        # 47: save_resources (parity with PHP 9b3540a4 save_overflow_guard: block on energy deficit,
+        # legally buildable overflow store, or metal+crystal >= 95% when any other action is legal)
         can_upgrade_overflow = non_moon & (
             (((self.metal / m_cap) >= 0.88) & raw_non_save[:, 5])
             | (((self.crystal / c_cap) >= 0.88) & raw_non_save[:, 6])
             | (((self.deut / d_cap) >= 0.88) & raw_non_save[:, 7])
         )
-        req[:, 47] = self.is_moon | ((eb >= 0.0) & (~can_upgrade_overflow))
+        mc_full = non_moon & ((self.metal / m_cap) >= 0.95) & ((self.crystal / c_cap) >= 0.95)
+        req[:, 47] = self.is_moon | ((eb >= 0.0) & (~can_upgrade_overflow) & (~mc_full))
         raw_mask = req & afford
         return raw_mask, req, cm, cc, cd
 
@@ -1613,7 +1615,7 @@ class TorchOGameVecEnv:
 
         r_idle_opp = torch.where(
             high_roi_affordable | (pre_max_sr >= 0.86),
-            -0.12,
+            -0.18,
             torch.where(save_worthwhile, 0.06 * readiness[:, 47], -0.02),
         )
         save_reward = r_flow + r_overflow + r_raid_loss + r_raid_gain + r_blackout + r_idle_opp

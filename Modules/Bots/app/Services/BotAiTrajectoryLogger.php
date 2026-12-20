@@ -36,6 +36,17 @@ class BotAiTrajectoryLogger
         float $energyAfter,
     ): float {
         $prodGain = min(0.6, log1p(max(0.0, $deltaProdMsu)) / 12.0);
+        // Passive save_resources (47) must never earn a free +0.15 (+0.10 energy + +0.05 exec) reward
+        // higher than active unit builds (+0.11); reward only genuine deferred prod gains or penalize overflow.
+        if ($actionBucket === 47) {
+            $fillM = (float) ($stateFeatures[3] ?? 0.0);
+            $fillC = (float) ($stateFeatures[4] ?? 0.0);
+            $nearFullPenalty = ($fillM >= 0.90 || $fillC >= 0.90) ? -0.10 : 0.0;
+            $energyDropPenalty = ($energyBefore >= 0.0 && $energyAfter < 0.0) ? -0.45 : 0.0;
+
+            return max(-1.0, min(1.0, $prodGain + $nearFullPenalty + $energyDropPenalty));
+        }
+
         if ($energyBefore < 0.0 && $energyAfter > $energyBefore) {
             $energyBonus = 0.35;
         } elseif ($energyBefore >= 0.0 && $energyAfter < 0.0) {
@@ -91,10 +102,15 @@ class BotAiTrajectoryLogger
             return;
         }
 
-        // Sub-sample repetitive shipyard/defense queue transitions while retaining 100% of buildings, techs & saves.
+        // Sub-sample repetitive shipyard/defense queues and passive save_resources (keeps 100% of buildings, techs & LF).
         if ($actionBucket >= 28 && $actionBucket <= 45) {
             $unitSampleRate = max(1, (int) config('bots.trajectory_unit_sample_rate', 8));
             if ($unitSampleRate > 1 && random_int(1, $unitSampleRate) !== 1) {
+                return;
+            }
+        } elseif ($actionBucket === 47) {
+            $saveSampleRate = max(1, (int) config('bots.trajectory_save_sample_rate', 10));
+            if ($saveSampleRate > 1 && random_int(1, $saveSampleRate) !== 1) {
                 return;
             }
         }

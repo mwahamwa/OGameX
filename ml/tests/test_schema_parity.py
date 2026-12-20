@@ -375,6 +375,32 @@ class TestBotAiSchemaParity(unittest.TestCase):
             self.assertEqual(len(raid_row["features"]), 194)
             self.assertEqual(raid_row["schema_version"], 11)
 
+    def test_v12_save_overflow_guard_cpu_gpu_parity(self) -> None:
+        import torch
+        from ogame_sim import SimPlanetState, compute_action_signals, valid_action_mask
+        from ogame_vec_env import TorchOGameVecEnv
+
+        # Planet with metal & crystal >= 95% of storage AND another legal action (unit/building):
+        # legal[47] (save_resources) MUST be blocked on BOTH CPU scalar and GPU VecEnv!
+        st_full = SimPlanetState(
+            profile=0,
+            sub_type=1,
+            metal=9600.0,
+            crystal=9600.0,
+            deut=2000.0,
+            levels=[10, 10, 8, 16, 0, 0, 0, 0, 2, 2, 1, 0, 0],
+            max_fields=180,
+        )
+        # Verify storage cap is 10,000 (store level 0) so 9600/10000 = 0.96 >= 0.95
+        leg_cpu, _ = compute_action_signals(st_full)
+        self.assertEqual(leg_cpu[47], 0.0, "CPU legal[47] must be blocked when metal+crystal >= 95% and another action is legal")
+        self.assertFalse(valid_action_mask(st_full)[47])
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        vec = TorchOGameVecEnv.from_sim_states([st_full], device=device)
+        vm = vec.valid_action_mask().cpu()
+        self.assertFalse(bool(vm[0, 47].item()), "VecEnv valid_action_mask[47] must match CPU save_overflow_guard")
+
 
 if __name__ == "__main__":
     unittest.main()

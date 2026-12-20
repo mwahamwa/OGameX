@@ -761,14 +761,16 @@ def compute_action_signals(state: SimPlanetState) -> tuple[list[float], list[flo
             rd = (state.deut / cd) if cd > 0.0 else 1.0
             readiness[a] = clamp(min(rm, rc, rd), 0.0, 1.0)
 
-    # 47: save_resources (block only when energy deficit OR a legally buildable overflow store exists)
+    # 47: save_resources (parity with PHP 9b3540a4 save_overflow_guard: block on energy deficit,
+    # legally buildable overflow store, or metal+crystal >= 95% when any other action is legal)
     can_upgrade_overflow = (not state.is_moon) and (
         ((state.metal / m_cap) >= 0.88 and legal[5] >= 0.5)
         or ((state.crystal / c_cap) >= 0.88 and legal[6] >= 0.5)
         or ((state.deut / d_cap) >= 0.88 and legal[7] >= 0.5)
     )
+    mc_full = (not state.is_moon) and (state.metal / m_cap) >= 0.95 and (state.crystal / c_cap) >= 0.95
     eb_ok = state.is_moon or (state.energy_balance() >= 0.0)
-    if (eb_ok and not can_upgrade_overflow) or not any_legal:
+    if (eb_ok and not can_upgrade_overflow and not mc_full) or not any_legal:
         legal[47] = 1.0
 
     best_save_prog = 0.0
@@ -1486,8 +1488,10 @@ def step_planet(
     r_blackout = -0.60 if new_energy < 0.0 else 0.0
 
     if action_idx == 47:
+        # Penalize passive waiting when a high-ROI option is affordable OR any storage is >= 90% full
+        # (matches 24h Prod/Preprod audit: free idle saves cluster on near-full/above-cap worlds).
         r_idle_opp = (
-            -0.12
+            -0.18
             if (high_roi_affordable or max(pre_ratios) >= 0.86)
             else (0.06 * readiness[47] if save_worthwhile else -0.02)
         )

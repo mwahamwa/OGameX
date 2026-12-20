@@ -1106,6 +1106,7 @@ class BotAiFfiTest extends IsolatedAccountTestCase
                 'bots.trajectory_log_enabled' => true,
                 'bots.trajectory_log_path' => $logPath,
                 'bots.trajectory_unit_sample_rate' => 100000,
+                'bots.trajectory_save_sample_rate' => 1,
             ]);
 
             $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
@@ -1126,7 +1127,15 @@ class BotAiFfiTest extends IsolatedAccountTestCase
             $feats = array_fill(0, BotAiFfiService::FEATURE_DIM, 0.1);
             $logger = resolve(BotAiTrajectoryLogger::class);
 
-            // Tech (bucket 13) + Building (bucket 0) + Save (bucket 47) + Raid Dispatch must be logged 100%.
+            // Passive save_resources (47) must not earn a free +0.15 energy/exec reward.
+            $saveRewardCalm = BotAiTrajectoryLogger::computeTransitionReward(47, $feats, true, false, 0.0, 10.0, 10.0);
+            $this->assertSame(0.0, $saveRewardCalm);
+            $fullFeats = $feats;
+            $fullFeats[3] = 0.95;
+            $saveRewardFull = BotAiTrajectoryLogger::computeTransitionReward(47, $fullFeats, true, false, 0.0, 10.0, 10.0);
+            $this->assertLessThan(0.0, $saveRewardFull);
+
+            // Tech (bucket 13) + Building (bucket 0) + Save (bucket 47) + Raid Dispatch must be logged 100% when save rate = 1.
             $logger->recordMacroTransition($context, $feats, 13, 'launch_research:astrophysics', true, false, false, $feats, 100.0, 10.0, 10.0);
             $logger->recordMacroTransition($context, $feats, 0, 'build_building:metal_mine', true, false, false, $feats, 150.0, 10.0, 5.0);
             $logger->recordMacroTransition($context, $feats, 47, 'strategic:save_resources', true, false, false, $feats, 0.0, 10.0, 10.0);
@@ -2550,6 +2559,7 @@ class BotAiFfiTest extends IsolatedAccountTestCase
                 'bots.trajectory_log_enabled' => true,
                 'bots.trajectory_log_path' => $logPath,
                 'bots.trajectory_unit_sample_rate' => 1,
+                'bots.trajectory_save_sample_rate' => 1,
             ]);
 
             $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
