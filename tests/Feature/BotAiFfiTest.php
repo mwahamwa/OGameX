@@ -1688,9 +1688,9 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         ]);
 
         $this->assertCount(BotAiFfiService::FEATURE_DIM, $feats);
-        $this->assertSame(84, BotAiFfiService::BASE_FEATURE_DIM);
-        $this->assertSame(194, BotAiFfiService::FEATURE_DIM);
-        // Raid-only queries zero-pad [84..193] fast path; macro queries populate 55D legal_mask + 55D readiness.
+        $this->assertSame(90, BotAiFfiService::BASE_FEATURE_DIM);
+        $this->assertSame(204, BotAiFfiService::FEATURE_DIM);
+        // Raid-only queries zero-pad [90..203] fast path; macro queries populate 57D legal_mask + 57D readiness.
         $this->assertSame(0.0, $feats[BotAiFfiService::BASE_FEATURE_DIM]);
         $macroFeats = $ffiService->extractFeatures($context);
         $this->assertCount(BotAiFfiService::FEATURE_DIM, $macroFeats);
@@ -2385,11 +2385,13 @@ class BotAiFfiTest extends IsolatedAccountTestCase
             BotAiFfiService::LEGACY_BASE_FEATURE_DIM,
             BotAiFfiService::LEGACY_FEATURE_DIM,
             BotAiFfiService::V10_FEATURE_DIM,
+            BotAiFfiService::V11_FEATURE_DIM,
             BotAiFfiService::FEATURE_DIM,
         ]);
         $this->assertContains($ffiService->getLoadedActionDim(), [
             BotAiFfiService::LEGACY_MACRO_ACTION_DIM,
             BotAiFfiService::V10_MACRO_ACTION_DIM,
+            BotAiFfiService::V11_MACRO_ACTION_DIM,
             BotAiFfiService::MACRO_ACTION_DIM,
         ]);
         $this->assertCount(BotAiFfiService::MACRO_ACTION_DIM, $macroPred['macro_probs']);
@@ -2445,10 +2447,10 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $ffiService = resolve(BotAiFfiService::class);
         BotAiFfiService::clearCache();
         $feats = $ffiService->extractFeatures($context);
-        $this->assertCount(194, $feats);
+        $this->assertCount(204, $feats);
         $this->assertSame(1.0, $feats[72], 'has_lifeform feature [72] must be 1.0 when species is active.');
         $this->assertSame(1.0, $feats[74], 'lf_pop_bottleneck [74] must be 1.0 on a brand-new LF planet.');
-        // Legal mask for action 48 (lifeform:unlock_pop) at index 84 + 48 = 132 must be 1.0
+        // Legal mask for action 48 (lifeform:unlock_pop) at index 90 + 48 = 138 must be 1.0
         $this->assertSame(1.0, $feats[BotAiFfiService::BASE_FEATURE_DIM + 48]);
         // Moon actions 52..54 must be strictly masked off on a regular planet
         $this->assertSame(0.0, $feats[BotAiFfiService::BASE_FEATURE_DIM + 52]);

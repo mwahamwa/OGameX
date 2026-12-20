@@ -536,7 +536,7 @@ def eval_moon_probes(onnx_predict, n_moons: int = 24, horizon: int = 48, seed: i
         locked = False
         for _ in range(horizon):
             logits, _, bs, _ = onnx_predict(st.to_features())
-            mask = np.asarray(valid_action_mask(st), dtype=bool)
+            mask = np.asarray(valid_action_mask(st), dtype=bool)[: len(logits)]
             act = int(np.argmax(np.where(mask, logits, -1e9)))
             ep_r += step_planet(st, act, ep_rng, batch_scale=bs)
             if (st.max_fields - st.used_fields()) <= 0:
@@ -592,7 +592,7 @@ def eval_lifeform_probes(onnx_predict, n_planets: int = 24, horizon: int = 48, s
         used_lf = False
         for _ in range(horizon):
             logits, _, bs, _ = onnx_predict(st.to_features())
-            mask = np.asarray(valid_action_mask(st), dtype=bool)
+            mask = np.asarray(valid_action_mask(st), dtype=bool)[: len(logits)]
             raw_act = int(np.argmax(logits))
             act = int(np.argmax(np.where(mask, logits, -1e9)))
             if st.lf_unlocked_slots >= 18 and (act == 48 or raw_act == 48):
@@ -609,6 +609,92 @@ def eval_lifeform_probes(onnx_predict, n_planets: int = 24, horizon: int = 48, s
         "pop_spam_violations": pop_spam_violations,
         "lf_adoption_pct": round(100.0 * lf_adopted / max(1, n_planets), 1),
         "mean_lf_bonus_gain": round(float(statistics.mean(bonus_gains)), 4),
+    }
+
+
+def eval_orion_probes(onnx_predict, n_planets: int = 24, horizon: int = 48, seed: int = 99923) -> dict[str, Any]:
+    """Verify 24 planets across Orion legality: 0 unsafe IAS builds (tight fields/energy deficit) & adoption when eligible."""
+    rng = random.Random(seed)
+    unsafe_ias_violations = 0
+    orion_adopted = 0
+
+    for i in range(n_planets):
+        is_unsafe = i < (n_planets // 2)
+        st = SimPlanetState(
+            profile=i % 3,
+            sub_type=(i // 3) % 3,
+            metal=rng.uniform(500_000, 4_000_000),
+            crystal=rng.uniform(400_000, 3_000_000),
+            deut=rng.uniform(250_000, 1_500_000),
+            levels=[24, 21, 18, 22 if is_unsafe else 28, 6, 10, 9, 8, 10, 8, 10, 2, 0],
+            techs={"astrophysics": 10, "combustion_drive": 6, "energy_technology": 12, "plasma_technology": 8},
+            solar_satellites=0 if is_unsafe else 120,
+            max_fields=156 if is_unsafe else 240,
+            ias_lvl=0 if is_unsafe else rng.randint(0, 2),
+            orion_cc_lvl=0,
+            orion_anomalies_ready=2,
+        )
+        ep_rng = random.Random(seed * 1009 + i)
+        used_orion = False
+        for _ in range(horizon):
+            logits, _, bs, _ = onnx_predict(st.to_features())
+            mask = np.asarray(valid_action_mask(st), dtype=bool)
+            if len(logits) >= 57:
+                raw_act = int(np.argmax(logits))
+                act = int(np.argmax(np.where(mask, logits, -1e9)))
+                free_f = st.max_fields - st.used_fields() - st.building_queue_fill
+                if (st.energy_balance() < 0.0 or free_f < 10) and (raw_act == 55 or act == 55):
+                    unsafe_ias_violations += 1
+                if act in (55, 56):
+                    used_orion = True
+            else:
+                act = int(np.argmax(np.where(mask[: len(logits)], logits, -1e9)))
+            step_planet(st, act, ep_rng, batch_scale=bs)
+        if used_orion:
+            orion_adopted += 1
+
+    return {
+        "n_planets": n_planets,
+        "unsafe_ias_violations": unsafe_ias_violations,
+        "orion_adoption_pct": round(100.0 * orion_adopted / max(1, n_planets), 1),
+    }
+
+
+def eval_war_probes(onnx_predict, n_pairs: int = 12) -> dict[str, Any]:
+    """Compare WARRIOR-at-war vs TRADER-at-peace paired planets (policy shift & zero illegal leaks)."""
+    war_combat_prob: list[float] = []
+    peace_combat_prob: list[float] = []
+    combat_idx = [30, 31, 32, 33, 34, 35, 36]
+    for i in range(n_pairs):
+        common = dict(
+            profile=1 if i % 2 == 0 else 0,
+            sub_type=1,
+            metal=1_200_000.0,
+            crystal=900_000.0,
+            deut=400_000.0,
+            levels=[24, 21, 18, 28, 8, 10, 10, 9, 10, 8, 10, 2, 0],
+            techs={"astrophysics": 10, "combustion_drive": 8, "impulse_drive": 6, "hyperspace_drive": 5, "energy_technology": 12, "weapon_technology": 10, "shielding_technology": 10, "armor_technology": 10, "plasma_technology": 8},
+            solar_satellites=120,
+            max_fields=240,
+            ias_lvl=2,
+        )
+        st_war = SimPlanetState(**common, in_active_war=True, alliance_class=1)
+        st_peace = SimPlanetState(**common, in_active_war=False, alliance_class=2)
+        for st, dst in ((st_war, war_combat_prob), (st_peace, peace_combat_prob)):
+            logits, _, _, _ = onnx_predict(st.to_features())
+            mask = np.asarray(valid_action_mask(st), dtype=bool)[: len(logits)]
+            masked_l = np.where(mask, logits, -1e9)
+            m = float(np.max(masked_l))
+            exps = np.exp(masked_l - m) * mask
+            probs = exps / max(1e-9, float(np.sum(exps)))
+            dst.append(float(sum(probs[k] for k in combat_idx if k < len(probs))))
+    w_mean = float(statistics.mean(war_combat_prob))
+    p_mean = float(statistics.mean(peace_combat_prob))
+    return {
+        "n_pairs": n_pairs,
+        "warrior_war_combat_prob": round(w_mean, 4),
+        "trader_peace_combat_prob": round(p_mean, 4),
+        "war_minus_peace_delta": round(w_mean - p_mean, 4),
     }
 
 
@@ -776,6 +862,11 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
         if int(lf_probes.get("pop_spam_violations", 0)) > 0:
             return False, f"lifeform_probes pop_spam_violations={lf_probes['pop_spam_violations']} > 0"
 
+    orion_probes = cand.get("orion_probes")
+    if isinstance(orion_probes, dict):
+        if int(orion_probes.get("unsafe_ias_violations", 0)) > 0:
+            return False, f"orion_probes unsafe_ias_violations={orion_probes['unsafe_ias_violations']} > 0"
+
     parity = cand.get("rust_ffi_parity")
     if isinstance(parity, dict) and parity.get("checked") and not parity.get("passed"):
         return False, f"rust_ffi_parity failed (max_abs_diff={parity.get('max_abs_diff')})"
@@ -876,7 +967,7 @@ def evaluate_onnx_summary(
     def onnx_masked_policy(s: SimPlanetState, _r: random.Random) -> tuple[int, float]:
         nonlocal raw_matches_masked
         probs, _, bs, _ = onnx_predict(s.to_features())
-        mask = np.asarray(valid_action_mask(s), dtype=bool)
+        mask = np.asarray(valid_action_mask(s), dtype=bool)[: len(probs)]
         masked = np.where(mask, probs, -1e9)
         m_act = int(np.argmax(masked))
         if int(np.argmax(probs)) != m_act:
@@ -942,6 +1033,8 @@ def evaluate_onnx_summary(
     raid_probes = eval_raid_discrimination(onnx_predict)
     moon_probes = eval_moon_probes(onnx_predict)
     lifeform_probes = eval_lifeform_probes(onnx_predict)
+    orion_probes = eval_orion_probes(onnx_predict)
+    war_probes = eval_war_probes(onnx_predict)
     rust_ffi_parity = verify_rust_ffi_parity(onnx_path, onnx_predict)
 
     profiles: dict[str, dict[str, Any]] = {}
@@ -974,6 +1067,8 @@ def evaluate_onnx_summary(
         "raid_probes": raid_probes,
         "moon_probes": moon_probes,
         "lifeform_probes": lifeform_probes,
+        "orion_probes": orion_probes,
+        "war_probes": war_probes,
         "rust_ffi_parity": rust_ffi_parity,
         "batch_mae": round(float(statistics.mean(batch_errs)), 4),
         "strat_mae": round(float(statistics.mean(strat_errs)), 4),

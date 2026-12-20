@@ -783,6 +783,7 @@ class BotTurnService
                 app(LifeformService::class)->preloadForPlanets($allBodyServices);
                 BuildingQueueService::preloadForPlanets($allBodyIds);
                 UnitQueueService::preloadForPlanets($allBodyIds);
+                BotAiFfiService::preloadOrionAndAllianceForPlayer($playerService);
                 PlanetService::preloadActiveItemsForPlanets($allBodyServices);
                 $this->botFleetsaveService->preloadIncomingThreatsForPlanets($allBodyIds);
                 $this->botAiFfiService->preloadInFlightUnits($playerService);
@@ -1385,6 +1386,16 @@ class BotTurnService
 
             if ($decision->type === 'lifeform') {
                 return $this->botLifeformService->executeMacroAction(
+                    $context->playerService,
+                    $planet,
+                    $decision->target,
+                    $context->profile,
+                    $logger
+                );
+            }
+
+            if ($decision->type === 'orion') {
+                return $this->botOrionService->executeMacroAction(
                     $context->playerService,
                     $planet,
                     $decision->target,

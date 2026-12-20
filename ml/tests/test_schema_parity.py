@@ -50,7 +50,7 @@ class TestBotAiSchemaParity(unittest.TestCase):
             self.assertEqual(php_buckets.get(idx), expected_name, f"Bucket {idx} mismatch")
 
         self.assertEqual(len(SCHEMA["base_features"]), SCHEMA_BASE_FEATURE_DIM)
-        self.assertEqual(len(SCHEMA_TACTICAL_INDICES), 18)
+        self.assertEqual(len(SCHEMA_TACTICAL_INDICES), 20)
 
     def test_project_features_194_to_168_preserves_legal_and_readiness_alignment(self) -> None:
         # Simulate a future 194D (84 base + 55 legal + 55 readiness) vector projected down to v9 168D (72 + 48 + 48)
@@ -364,7 +364,8 @@ class TestBotAiSchemaParity(unittest.TestCase):
             self.assertEqual(stats["macro"], 3)
             self.assertEqual(stats["trans"], 1)
             self.assertEqual(stats["raid_real"], 1)
-            self.assertEqual(stats["v11_194d"], 4)
+            self.assertEqual(stats["v11_194d"], 3)
+            self.assertEqual(stats["v12_204d"], 1)
 
             with gzip.open(rep, "rt", encoding="utf-8") as fh:
                 kept = [json.loads(line) for line in fh]
@@ -372,8 +373,8 @@ class TestBotAiSchemaParity(unittest.TestCase):
             macro_sv = sorted((r["feature_dim"], r["schema_version"], r["action_dim"]) for r in kept if r["kind"] == "macro")
             self.assertEqual(macro_sv, [(168, 9, 48), (194, 11, 55), (194, 11, 55)])
             raid_row = next(r for r in kept if r["kind"] == "raid")
-            self.assertEqual(len(raid_row["features"]), 194)
-            self.assertEqual(raid_row["schema_version"], 11)
+            self.assertEqual(len(raid_row["features"]), 204)
+            self.assertEqual(raid_row["schema_version"], 12)
 
     def test_v12_save_overflow_guard_cpu_gpu_parity(self) -> None:
         import torch
@@ -438,6 +439,53 @@ class TestBotAiSchemaParity(unittest.TestCase):
         self.assertEqual(leg_cap[5], 0.0, "CPU must block metal_store upgrade at econ_lvl=40 cap (22)")
         vec_cap = TorchOGameVecEnv.from_sim_states([st_capped], device=device)
         self.assertFalse(bool(vec_cap.valid_action_mask().cpu()[0, 5].item()))
+
+    def test_v12_orion_and_war_204d_cpu_gpu_parity(self) -> None:
+        import torch
+        from bot_ai_schema import SCHEMA_BASE_FEATURE_DIM, SCHEMA_FEATURE_DIM, SCHEMA_MACRO_ACTION_DIM, project_features
+        from ogame_sim import SimPlanetState, compute_action_signals
+        from ogame_vec_env import TorchOGameVecEnv
+        from train_bot_ai import BotBrainNetV5, expand_state_dict_for_schema
+
+        self.assertEqual((SCHEMA_BASE_FEATURE_DIM, SCHEMA_MACRO_ACTION_DIM, SCHEMA_FEATURE_DIM), (90, 57, 204))
+        st = SimPlanetState(
+            profile=2,
+            sub_type=1,
+            metal=500_000.0,
+            crystal=400_000.0,
+            deut=200_000.0,
+            levels=[20, 18, 16, 26, 6, 10, 10, 9, 10, 6, 10, 1, 0],
+            techs={"astrophysics": 8, "combustion_drive": 5, "energy_technology": 12},
+            solar_satellites=100,
+            max_fields=240,
+            ias_lvl=1,
+            orion_lithium=50_000.0,
+            orion_cc_lvl=2,
+            orion_anomalies_ready=2,
+            in_active_war=True,
+            alliance_class=1,
+        )
+        feats = st.to_features()
+        self.assertEqual(len(feats), 204)
+        self.assertEqual(feats[88], 1.0)
+        self.assertAlmostEqual(feats[89], 1.0 / 3.0, places=5)
+        self.assertEqual(len(project_features(feats, 194)), 194)
+
+        leg_cpu, _ = compute_action_signals(st)
+        self.assertEqual(leg_cpu[55], 1.0)
+        self.assertEqual(leg_cpu[56], 1.0)
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        vec = TorchOGameVecEnv.from_sim_states([st], device=device)
+        vm = vec.valid_action_mask().cpu()
+        self.assertTrue(bool(vm[0, 55].item()))
+        self.assertTrue(bool(vm[0, 56].item()))
+
+        # Lossless weight transfer 194D/55 -> 204D/57
+        src = BotBrainNetV5(hidden_dim=384, num_blocks=5, base_feature_dim=84, macro_action_dim=55)
+        dst = BotBrainNetV5(hidden_dim=384, num_blocks=5, base_feature_dim=90, macro_action_dim=57)
+        matched, total = expand_state_dict_for_schema(dst, src.state_dict())
+        self.assertGreater(matched, 0)
+        self.assertEqual(matched, total)
 
 
 if __name__ == "__main__":

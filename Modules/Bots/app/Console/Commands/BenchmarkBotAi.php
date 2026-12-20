@@ -263,6 +263,7 @@ class BenchmarkBotAi extends Command
                     BuildingQueueService::preloadForPlanets($allBodyIds);
                     UnitQueueService::preloadForPlanets($allBodyIds);
                 }
+                BotAiFfiService::preloadOrionAndAllianceForPlayer($player);
                 $profile = $bot->bot_profile ?: $botTurnService->determineProfile($bot->id);
                 $subType = $bot->bot_sub_type ?: $botTurnService->determineSubType($bot->id);
                 $researches = [];

@@ -4,10 +4,14 @@ namespace Modules\Bots\Services;
 
 use FFI;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
+use OGame\Enums\AllianceClass;
 use OGame\Enums\CharacterClass;
 use OGame\GameConstants\UniverseConstants;
 use OGame\GameObjects\Models\Enums\GameObjectType;
+use OGame\Models\Alliance;
 use OGame\Models\FleetMission;
 use OGame\Models\Planet;
 use OGame\Services\BuildingQueueService;
@@ -19,7 +23,7 @@ use OGame\Services\UnitQueueService;
 use Throwable;
 
 /**
- * Pure-Rust tract-onnx FFI inference service for Bot AI v11 (194 action-aware features -> 55 actions + multi-head strategy).
+ * Pure-Rust tract-onnx FFI inference service for Bot AI v11/v12 (194D->55 / 204D->57 action-aware features + multi-head strategy).
  *
  * Uses process-wide OnceLock model caching inside libbot_ai_ffi.so and
  * gracefully degrades to deterministic PHP heuristics when the shared library
@@ -42,7 +46,8 @@ class BotAiFfiService
     {
         $modelPath = (string) config('bots.ai_model_path', __DIR__ . '/../../resources/models/bot_brain.onnx');
         $mtime = is_file($modelPath) ? (int) @filemtime($modelPath) : 0;
-        $cacheKey = $mtime . '|' . $modelPath;
+        $verPrefix = self::$loadedActionDim >= self::MACRO_ACTION_DIM ? 'v12' : self::MODEL_VERSION;
+        $cacheKey = $verPrefix . '|' . $mtime . '|' . $modelPath;
         if (isset(self::$modelBuildVersionCache[$cacheKey])) {
             return self::$modelBuildVersionCache[$cacheKey];
         }
@@ -50,22 +55,28 @@ class BotAiFfiService
         if ($mtime > 0 && is_file($modelPath)) {
             $hash = @hash_file('sha256', $modelPath);
             if (is_string($hash) && strlen($hash) >= 8) {
-                return self::$modelBuildVersionCache[$cacheKey] = self::MODEL_VERSION . '+' . substr($hash, 0, 8);
+                return self::$modelBuildVersionCache[$cacheKey] = $verPrefix . '+' . substr($hash, 0, 8);
             }
         }
 
-        return self::$modelBuildVersionCache[$cacheKey] = self::MODEL_VERSION;
+        return self::$modelBuildVersionCache[$cacheKey] = $verPrefix;
     }
 
-    public const int SCHEMA_VERSION = 11;
+    public const int SCHEMA_VERSION = 12;
 
     public const int MIN_ABI_VERSION = 2;
 
-    public const int BASE_FEATURE_DIM = 84;
+    public const int BASE_FEATURE_DIM = 90;
 
-    public const int FEATURE_DIM = 194;
+    public const int FEATURE_DIM = 204;
 
-    public const int MACRO_ACTION_DIM = 55;
+    public const int MACRO_ACTION_DIM = 57;
+
+    public const int V11_BASE_FEATURE_DIM = 84;
+
+    public const int V11_FEATURE_DIM = 194;
+
+    public const int V11_MACRO_ACTION_DIM = 55;
 
     public const int LEGACY_BASE_FEATURE_DIM = 72;
 
@@ -192,6 +203,9 @@ class BotAiFfiService
         52 => 'build_building:lunar_base',
         53 => 'build_building:sensor_phalanx',
         54 => 'build_building:jump_gate',
+        // 55..56: Project Orion macro actions (v12)
+        55 => 'orion:upgrade_ias',
+        56 => 'orion:upgrade_control_center',
     ];
 
     /**
@@ -282,7 +296,7 @@ class BotAiFfiService
 
     private static int $loadedInputDim = 0;
 
-    private static int $loadedActionDim = self::MACRO_ACTION_DIM;
+    private static int $loadedActionDim = self::V11_MACRO_ACTION_DIM;
 
     private static int $loadedAbiVersion = 0;
 
@@ -392,9 +406,74 @@ class BotAiFfiService
      *
      * @var array<string, mixed>|null
      */
+    /**
+     * Zero-SQL per-bot memoized Orion + alliance war/class telemetry preloaded before inference loops.
+     *
+     * @var array<int, array{lithium: float, cc_avg_lvl: float, cc_busy: bool, anomalies_ready: int, in_active_war: bool, alliance_class: int}>
+     */
+    private static array $orionWarTelemetryCache = [];
+
     private static array|null $lastPlanetSnapshot = null;
 
     private static string|null $lastPlanetSnapshotKey = null;
+
+    public static function preloadOrionAndAllianceForPlayer(PlayerService $player): void
+    {
+        $userId = $player->getId();
+        if ($userId <= 0 || isset(self::$orionWarTelemetryCache[$userId])) {
+            return;
+        }
+
+        $lithium = 0.0;
+        $ccAvgLvl = 0.0;
+        $ccBusy = false;
+        $anomaliesReady = 0;
+
+        try {
+            if (Schema::hasTable('orion_profiles')) {
+                $lithium = (float) (DB::table('orion_profiles')->where('user_id', $userId)->value('lithium') ?? 0.0);
+            }
+            if (Schema::hasTable('orion_control_buildings')) {
+                $ccRows = DB::table('orion_control_buildings')
+                    ->where('user_id', $userId)
+                    ->get(['level', 'upgrade_ends_at']);
+                if ($ccRows->isNotEmpty()) {
+                    $ccAvgLvl = (float) $ccRows->avg('level');
+                    $nowTs = (int) Date::now()->timestamp;
+                    $ccBusy = $ccRows->contains(static fn (object $r): bool => $r->upgrade_ends_at !== null && (int) $r->upgrade_ends_at > $nowTs);
+                }
+            }
+            if (Schema::hasTable('orion_anomalies')) {
+                $anomaliesReady = DB::table('orion_anomalies')
+                    ->where('user_id', $userId)
+                    ->whereIn('status', ['discovered', 'completed'])
+                    ->count();
+            }
+        } catch (Throwable) {
+            // Keep safe defaults when Orion tables are absent
+        }
+
+        $allianceId = $player->getUser()->alliance_id;
+        $inActiveWar = false;
+        $allianceClassVal = 0;
+        if ($allianceId !== null) {
+            $enemyIds = resolve(BotCombatService::class)->getEnemyAllianceIds((int) $allianceId);
+            $inActiveWar = $enemyIds !== [];
+            $rawCls = Alliance::where('id', (int) $allianceId)->value('alliance_class');
+            $allianceClassVal = $rawCls instanceof AllianceClass
+                ? $rawCls->value
+                : (is_numeric($rawCls) ? (int) $rawCls : 0);
+        }
+
+        self::$orionWarTelemetryCache[$userId] = [
+            'lithium' => max(0.0, $lithium),
+            'cc_avg_lvl' => max(0.0, $ccAvgLvl),
+            'cc_busy' => $ccBusy,
+            'anomalies_ready' => max(0, $anomaliesReady),
+            'in_active_war' => $inActiveWar,
+            'alliance_class' => max(0, min(3, $allianceClassVal)),
+        ];
+    }
 
     public static function clearCache(): void
     {
@@ -405,6 +484,7 @@ class BotAiFfiService
         self::$empireUnitByBodyCache = [];
         self::$empireAvgEconCache = [];
         self::$playerSlotsCache = [];
+        self::$orionWarTelemetryCache = [];
         self::$lastPlanetSnapshot = null;
         self::$lastPlanetSnapshotKey = null;
         self::$lastStrategy = [
@@ -426,7 +506,7 @@ class BotAiFfiService
         self::$initializedModelMtime = 0;
         self::$initializedModelSize = 0;
         self::$loadedInputDim = 0;
-        self::$loadedActionDim = self::MACRO_ACTION_DIM;
+        self::$loadedActionDim = self::V11_MACRO_ACTION_DIM;
         self::$loadedAbiVersion = 0;
         self::$hasActionDimSymbol = false;
         self::$unavailableLogged = false;
@@ -454,6 +534,11 @@ class BotAiFfiService
     }
 
     public function supportsMoonActions(): bool
+    {
+        return self::$loadedActionDim >= self::V11_MACRO_ACTION_DIM;
+    }
+
+    public function supportsOrionActions(): bool
     {
         return self::$loadedActionDim >= self::MACRO_ACTION_DIM;
     }
@@ -1088,6 +1173,14 @@ class BotAiFfiService
         $lfDeutBonus = (float) ($lfBonuses['deuterium_production'] ?? 0.0) + $lfAllProd;
         $lfCombatExpBonus = (float) ($lifeformState['combat_exp_bonus'] ?? 0.0);
         $lfBestRoiVsMine = (float) ($lifeformState['best_lf_roi_vs_mine'] ?? 0.0);
+        $orionWar = self::$orionWarTelemetryCache[$context->botId] ?? [
+            'lithium' => 0.0,
+            'cc_avg_lvl' => 0.0,
+            'cc_busy' => false,
+            'anomalies_ready' => 0,
+            'in_active_war' => false,
+            'alliance_class' => 0,
+        ];
 
         return [
             // 0..31: Core v3 features
@@ -1179,11 +1272,18 @@ class BotAiFfiService
             81 => $this->clamp((int) ($planetModel->sensor_phalanx ?? 0) / 12.0, 0.0, 1.5),
             82 => $this->clamp((int) ($planetModel->jump_gate ?? 0) / 3.0, 0.0, 1.5),
             83 => $this->clamp($moonCount / 10.0, 0.0, 1.5),
+            // 84..89: Project Orion + Alliance War/Class telemetry (v12)
+            84 => $this->clamp((int) ($planetModel->interstellar_anomaly_scanner ?? 0) / 18.0, 0.0, 1.5),
+            85 => $this->clamp(log1p($orionWar['lithium']) / 14.0, 0.0, 1.5),
+            86 => $this->clamp($orionWar['cc_avg_lvl'] / 25.0, 0.0, 1.5),
+            87 => $this->clamp($orionWar['anomalies_ready'] / 3.0, 0.0, 1.0),
+            88 => $orionWar['in_active_war'] ? 1.0 : 0.0,
+            89 => $this->clamp($orionWar['alliance_class'] / 3.0, 0.0, 1.0),
         ];
     }
 
     /**
-     * Extract full 194-float v11 feature vector: [0..83] base telemetry + [84..138] legal_mask + [139..193] action_readiness.
+     * Extract full 204-float v12 feature vector: [0..89] base telemetry + [90..146] legal_mask + [147..203] action_readiness.
      *
      * @param array<string, mixed> $raidContext
      * @return array<int, float>
@@ -1241,6 +1341,7 @@ class BotAiFfiService
      *     researches: array<int, array{name: string, targetLevel: int}>,
      *     units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>,
      *     lifeforms: array<int, array{target: string, roi: float}>,
+     *     orion: array<int, array{target: string}>,
      *     lifeform: array<string, mixed>,
      *     metal: float,
      *     crystal: float,
@@ -1381,7 +1482,7 @@ class BotAiFfiService
             . '|' . sprintf('%.3f', $fleetAggression);
 
         if (self::$lastPlanetSnapshot !== null && self::$lastPlanetSnapshotKey === $snapshotKey) {
-            /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, bestSaveProg: float, bestSaveIdx: int, unreachableTargets: int, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, lifeforms: array<int, array{target: string, roi: float}>, lifeform: array<string, mixed>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
+            /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, bestSaveProg: float, bestSaveIdx: int, unreachableTargets: int, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, lifeforms: array<int, array{target: string, roi: float}>, orion: array<int, array{target: string}>, lifeform: array<string, mixed>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
             $cached = self::$lastPlanetSnapshot;
 
             return $cached;
@@ -1651,6 +1752,61 @@ class BotAiFfiService
             }
         }
 
+        // 55..56: Project Orion macro actions (v12: planets only, non-energy emergency)
+        $orion = [];
+        $orionMeta = self::$orionWarTelemetryCache[$context->botId] ?? [
+            'lithium' => 0.0,
+            'cc_avg_lvl' => 0.0,
+            'cc_busy' => false,
+            'anomalies_ready' => 0,
+            'in_active_war' => false,
+            'alliance_class' => 0,
+        ];
+        $iasLvl = (int) ($planetModel->interstellar_anomaly_scanner ?? 0);
+        if (!$isMoon && !$hasEnergyEmergency) {
+            // 55: orion:upgrade_ias
+            if (
+                !$buildingQueueFull
+                && $remainingFields >= 10
+                && $iasLvl < 18
+                && $context->getResearchLevel('astrophysics') >= 5
+                && $shipyardLevel >= 5
+                && $context->getResearchLevel('combustion_drive') >= 1
+                && !isset($queuedBuildingObjectIds[38])
+            ) {
+                $multIas = pow(1.5, $iasLvl);
+                $cm = 84.0 * $multIas;
+                $cc = 42.0 * $multIas;
+                $cd = 14.0 * $multIas;
+                if ($this->hasResourcesFast($metalAmt, $crystalAmt, $deutAmt, $energy, $cm, $cc, $cd, 0.0)) {
+                    $legal[55] = 1.0;
+                    $readiness[55] = 1.0;
+                    $affordable[55] = true;
+                    $anyLegal = true;
+                    $orion[55] = ['target' => 'upgrade_ias'];
+                } else {
+                    $readiness[55] = $computeReadiness($cm, $cc, $cd);
+                }
+            }
+
+            // 56: orion:upgrade_control_center
+            if ($iasLvl >= 1 && !$orionMeta['cc_busy'] && $orionMeta['cc_avg_lvl'] < 25.0) {
+                $multCc = pow(1.5, min(25.0, $orionMeta['cc_avg_lvl']));
+                $cm = 52500.0 * $multCc;
+                $cc = 37500.0 * $multCc;
+                $cd = 22500.0 * $multCc;
+                if ($this->hasResourcesFast($metalAmt, $crystalAmt, $deutAmt, $energy, $cm, $cc, $cd, 0.0)) {
+                    $legal[56] = 1.0;
+                    $readiness[56] = 1.0;
+                    $affordable[56] = true;
+                    $anyLegal = true;
+                    $orion[56] = ['target' => 'upgrade_control_center'];
+                } else {
+                    $readiness[56] = $computeReadiness($cm, $cc, $cd);
+                }
+            }
+        }
+
         // 47: save_resources (block only when a real energy emergency or a legally buildable overflow store exists)
         $storeIds = $this->getStoreObjectIds();
         $overflowWithoutQueuedStore = !$isMoon && (
@@ -1693,6 +1849,7 @@ class BotAiFfiService
             'researches' => $researches,
             'units' => $units,
             'lifeforms' => $lifeforms,
+            'orion' => $orion,
             'lifeform' => $lifeformState,
             'metal' => $metalAmt,
             'crystal' => $crystalAmt,
@@ -2132,6 +2289,19 @@ class BotAiFfiService
                         'lf_roi' => round($lf['roi'], 4),
                     ]
                 );
+            } elseif (isset($state['orion'][$bucketIdx])) {
+                $or = $state['orion'][$bucketIdx];
+                $actions[] = new BotAction(
+                    'orion',
+                    $or['target'],
+                    1,
+                    $prob <= 0.0001 ? 0.0003 : round($prob * 1000.0, 4),
+                    [
+                        'source' => self::DECISION_SOURCE,
+                        'ai_prob' => round($prob, 4),
+                        'ai_bucket' => $bucketName,
+                    ]
+                );
             } elseif ($bucketIdx === 47) {
                 if (($state['legal'][47] ?? 0.0) < 0.5) {
                     continue;
@@ -2321,6 +2491,7 @@ class BotAiFfiService
                     : match ($detectedDim) {
                         self::LEGACY_BASE_FEATURE_DIM, self::LEGACY_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
                         self::V10_FEATURE_DIM => self::V10_MACRO_ACTION_DIM,
+                        self::V11_FEATURE_DIM => self::V11_MACRO_ACTION_DIM,
                         default => self::MACRO_ACTION_DIM,
                     };
 
@@ -2328,6 +2499,7 @@ class BotAiFfiService
                     self::LEGACY_BASE_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
                     self::LEGACY_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
                     self::V10_FEATURE_DIM => self::V10_MACRO_ACTION_DIM,
+                    self::V11_FEATURE_DIM => self::V11_MACRO_ACTION_DIM,
                     self::FEATURE_DIM => self::MACRO_ACTION_DIM,
                 ];
                 if (!isset($validLayouts[$detectedDim]) || $validLayouts[$detectedDim] !== $detectedActionDim) {
@@ -2563,6 +2735,13 @@ class BotAiFfiService
                 ...array_slice($features, 0, self::V10_BASE_FEATURE_DIM),
                 ...array_slice($features, self::BASE_FEATURE_DIM, self::V10_MACRO_ACTION_DIM),
                 ...array_slice($features, self::BASE_FEATURE_DIM + self::MACRO_ACTION_DIM, self::V10_MACRO_ACTION_DIM),
+            ];
+        }
+        if ($targetDim === self::V11_FEATURE_DIM) {
+            return [
+                ...array_slice($features, 0, self::V11_BASE_FEATURE_DIM),
+                ...array_slice($features, self::BASE_FEATURE_DIM, self::V11_MACRO_ACTION_DIM),
+                ...array_slice($features, self::BASE_FEATURE_DIM + self::MACRO_ACTION_DIM, self::V11_MACRO_ACTION_DIM),
             ];
         }
 

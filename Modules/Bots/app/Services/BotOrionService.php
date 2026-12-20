@@ -227,6 +227,39 @@ class BotOrionService
     }
 
     /**
+     * Execute a neural V12 Orion macro action (`upgrade_ias` or `upgrade_control_center`).
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    public function executeMacroAction(
+        PlayerService $player,
+        PlanetService $planet,
+        string $target,
+        string $profile,
+        callable|null $logger = null,
+    ): bool {
+        if (!$this->isEnabled() || $planet->isMoon()) {
+            return false;
+        }
+
+        if ($target === 'upgrade_ias') {
+            return $this->tryQueueIasUpgrade($player, $planet, $profile, false, $logger);
+        }
+
+        if ($target === 'upgrade_control_center') {
+            /** @var ControlCenterService $controlCenter */
+            $controlCenter = app(ControlCenterService::class);
+            if (!$controlCenter->hasUnlockedOrion($player)) {
+                return false;
+            }
+
+            return $this->tryStartControlCenterUpgrade($player, $controlCenter, $profile, false, $logger);
+        }
+
+        return false;
+    }
+
+    /**
      * @param (callable(string): void)|null $logger
      */
     private function tryQueueIasUpgrade(

@@ -102,6 +102,11 @@ BUILDING_PRICES: dict[int, tuple[float, float, float, float]] = {
     54: (2000000.0, 4000000.0, 2000000.0, 2.0), # jump_gate
 }
 
+ORION_PRICES: dict[int, tuple[float, float, float, float]] = {
+    55: (84.0, 42.0, 14.0, 1.5),                # orion:upgrade_ias (object #38)
+    56: (52500.0, 37500.0, 22500.0, 1.5),       # orion:upgrade_control_center
+}
+
 LIFEFORM_PRICES: dict[int, tuple[float, float, float, float]] = {
     48: (800.0, 400.0, 100.0, 1.45),     # lifeform:unlock_pop
     49: (4000.0, 2000.0, 600.0, 1.48),   # lifeform:econ_building
@@ -206,6 +211,14 @@ class SimPlanetState:
     sensor_phalanx: int = 0
     jump_gate: int = 0
     empire_moon_count: int = 0
+    # v12 Project Orion + Alliance War/Class state
+    ias_lvl: int = 0
+    orion_lithium: float = 0.0
+    orion_cc_lvl: int = 0
+    orion_cc_busy: bool = False
+    orion_anomalies_ready: int = 0
+    in_active_war: bool = False
+    alliance_class: int = 0  # 0=NONE, 1=WARRIOR, 2=TRADER, 3=RESEARCHER
     # Telemetry accumulators
     account_points: float = 0.0
     overflow_waste_eq: float = 0.0
@@ -303,6 +316,8 @@ class SimPlanetState:
         factor = 1.0 if (e_max - e_used) >= 0.0 else max(0.1, e_max / e_used)
         plasma = self.tech("plasma_technology")
         coll_add = 0.25 if self.character_class == 1 else 0.0
+        trader_add = 0.05 if self.alliance_class == 2 else 0.0
+        cc_add = 0.002 * float(min(100, max(0, self.orion_cc_lvl)))
         lf_m, lf_c, lf_d, _ = self.lifeform_bonuses()
         if single_planet:
             colony_mult = 1.0
@@ -310,9 +325,9 @@ class SimPlanetState:
             eff_colonies = max(0.0, float(max(0, self.planet_count - 1)) - max(0.0, self.colony_warmup))
             colony_mult = 1.0 + 0.45 * min(12.0, eff_colonies)
         deut_temp = clamp(1.36 - 0.004 * (self.max_temp - 20.0), 0.2, 1.5)
-        pm = (30.0 * m * (1.1 ** m) * factor * (1.0 + 0.01 * plasma + coll_add + lf_m) + 30.0) * speed * colony_mult
-        pc = (20.0 * c * (1.1 ** c) * factor * (1.0 + 0.0066 * plasma + coll_add + lf_c) + 15.0) * speed * colony_mult
-        pd_gross = (10.0 * d * (1.1 ** d) * factor * (1.0 + 0.0033 * plasma + coll_add + lf_d) * deut_temp) * speed
+        pm = (30.0 * m * (1.1 ** m) * factor * (1.0 + 0.01 * plasma + coll_add + trader_add + cc_add + lf_m) + 30.0) * speed * colony_mult
+        pc = (20.0 * c * (1.1 ** c) * factor * (1.0 + 0.0066 * plasma + coll_add + trader_add + cc_add + lf_c) + 15.0) * speed * colony_mult
+        pd_gross = (10.0 * d * (1.1 ** d) * factor * (1.0 + 0.0033 * plasma + coll_add + trader_add + cc_add + lf_d) * deut_temp) * speed
         fusion_deut = (10.0 * f * (1.1 ** f) * speed) if self._fusion_online(speed) else 0.0
         pd = max(0.0, pd_gross - fusion_deut) * colony_mult
         return pm, pc, pd
@@ -449,6 +464,13 @@ class SimPlanetState:
             clamp(self.sensor_phalanx / 12.0, 0.0, 1.5),
             clamp(self.jump_gate / 3.0, 0.0, 1.5),
             clamp(self.empire_moon_count / 10.0, 0.0, 1.5),
+            # 84..89: Project Orion + Alliance War/Class telemetry (v12)
+            clamp(self.ias_lvl / 18.0, 0.0, 1.5),
+            clamp(math.log1p(max(0.0, self.orion_lithium)) / 14.0, 0.0, 1.5),
+            clamp(self.orion_cc_lvl / 25.0, 0.0, 1.5),
+            clamp(self.orion_anomalies_ready / 3.0, 0.0, 1.0),
+            1.0 if self.in_active_war else 0.0,
+            clamp(self.alliance_class / 3.0, 0.0, 1.0),
         ]
 
     def to_features(
@@ -496,6 +518,11 @@ def action_cost(state: SimPlanetState, action_idx: int) -> tuple[float, float, f
         bm, bc, bd, fac = BUILDING_PRICES[action_idx]
         lvl = state.lunar_base if action_idx == 52 else (state.sensor_phalanx if action_idx == 53 else state.jump_gate)
         mult = fac ** min(15, max(0, lvl))
+        return bm * mult, bc * mult, bd * mult
+    if action_idx in ORION_PRICES:
+        bm, bc, bd, fac = ORION_PRICES[action_idx]
+        lvl = state.ias_lvl if action_idx == 55 else state.orion_cc_lvl
+        mult = fac ** min(25, max(0, lvl))
         return bm * mult, bc * mult, bd * mult
     return 0.0, 0.0, 0.0
 
@@ -640,6 +667,21 @@ def _requirements_met(state: SimPlanetState, action_idx: int) -> bool:
         return False
 
     # 47: save_resources (always allowed on moons; on planets blocked during energy deficit or near overflow)
+    if action_idx in (55, 56):
+        if state.is_moon or state.energy_balance() < 0:
+            return False
+        if action_idx == 55:  # orion:upgrade_ias
+            return (
+                state.building_queue_fill < 2
+                and remaining_fields >= 10
+                and state.ias_lvl < 18
+                and state.tech("astrophysics") >= 5
+                and state.levels[9] >= 5
+                and state.tech("combustion_drive") >= 1
+            )
+        # 56: orion:upgrade_control_center
+        return state.ias_lvl >= 1 and (not state.orion_cc_busy) and state.orion_cc_lvl < 25
+
     if state.is_moon:
         return True
     if state.energy_balance() < 0:
@@ -1340,6 +1382,19 @@ def step_planet(
             else:
                 state.lf_tech_fleet_lvl += 1
                 r_lf_milestone = 0.18 if state.profile in (1, 2) else 0.08
+        elif action_idx == 55:  # orion:upgrade_ias
+            state.metal -= cm
+            state.crystal -= cc
+            state.deut -= cd
+            state.ias_lvl += 1
+            state.orion_lithium += 100.0 * state.ias_lvl
+            r_lf_milestone = 0.25 if state.ias_lvl == 1 else (0.14 if state.profile == 2 else 0.08)
+        elif action_idx == 56:  # orion:upgrade_control_center
+            state.metal -= cm
+            state.crystal -= cc
+            state.deut -= cd
+            state.orion_cc_lvl += 1
+            r_lf_milestone = 0.18 if state.profile in (0, 2) else 0.12
         else:
             uname = UNIT_NAMES[action_idx - 28]
             max_m = int(state.metal // cm) if cm > 0.0 else 9999
@@ -1403,7 +1458,9 @@ def step_planet(
         state.tech("weapon_technology") + state.tech("shielding_technology") + state.tech("armor_technology")
     )
     phalanx_mult = 1.0 + 0.08 * min(10, state.sensor_phalanx)
-    raid_rate = (2.8 if state.profile == 1 else (1.5 if state.sub_type == 2 else 0.55)) * combat_mult * (1.0 + lf_ce) * phalanx_mult
+    war_mult = 1.25 if state.in_active_war else 1.0
+    warrior_mult = 1.10 if (state.alliance_class == 1 and state.in_active_war) else 1.0
+    raid_rate = (2.8 if state.profile == 1 else (1.5 if state.sub_type == 2 else 0.55)) * combat_mult * (1.0 + lf_ce) * phalanx_mult * war_mult * warrior_mult
     raid_active = (not state.is_moon) and prev_energy >= 0.0 and raid_power > 0.0 and prev_deut >= 500.0
     max_raid_cap = max(50_000.0, prev_prod * 1.6)
     raid_income = min(max_raid_cap, raid_power * raid_rate * SIM_DT_H) if raid_active else 0.0

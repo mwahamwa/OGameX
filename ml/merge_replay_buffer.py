@@ -21,7 +21,7 @@ from bot_ai_schema import (  # noqa: E402
 )
 
 ACTION_AWARE_DIMS: tuple[int, ...] = tuple(d for d in SUPPORTED_FEATURE_DIMS if d >= 168)
-DIM_TO_SCHEMA_VERSION: dict[int, int] = {168: 9, 184: 10, 194: 11}
+DIM_TO_SCHEMA_VERSION: dict[int, int] = {168: 9, 184: 10, 194: 11, 204: 12}
 
 
 def merge_replay_sources(
@@ -100,7 +100,7 @@ def merge_replay_sources(
                             continue
                         if 5 <= bucket <= 7 and float(feats[bucket - 2]) < 0.72:
                             continue
-                        lf_moon_sig = tuple(feats[72:84]) if len(feats) >= 184 else ()
+                        lf_moon_sig = tuple(feats[72:90]) if len(feats) >= 204 else (tuple(feats[72:84]) if len(feats) >= 184 else ())
                         sig = (len(feats), bucket, tuple(feats[:24]), lf_moon_sig)
                         if sig in seen_macro or len(macro_rows) >= 12000:
                             continue
@@ -132,7 +132,7 @@ def merge_replay_sources(
                                 continue
                             if bucket not in (28, 39) and float(feats[8]) < 0.14:
                                 continue
-                        lf_moon_sig = tuple(feats[72:84]) if len(feats) >= 184 else ()
+                        lf_moon_sig = tuple(feats[72:90]) if len(feats) >= 204 else (tuple(feats[72:84]) if len(feats) >= 184 else ())
                         sig = (len(feats), bucket, tuple(feats[:20]), lf_moon_sig)
                         if sig in seen_trans:
                             continue
@@ -189,7 +189,8 @@ def merge_replay_sources(
         "macro": len(macro_rows),
         "trans": trans_total,
         "raid_real": len(raid_real_rows),
-        "v11_194d": int(dim_counts.get(SCHEMA_FEATURE_DIM, 0)),
+        "v11_194d": int(dim_counts.get(194, 0)),
+        "v12_204d": int(dim_counts.get(SCHEMA_FEATURE_DIM, 0)),
     }
 
 

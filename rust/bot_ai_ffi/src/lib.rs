@@ -1,10 +1,10 @@
 //! # Bot AI FFI (`tract-onnx`)
 //!
-//! Pure-Rust ONNX inference engine for OGameX Bot AI (v6..v8 72D, v9 168D, v10 184D, v10/v11 194D).
+//! Pure-Rust ONNX inference engine for OGameX Bot AI (v6..v8 72D, v9 168D, v10 184D, v10/v11 194D, v12 204D).
 //! Loads `bot_brain.onnx` once per worker process (auto-reloading when path/mtime/size changes),
 //! detects both input feature dimension and output action dimension dynamically, and runs
 //! lock-free C ABI predictions via cloned `Arc<TypedRunnableModel>`:
-//! `float[72|168|184|194] -> macro_logits[48|52|55] + raid_score + batch_scale + strategy[4]`.
+//! `float[72|168|184|194|204] -> macro_logits[48|52|55|57] + raid_score + batch_scale + strategy[4]`.
 
 use std::ffi::CStr;
 use std::fs;
@@ -24,8 +24,8 @@ pub const MACRO_ACTION_DIM: usize = 48;
 pub const STRATEGY_DIM: usize = 4;
 pub const ABI_VERSION: u32 = 3;
 
-const SUPPORTED_FEATURE_DIMS: &[usize] = &[72, 168, 184, 194];
-const SUPPORTED_ACTION_DIMS: &[usize] = &[48, 52, 55];
+const SUPPORTED_FEATURE_DIMS: &[usize] = &[72, 168, 184, 194, 204];
+const SUPPORTED_ACTION_DIMS: &[usize] = &[48, 52, 55, 57];
 
 type BrainPlan = Arc<TypedRunnableModel>;
 

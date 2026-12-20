@@ -18,6 +18,7 @@ from ogame_sim import (
     FEATURE_DIM,
     LIFEFORM_PRICES,
     MACRO_ACTION_DIM,
+    ORION_PRICES,
     SAVE_TARGET_BUCKETS,
     SIM_DT_H,
     SIM_SPEED,
@@ -48,6 +49,8 @@ def _build_price_tables(device: torch.device) -> tuple[torch.Tensor, torch.Tenso
         m, c, d = UNIT_PRICES[uname]
         bm[idx], bc[idx], bd[idx], bfac[idx] = m, c, d, 1.0
     for idx, (m, c, d, fac) in LIFEFORM_PRICES.items():
+        bm[idx], bc[idx], bd[idx], bfac[idx] = m, c, d, fac
+    for idx, (m, c, d, fac) in ORION_PRICES.items():
         bm[idx], bc[idx], bd[idx], bfac[idx] = m, c, d, fac
 
     return bm, bc, bd, bfac
@@ -110,6 +113,13 @@ class TorchOGameVecEnv:
         overflow_waste_eq: torch.Tensor | None = None,
         raid_loot_eq: torch.Tensor | None = None,
         raid_loss_eq: torch.Tensor | None = None,
+        ias_lvl: torch.Tensor | None = None,
+        orion_lithium: torch.Tensor | None = None,
+        orion_cc_lvl: torch.Tensor | None = None,
+        orion_cc_busy: torch.Tensor | None = None,
+        orion_anomalies_ready: torch.Tensor | None = None,
+        in_active_war: torch.Tensor | None = None,
+        alliance_class: torch.Tensor | None = None,
     ) -> None:
         self.batch_size = batch_size
         self.device = device
@@ -219,6 +229,27 @@ class TorchOGameVecEnv:
         self.raid_loss_eq = (
             raid_loss_eq if raid_loss_eq is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
         )
+        self.ias_lvl = (
+            ias_lvl if ias_lvl is not None else torch.zeros(batch_size, dtype=torch.long, device=device)
+        )
+        self.orion_lithium = (
+            orion_lithium if orion_lithium is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.orion_cc_lvl = (
+            orion_cc_lvl if orion_cc_lvl is not None else torch.zeros(batch_size, dtype=torch.long, device=device)
+        )
+        self.orion_cc_busy = (
+            orion_cc_busy if orion_cc_busy is not None else torch.zeros(batch_size, dtype=torch.bool, device=device)
+        )
+        self.orion_anomalies_ready = (
+            orion_anomalies_ready if orion_anomalies_ready is not None else torch.zeros(batch_size, dtype=torch.long, device=device)
+        )
+        self.in_active_war = (
+            in_active_war if in_active_war is not None else torch.zeros(batch_size, dtype=torch.bool, device=device)
+        )
+        self.alliance_class = (
+            alliance_class if alliance_class is not None else torch.zeros(batch_size, dtype=torch.long, device=device)
+        )
 
         self.bm, self.bc, self.bd, self.bfac = _build_price_tables(device)
         self._high_roi_indices = torch.tensor([0, 1, 2, 13, 15, 49, 50], dtype=torch.long, device=device)
@@ -306,6 +337,13 @@ class TorchOGameVecEnv:
             overflow_waste_eq=torch.tensor([s.overflow_waste_eq for s in states], dtype=torch.float32, device=device),
             raid_loot_eq=torch.tensor([s.raid_loot_eq for s in states], dtype=torch.float32, device=device),
             raid_loss_eq=torch.tensor([s.raid_loss_eq for s in states], dtype=torch.float32, device=device),
+            ias_lvl=torch.tensor([s.ias_lvl for s in states], dtype=torch.long, device=device),
+            orion_lithium=torch.tensor([s.orion_lithium for s in states], dtype=torch.float32, device=device),
+            orion_cc_lvl=torch.tensor([s.orion_cc_lvl for s in states], dtype=torch.long, device=device),
+            orion_cc_busy=torch.tensor([s.orion_cc_busy for s in states], dtype=torch.bool, device=device),
+            orion_anomalies_ready=torch.tensor([s.orion_anomalies_ready for s in states], dtype=torch.long, device=device),
+            in_active_war=torch.tensor([s.in_active_war for s in states], dtype=torch.bool, device=device),
+            alliance_class=torch.tensor([s.alliance_class for s in states], dtype=torch.long, device=device),
         )
 
     def repeat_interleave(self, k: int) -> TorchOGameVecEnv:
@@ -365,6 +403,13 @@ class TorchOGameVecEnv:
             overflow_waste_eq=self.overflow_waste_eq.repeat_interleave(k, dim=0),
             raid_loot_eq=self.raid_loot_eq.repeat_interleave(k, dim=0),
             raid_loss_eq=self.raid_loss_eq.repeat_interleave(k, dim=0),
+            ias_lvl=self.ias_lvl.repeat_interleave(k, dim=0),
+            orion_lithium=self.orion_lithium.repeat_interleave(k, dim=0),
+            orion_cc_lvl=self.orion_cc_lvl.repeat_interleave(k, dim=0),
+            orion_cc_busy=self.orion_cc_busy.repeat_interleave(k, dim=0),
+            orion_anomalies_ready=self.orion_anomalies_ready.repeat_interleave(k, dim=0),
+            in_active_war=self.in_active_war.repeat_interleave(k, dim=0),
+            alliance_class=self.alliance_class.repeat_interleave(k, dim=0),
         )
 
     @classmethod
@@ -600,6 +645,21 @@ class TorchOGameVecEnv:
             sensor_phalanx=sensor_phalanx,
             jump_gate=jump_gate,
             empire_moon_count=empire_moon_count,
+            ias_lvl=torch.where(
+                is_moon,
+                0,
+                torch.where(tier == 0, 0, torch.where(tier == 1, torch.randint(0, 4, (b,), **kw), torch.randint(0, 12, (b,), **kw))),
+            ),
+            orion_lithium=torch.where(tier >= 1, torch.rand(b, **kw) * 500_000.0, 0.0),
+            orion_cc_lvl=torch.where(
+                is_moon,
+                0,
+                torch.where(tier <= 1, torch.randint(0, 3, (b,), **kw), torch.randint(0, 15, (b,), **kw)),
+            ),
+            orion_cc_busy=torch.rand(b, **kw) < 0.05,
+            orion_anomalies_ready=torch.where(tier >= 1, torch.randint(0, 4, (b,), **kw), 0),
+            in_active_war=torch.rand(b, **kw) < 0.25,
+            alliance_class=torch.randint(1, 4, (b,), **kw),
         )
 
     def storage_cap(self, lvl: torch.Tensor) -> torch.Tensor:
@@ -697,6 +757,8 @@ class TorchOGameVecEnv:
         factor = torch.where(eb >= 0.0, 1.0, (e_max / e_used.clamp(min=1.0)).clamp(min=0.1))
         plasma = self.techs[:, 2].float()
         coll_add = torch.where(self.character_class == 1, 0.25, 0.0)
+        trader_add = torch.where(self.alliance_class == 2, 0.05, 0.0)
+        cc_add = 0.002 * self.orion_cc_lvl.clamp(0, 100).float()
         if single_planet:
             colony_mult = torch.ones_like(eb)
         else:
@@ -704,9 +766,9 @@ class TorchOGameVecEnv:
             colony_mult = 1.0 + 0.45 * eff_colonies
         f = self.levels[:, 4].float()
         fusion_deut = torch.where(fusion_online, 10.0 * f * (1.1 ** f) * speed, 0.0)
-        pm = (30.0 * m_pow * factor * (1.0 + 0.01 * plasma + coll_add + lf_m) + 30.0) * speed * colony_mult
-        pc = (20.0 * c_pow * factor * (1.0 + 0.0066 * plasma + coll_add + lf_c) + 15.0) * speed * colony_mult
-        pd_gross = (10.0 * d_pow * factor * (1.0 + 0.0033 * plasma + coll_add + lf_d) * deut_temp) * speed
+        pm = (30.0 * m_pow * factor * (1.0 + 0.01 * plasma + coll_add + trader_add + cc_add + lf_m) + 30.0) * speed * colony_mult
+        pc = (20.0 * c_pow * factor * (1.0 + 0.0066 * plasma + coll_add + trader_add + cc_add + lf_c) + 15.0) * speed * colony_mult
+        pd_gross = (10.0 * d_pow * factor * (1.0 + 0.0033 * plasma + coll_add + trader_add + cc_add + lf_d) * deut_temp) * speed
         pd = (pd_gross - fusion_deut).clamp(min=0.0) * colony_mult
         non_moon = (~self.is_moon).float()
         return pm * non_moon, pc * non_moon, pd * non_moon
@@ -747,6 +809,14 @@ class TorchOGameVecEnv:
             dim=1,
         ).float()
         mult_moon = self.bfac[52:55].unsqueeze(0) ** moon_exps
+        orion_exps = torch.stack(
+            [
+                self.ias_lvl.clamp(0, 25),
+                self.orion_cc_lvl.clamp(0, 25),
+            ],
+            dim=1,
+        ).float()
+        mult_orion = self.bfac[55:57].unsqueeze(0) ** orion_exps
 
         cm = torch.cat(
             [
@@ -754,6 +824,7 @@ class TorchOGameVecEnv:
                 self.bm[28:48].unsqueeze(0).expand(b, -1),
                 self.bm[48:52].unsqueeze(0) * mult_lf,
                 self.bm[52:55].unsqueeze(0) * mult_moon,
+                self.bm[55:57].unsqueeze(0) * mult_orion,
             ],
             dim=1,
         )
@@ -763,6 +834,7 @@ class TorchOGameVecEnv:
                 self.bc[28:48].unsqueeze(0).expand(b, -1),
                 self.bc[48:52].unsqueeze(0) * mult_lf,
                 self.bc[52:55].unsqueeze(0) * mult_moon,
+                self.bc[55:57].unsqueeze(0) * mult_orion,
             ],
             dim=1,
         )
@@ -772,6 +844,7 @@ class TorchOGameVecEnv:
                 self.bd[28:48].unsqueeze(0).expand(b, -1),
                 self.bd[48:52].unsqueeze(0) * mult_lf,
                 self.bd[52:55].unsqueeze(0) * mult_moon,
+                self.bd[55:57].unsqueeze(0) * mult_orion,
             ],
             dim=1,
         )
@@ -945,6 +1018,11 @@ class TorchOGameVecEnv:
         req[:, 52] = self.is_moon & bqueue_ok & (self.lunar_base < 15) & (remaining_fields >= 1)
         req[:, 53] = moon_non_base_ok & (self.lunar_base >= 1) & (self.sensor_phalanx < 12)
         req[:, 54] = moon_non_base_ok & (self.lunar_base >= 1) & (hyp_t >= 7) & (self.empire_moon_count >= 2) & (self.jump_gate == 0)
+
+        # 55..56 Project Orion macro actions (planets only, non-energy emergency)
+        orion_base_ok = non_moon & (eb >= 0.0)
+        req[:, 55] = orion_base_ok & bqueue_ok & (remaining_fields >= 10) & (self.ias_lvl < 18) & (astro >= 5) & (sy >= 5) & (comb >= 1)
+        req[:, 56] = orion_base_ok & (self.ias_lvl >= 1) & (~self.orion_cc_busy) & (self.orion_cc_lvl < 25)
 
         # Affordability mask
         if cm is None or cc is None or cd is None:
@@ -1154,6 +1232,13 @@ class TorchOGameVecEnv:
                 (self.sensor_phalanx.float() / 12.0).clamp(0.0, 1.5),
                 (self.jump_gate.float() / 3.0).clamp(0.0, 1.5),
                 (self.empire_moon_count.float() / 10.0).clamp(0.0, 1.5),
+                # 84..89: Project Orion + Alliance War/Class telemetry (v12)
+                (self.ias_lvl.float() / 18.0).clamp(0.0, 1.5),
+                (torch.log1p(self.orion_lithium.clamp(min=0.0)) / 14.0).clamp(0.0, 1.5),
+                (self.orion_cc_lvl.float() / 25.0).clamp(0.0, 1.5),
+                (self.orion_anomalies_ready.float() / 3.0).clamp(0.0, 1.0),
+                self.in_active_war.float(),
+                (self.alliance_class.float() / 3.0).clamp(0.0, 1.0),
             ],
             dim=1,
         )
@@ -1474,6 +1559,23 @@ class TorchOGameVecEnv:
             torch.where(is_tier_boundary, 0.35, 0.12),
             torch.where(is_lf_tf, torch.where((self.profile == 1) | (self.profile == 2), 0.18, 0.08), 0.0),
         )
+        # Project Orion macro actions (55..56)
+        is_orion_ias = active & (actions == 55)
+        is_orion_cc = active & (actions == 56)
+        prev_ias = self.ias_lvl.clone()
+        self.ias_lvl = torch.where(is_orion_ias, (self.ias_lvl + 1).clamp(max=18), self.ias_lvl)
+        self.orion_lithium = torch.where(
+            is_orion_ias,
+            self.orion_lithium + 100.0 * self.ias_lvl.float(),
+            self.orion_lithium,
+        )
+        self.orion_cc_lvl = torch.where(is_orion_cc, (self.orion_cc_lvl + 1).clamp(max=25), self.orion_cc_lvl)
+        r_orion_ms = torch.where(
+            is_orion_ias,
+            torch.where(prev_ias == 0, 0.25, torch.where(self.profile == 2, 0.14, 0.08)),
+            torch.where(is_orion_cc, torch.where((self.profile == 0) | (self.profile == 2), 0.18, 0.12), 0.0),
+        )
+        r_lf_milestone = r_lf_milestone + r_orion_ms
 
         # Units & Defenses (28..46) with real fleet_power, cargo_capacity, defense_power & unit_busy_h
         unit_h = (spent_m + spent_c) / (
@@ -1503,11 +1605,15 @@ class TorchOGameVecEnv:
         raid_power = torch.minimum(self.fleet_power * 0.45, self.cargo_capacity * 0.30)
         combat_mult = 1.0 + 0.05 * (self.techs[:, 5] + self.techs[:, 6] + self.techs[:, 7]).float()
         phalanx_mult = 1.0 + 0.08 * self.sensor_phalanx.clamp(max=10).float()
+        war_mult = torch.where(self.in_active_war, 1.25, 1.0)
+        warrior_mult = torch.where((self.alliance_class == 1) & self.in_active_war, 1.10, 1.0)
         raid_rate = (
             torch.where(self.profile == 1, 2.8, torch.where(self.sub_type == 2, 1.5, 0.55))
             * combat_mult
             * (1.0 + lf_ce_cur)
             * phalanx_mult
+            * war_mult
+            * warrior_mult
         )
         raid_active = (~self.is_moon) & (prev_energy >= 0.0) & (raid_power > 0.0) & (prev_deut >= 500.0)
         max_raid_cap = (prev_prod * 1.6).clamp(min=50_000.0)

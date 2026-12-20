@@ -505,8 +505,8 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         from train_bot_ai import load_exported_dataset
 
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.assertEqual(BASE_FEATURE_DIM, 84)
-        self.assertEqual(FEATURE_DIM, 194)
+        self.assertEqual(BASE_FEATURE_DIM, 90)
+        self.assertEqual(FEATURE_DIM, 204)
 
         # 1. Piste A+B+C: 1:1 parity on 72 features, colony warmup, deut fuel drain, and continuous strategy_act RL reward
         st = SimPlanetState(
