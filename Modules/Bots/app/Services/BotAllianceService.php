@@ -3,12 +3,16 @@
 namespace Modules\Bots\Services;
 
 use Exception;
+use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use OGame\Enums\AllianceClass;
 use OGame\Models\Alliance;
 use OGame\Models\AllianceApplication;
 use OGame\Models\AllianceMember;
+use OGame\Models\AlliancePact;
 use OGame\Models\AllianceRank;
+use OGame\Models\AllianceWar;
 use OGame\Models\User;
 use OGame\Services\AllianceJumpBeaconService;
 use OGame\Services\AllianceService;
@@ -344,45 +348,215 @@ class BotAllianceService
     }
 
     /**
-     * Manages war declarations and ceasefire proposals for bots.
+     * Manages diplomatic pacts (NAP / defense), balanced war declarations, and clean ceasefires for bot alliances.
      */
     private function manageWarsAndDiplomacy(PlayerService $player, Alliance $alliance, string $profile, callable|null $logger = null): void
     {
         $allianceId = $alliance->id;
+        $isFounder = $alliance->founder_user_id === $player->getId();
+        $myClass = $this->normalizeAllianceClass($alliance);
         $activeWars = $this->allianceWarService->getActiveWarsForAlliance($allianceId);
 
-        // Request ceasefire if at war and suffering massive loss imbalance (> 5x)
+        // 1. Ceasefire handling (never leave wars stuck indefinitely in ceasefire_requested_*)
         foreach ($activeWars as $war) {
             $isAttacker = $war->attacker_alliance_id === $allianceId;
             $myDamage = $isAttacker ? $war->attacker_damage_points : $war->defender_damage_points;
             $enemyDamage = $isAttacker ? $war->defender_damage_points : $war->attacker_damage_points;
+            $warAgeHours = (int) $war->declared_at->diffInHours(Date::now());
 
-            if ($war->status === 'active' && $enemyDamage > ($myDamage * 5 + 500000)) {
-                $this->allianceWarService->requestCeasefire($war, $alliance);
-                if ($logger) {
-                    $logger("   🏳️ [Guerre] L'alliance [{$alliance->alliance_tag}] demande un cessez-le-feu (pertes élevées).");
-                }
-            } elseif (
-                ($isAttacker && $war->status === 'ceasefire_requested_by_defender') ||
-                (!$isAttacker && $war->status === 'ceasefire_requested_by_attacker')
+            if (
+                $war->status === 'active'
+                && (
+                    $enemyDamage > ($myDamage * 5 + 500000)
+                    || ($myClass !== AllianceClass::WARRIOR && $enemyDamage > ($myDamage * 2 + 200000))
+                    || $warAgeHours >= 72
+                )
             ) {
                 $this->allianceWarService->requestCeasefire($war, $alliance);
                 if ($logger) {
-                    $logger("   🤝 [Guerre] L'alliance [{$alliance->alliance_tag}] accepte le traité de paix.");
+                    $logger("   🏳️ [Guerre] L'alliance [{$alliance->alliance_tag}] demande un cessez-le-feu.");
+                }
+            } elseif (
+                ($isAttacker && $war->status === 'ceasefire_requested_by_defender')
+                || (!$isAttacker && $war->status === 'ceasefire_requested_by_attacker')
+            ) {
+                // Accept incoming peace if non-WARRIOR, winning/even, or war already lasted >= 24h
+                if ($myClass !== AllianceClass::WARRIOR || $myDamage >= $enemyDamage || $warAgeHours >= 24) {
+                    $this->allianceWarService->requestCeasefire($war, $alliance);
+                    if ($logger) {
+                        $logger("   🤝 [Guerre] L'alliance [{$alliance->alliance_tag}] accepte le traité de paix.");
+                    }
                 }
             }
         }
 
-        // For raider alliances: declare war on a rival alliance if no war is currently active
-        if ($profile === 'RAIDEUR' && $activeWars->isEmpty() && $alliance->founder_user_id === $player->getId()) {
-            $rivalAlliance = Alliance::where('id', '!=', $allianceId)->inRandomOrder()->first();
-            if ($rivalAlliance !== null) {
-                $this->allianceWarService->declareWar($alliance, $rivalAlliance, 'Déclaration de raid stratégique et de domination galactique.');
+        if (!$isFounder) {
+            return;
+        }
+
+        // 2. Manage NAP & Defense pacts between bot-founded alliances (cap: 2 active pacts per alliance)
+        $this->managePacts($alliance, $myClass, $activeWars->isNotEmpty(), $logger);
+
+        // 3. Balanced bot-vs-bot war declarations for WARRIOR/RAIDEUR alliances (no unprovoked human griefing)
+        if (($myClass === AllianceClass::WARRIOR || $profile === BotTurnService::PROFILE_RAIDER) && $activeWars->isEmpty()) {
+            $recentPeace = AllianceWar::where(function ($q) use ($allianceId): void {
+                $q->where('attacker_alliance_id', $allianceId)->orWhere('defender_alliance_id', $allianceId);
+            })
+                ->whereNotNull('ended_at')
+                ->where('ended_at', '>=', Date::now()->subHours(48))
+                ->exists();
+
+            if ($recentPeace) {
+                return;
+            }
+
+            $myPower = $this->getAllianceTotalPower($allianceId);
+            $pactIds = $this->allianceWarService->getActivePactsForAlliance($allianceId)
+                ->map(static fn (AlliancePact $p): int => $p->alliance_1_id === $allianceId ? (int) $p->alliance_2_id : (int) $p->alliance_1_id)
+                ->all();
+            $recentRivalIds = AllianceWar::where(function ($q) use ($allianceId): void {
+                $q->where('attacker_alliance_id', $allianceId)->orWhere('defender_alliance_id', $allianceId);
+            })
+                ->whereNotNull('ended_at')
+                ->where('ended_at', '>=', Date::now()->subHours(96))
+                ->get(['attacker_alliance_id', 'defender_alliance_id'])
+                ->map(static fn (AllianceWar $w): int => $w->attacker_alliance_id === $allianceId ? (int) $w->defender_alliance_id : (int) $w->attacker_alliance_id)
+                ->all();
+
+            $excludedIds = array_values(array_unique(array_merge([$allianceId], $pactIds, $recentRivalIds)));
+            $botFounderIds = User::where('is_bot', true)->select('id');
+
+            $candidates = Alliance::whereNotIn('id', $excludedIds)
+                ->whereIn('founder_user_id', $botFounderIds)
+                ->get();
+
+            $bestRival = null;
+            $bestRatioDiff = PHP_FLOAT_MAX;
+            foreach ($candidates as $cand) {
+                $rivalPower = $this->getAllianceTotalPower($cand->id);
+                if ($myPower > 0 && $rivalPower > 0) {
+                    $ratio = $rivalPower / $myPower;
+                    if ($ratio < 0.6 || $ratio > 1.8) {
+                        continue;
+                    }
+                    $diff = abs(1.0 - $ratio);
+                } else {
+                    $diff = 0.5;
+                }
+
+                if ($diff < $bestRatioDiff) {
+                    $bestRatioDiff = $diff;
+                    $bestRival = $cand;
+                }
+            }
+
+            if ($bestRival !== null) {
+                $this->allianceWarService->declareWar($alliance, $bestRival, 'Déclaration de guerre stratégique entre puissances comparables.');
                 if ($logger) {
-                    $logger("   ⚔️ [Guerre] L'alliance [{$alliance->alliance_tag}] a déclaré la guerre à [{$rivalAlliance->alliance_tag}] !");
+                    $logger("   ⚔️ [Guerre] L'alliance [{$alliance->alliance_tag}] a déclaré la guerre à [{$bestRival->alliance_tag}] !");
                 }
             }
         }
+    }
+
+    /**
+     * Accepts compatible pending pacts and proposes NAP/defense treaties between bot alliances.
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    private function managePacts(Alliance $alliance, AllianceClass $myClass, bool $atWar, callable|null $logger = null): void
+    {
+        $allianceId = $alliance->id;
+        $activePacts = $this->allianceWarService->getActivePactsForAlliance($allianceId);
+        $activeCount = $activePacts->count();
+
+        // Accept pending pacts initiated by other bot-founded alliances
+        $pendingIncoming = AlliancePact::where('status', 'pending')
+            ->where('initiated_by_alliance_id', '!=', $allianceId)
+            ->where(function ($q) use ($allianceId): void {
+                $q->where('alliance_1_id', $allianceId)->orWhere('alliance_2_id', $allianceId);
+            })
+            ->get();
+
+        foreach ($pendingIncoming as $pact) {
+            if ($activeCount >= 2) {
+                break;
+            }
+            $otherId = $pact->alliance_1_id === $allianceId ? (int) $pact->alliance_2_id : (int) $pact->alliance_1_id;
+            if ($this->allianceWarService->getActiveWarBetween($allianceId, $otherId) !== null) {
+                $this->allianceWarService->cancelPact($pact, $alliance);
+                continue;
+            }
+            $otherAlliance = Alliance::find($otherId);
+            if ($otherAlliance === null) {
+                continue;
+            }
+            $otherFounderIsBot = User::where('id', $otherAlliance->founder_user_id)->where('is_bot', true)->exists();
+            if (!$otherFounderIsBot) {
+                continue;
+            }
+            $otherClass = $this->normalizeAllianceClass($otherAlliance);
+            $compatible = ($myClass !== AllianceClass::WARRIOR && $otherClass !== AllianceClass::WARRIOR)
+                || ($myClass === AllianceClass::WARRIOR && $otherClass === AllianceClass::WARRIOR && $pact->type === 'defense');
+            if ($compatible && $this->allianceWarService->acceptPact($pact, $alliance)) {
+                $activeCount++;
+                if ($logger) {
+                    $logger("   🤝 [Diplomatie] Pacte {$pact->type} accepté entre [{$alliance->alliance_tag}] et [{$otherAlliance->alliance_tag}].");
+                }
+            }
+        }
+
+        // Propose new NAP/defense pact for TRADER/RESEARCHER bot alliances with fewer than 2 active pacts
+        if ($activeCount >= 2 || $myClass === AllianceClass::WARRIOR) {
+            return;
+        }
+
+        $existingPactAllianceIds = AlliancePact::where(function ($q) use ($allianceId): void {
+            $q->where('alliance_1_id', $allianceId)->orWhere('alliance_2_id', $allianceId);
+        })
+            ->where(function ($q): void {
+                $q->whereIn('status', ['pending', 'active'])
+                    ->orWhere(function ($cancelled): void {
+                        $cancelled->where('status', 'cancelled')->where('ended_at', '>=', Date::now()->subHours(72));
+                    });
+            })
+            ->get(['alliance_1_id', 'alliance_2_id'])
+            ->map(static fn (AlliancePact $p): int => $p->alliance_1_id === $allianceId ? (int) $p->alliance_2_id : (int) $p->alliance_1_id)
+            ->all();
+
+        $botFounderIds = User::where('is_bot', true)->select('id');
+        $partner = Alliance::where('id', '!=', $allianceId)
+            ->whereNotIn('id', $existingPactAllianceIds)
+            ->whereIn('founder_user_id', $botFounderIds)
+            ->whereIn('alliance_class', [AllianceClass::TRADER->value, AllianceClass::RESEARCHER->value])
+            ->get()
+            ->first(fn (Alliance $cand): bool => $this->allianceWarService->getActiveWarBetween($allianceId, $cand->id) === null
+                && $this->allianceWarService->getActivePactsForAlliance($cand->id)->count() < 2);
+
+        if ($partner !== null) {
+            $type = $atWar ? 'defense' : 'nap';
+            $this->allianceWarService->proposePact($alliance, $partner, $type);
+            if ($logger) {
+                $logger("   📜 [Diplomatie] Proposition de pacte {$type} envoyée à [{$partner->alliance_tag}].");
+            }
+        }
+    }
+
+    private function normalizeAllianceClass(Alliance $alliance): AllianceClass
+    {
+        if ($alliance->alliance_class instanceof AllianceClass) {
+            return $alliance->alliance_class;
+        }
+
+        return AllianceClass::tryFrom((int) $alliance->alliance_class) ?? AllianceClass::NONE;
+    }
+
+    private function getAllianceTotalPower(int $allianceId): int
+    {
+        return (int) DB::table('highscores')
+            ->join('users', 'highscores.player_id', '=', 'users.id')
+            ->where('users.alliance_id', $allianceId)
+            ->sum('highscores.general');
     }
 
     /**

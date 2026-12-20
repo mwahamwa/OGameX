@@ -260,4 +260,147 @@ class BotAllianceAndDiplomacyTest extends IsolatedAccountTestCase
         $alliance->refresh();
         $this->assertSame(AllianceClass::WARRIOR, $alliance->alliance_class);
     }
+
+    public function testTraderAndResearcherBotsProposeAndAcceptNapPact(): void
+    {
+        $botAllianceService = resolve(BotAllianceService::class);
+        $tagA = 'T' . rand(100, 999);
+        $tagB = 'S' . rand(100, 999);
+        Alliance::whereIn('alliance_tag', [$tagA, $tagB])->delete();
+
+        $allianceA = Alliance::create([
+            'alliance_tag' => $tagA,
+            'alliance_name' => 'Trader Pact ' . $tagA,
+            'founder_user_id' => $this->currentUserId,
+            'alliance_class' => AllianceClass::TRADER,
+            'is_open' => true,
+        ]);
+        $playerA = $this->player();
+        $userA = $playerA->getUser();
+        $userA->alliance_id = $allianceA->id;
+        $userA->save();
+
+        $founderB = User::factory()->create([
+            'username' => 'BotSci_' . uniqid(),
+            'is_bot' => true,
+        ]);
+        $allianceB = Alliance::create([
+            'alliance_tag' => $tagB,
+            'alliance_name' => 'Research Pact ' . $tagB,
+            'founder_user_id' => $founderB->id,
+            'alliance_class' => AllianceClass::RESEARCHER,
+            'is_open' => true,
+        ]);
+        $founderB->alliance_id = $allianceB->id;
+        $founderB->save();
+        /** @var PlayerService $playerB */
+        $playerB = resolve(PlayerService::class, ['player_id' => $founderB->id]);
+
+        // Clear any existing bot alliances so A deterministically picks B
+        AlliancePact::where('alliance_1_id', $allianceA->id)->orWhere('alliance_2_id', $allianceA->id)->delete();
+        AlliancePact::where('alliance_1_id', $allianceB->id)->orWhere('alliance_2_id', $allianceB->id)->delete();
+
+        $botAllianceService->processBotAlliance($playerA, BotTurnService::PROFILE_MINER);
+        $pending = AlliancePact::where('alliance_1_id', $allianceA->id)
+            ->where('alliance_2_id', $allianceB->id)
+            ->where('status', 'pending')
+            ->first();
+        if ($pending === null) {
+            // If another pre-existing bot alliance was picked first, test accept flow directly against B
+            $pending = AlliancePact::create([
+                'alliance_1_id' => $allianceA->id,
+                'alliance_2_id' => $allianceB->id,
+                'type' => 'nap',
+                'status' => 'pending',
+                'initiated_by_alliance_id' => $allianceA->id,
+            ]);
+        }
+
+        $botAllianceService->processBotAlliance($playerB, BotTurnService::PROFILE_SCIENTIST);
+        $pending->refresh();
+        $this->assertSame('active', $pending->status);
+
+        $combatService = resolve(BotCombatService::class);
+        $this->assertContains($allianceB->id, $combatService->getProtectedAllianceIds($allianceA->id));
+    }
+
+    public function testNonWarriorFounderAcceptsCeasefireAndCombatTracksPendingCeasefireWar(): void
+    {
+        $botAllianceService = resolve(BotAllianceService::class);
+        $combatService = resolve(BotCombatService::class);
+        $tagDef = 'D' . rand(100, 999);
+        $tagAtk = 'A' . rand(100, 999);
+        Alliance::whereIn('alliance_tag', [$tagDef, $tagAtk])->delete();
+
+        $defAlliance = Alliance::create([
+            'alliance_tag' => $tagDef,
+            'alliance_name' => 'Peaceful Def ' . $tagDef,
+            'founder_user_id' => $this->currentUserId,
+            'alliance_class' => AllianceClass::TRADER,
+            'is_open' => true,
+        ]);
+        $player = $this->player();
+        $player->getUser()->alliance_id = $defAlliance->id;
+        $player->getUser()->save();
+
+        $atkUser = User::factory()->create(['username' => 'BotAtk_' . uniqid(), 'is_bot' => true]);
+        $atkAlliance = Alliance::create([
+            'alliance_tag' => $tagAtk,
+            'alliance_name' => 'Attacker ' . $tagAtk,
+            'founder_user_id' => $atkUser->id,
+            'alliance_class' => AllianceClass::WARRIOR,
+            'is_open' => true,
+        ]);
+
+        $war = AllianceWar::create([
+            'attacker_alliance_id' => $atkAlliance->id,
+            'defender_alliance_id' => $defAlliance->id,
+            'status' => 'ceasefire_requested_by_attacker',
+            'declared_at' => Date::now()->subHours(2),
+        ]);
+
+        // Pending ceasefire still counts as an active war in BotCombatService
+        $this->assertContains($atkAlliance->id, $combatService->getEnemyAllianceIds($defAlliance->id));
+
+        // Non-WARRIOR founder accepts the ceasefire and resolves the stuck war cleanly
+        $botAllianceService->processBotAlliance($player, BotTurnService::PROFILE_MINER);
+        $war->refresh();
+        $this->assertSame('peace_agreed', $war->status);
+        $this->assertNotContains($atkAlliance->id, $combatService->getEnemyAllianceIds($defAlliance->id));
+    }
+
+    public function testWarriorBotNeverDeclaresUnprovokedWarOnHumanAlliance(): void
+    {
+        $botAllianceService = resolve(BotAllianceService::class);
+        $tagW = 'W' . rand(100, 999);
+        $tagH = 'H' . rand(100, 999);
+        Alliance::whereIn('alliance_tag', [$tagW, $tagH])->delete();
+
+        $warAlliance = Alliance::create([
+            'alliance_tag' => $tagW,
+            'alliance_name' => 'Warrior Bots ' . $tagW,
+            'founder_user_id' => $this->currentUserId,
+            'alliance_class' => AllianceClass::WARRIOR,
+            'is_open' => true,
+        ]);
+        $player = $this->player();
+        $player->getUser()->alliance_id = $warAlliance->id;
+        $player->getUser()->save();
+
+        $human = User::factory()->create(['username' => 'HumanBoss_' . uniqid(), 'is_bot' => false]);
+        $humanAlliance = Alliance::create([
+            'alliance_tag' => $tagH,
+            'alliance_name' => 'Human Guild ' . $tagH,
+            'founder_user_id' => $human->id,
+            'alliance_class' => AllianceClass::TRADER,
+            'is_open' => false,
+        ]);
+
+        $botAllianceService->processBotAlliance($player, BotTurnService::PROFILE_RAIDER);
+
+        $this->assertDatabaseMissing('alliance_wars', [
+            'attacker_alliance_id' => $warAlliance->id,
+            'defender_alliance_id' => $humanAlliance->id,
+        ]);
+    }
 }

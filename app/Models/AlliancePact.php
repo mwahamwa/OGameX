@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use Modules\Bots\Services\BotCombatService;
 
 /**
  * @property int $id
@@ -35,6 +36,21 @@ use Illuminate\Support\Carbon;
 class AlliancePact extends Model
 {
     use HasFactory;
+
+    protected static function booted(): void
+    {
+        static::saved(static function (AlliancePact $pact): void {
+            if (class_exists(BotCombatService::class)) {
+                BotCombatService::clearCache();
+            }
+        });
+
+        static::deleted(static function (AlliancePact $pact): void {
+            if (class_exists(BotCombatService::class)) {
+                BotCombatService::clearCache();
+            }
+        });
+    }
 
     /**
      * Get first alliance.

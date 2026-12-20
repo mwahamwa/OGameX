@@ -6,10 +6,13 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Log;
+use OGame\Enums\AllianceClass;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\GameMissions\AttackMission;
 use OGame\GameObjects\Models\Units\UnitCollection;
+use OGame\Models\Alliance;
+use OGame\Models\AlliancePact;
 use OGame\Models\AllianceWar;
 use OGame\Models\DebrisField;
 use OGame\Models\Enums\PlanetType;
@@ -49,6 +52,9 @@ class BotCombatService
     /** @var array<int, array<int, int>> */
     private static array $enemyAllianceIdsCache = [];
 
+    /** @var array<string, array<int, int>> */
+    private static array $pactAllianceIdsCache = [];
+
     /** @var array<int, Collection<int, Message>> */
     private static array $counterEspionageMessagesCache = [];
 
@@ -66,22 +72,28 @@ class BotCombatService
             self::$reportsCache = [];
             self::$targetPlanetsCache = [];
             self::$enemyAllianceIdsCache = [];
+            self::$pactAllianceIdsCache = [];
             self::$counterEspionageMessagesCache = [];
             self::$galaxyScanTargetsCache = [];
             self::$nearbyDebrisCache = [];
             return;
         }
         unset(self::$enemyAllianceIdsCache[$allianceId]);
+        foreach (array_keys(self::$pactAllianceIdsCache) as $k) {
+            if (str_starts_with($k, $allianceId . ':')) {
+                unset(self::$pactAllianceIdsCache[$k]);
+            }
+        }
     }
 
     /**
      * @return array<int, int>
      */
-    private function getEnemyAllianceIds(int $allianceId): array
+    public function getEnemyAllianceIds(int $allianceId): array
     {
         if (!isset(self::$enemyAllianceIdsCache[$allianceId])) {
             $enemyIds = [];
-            $activeWars = AllianceWar::where('status', 'active')
+            $activeWars = AllianceWar::whereIn('status', ['active', 'ceasefire_requested_by_attacker', 'ceasefire_requested_by_defender'])
                 ->where(function ($q) use ($allianceId): void {
                     $q->where('attacker_alliance_id', $allianceId)
                         ->orWhere('defender_alliance_id', $allianceId);
@@ -96,6 +108,45 @@ class BotCombatService
         }
 
         return self::$enemyAllianceIdsCache[$allianceId];
+    }
+
+    /**
+     * Return alliance IDs linked by an active diplomatic pact ('nap', 'defense', or both).
+     *
+     * @return array<int, int>
+     */
+    public function getPactAllianceIds(int $allianceId, string|null $type = null): array
+    {
+        $cacheKey = $allianceId . ':' . ($type ?? 'all');
+        if (!isset(self::$pactAllianceIdsCache[$cacheKey])) {
+            $query = AlliancePact::where('status', 'active')
+                ->where(function ($q) use ($allianceId): void {
+                    $q->where('alliance_1_id', $allianceId)
+                        ->orWhere('alliance_2_id', $allianceId);
+                });
+            if ($type !== null) {
+                $query->where('type', $type);
+            }
+            $allyIds = [];
+            foreach ($query->get(['alliance_1_id', 'alliance_2_id']) as $pact) {
+                $allyIds[] = ((int) $pact->alliance_1_id === $allianceId)
+                    ? (int) $pact->alliance_2_id
+                    : (int) $pact->alliance_1_id;
+            }
+            self::$pactAllianceIdsCache[$cacheKey] = array_values(array_unique($allyIds));
+        }
+
+        return self::$pactAllianceIdsCache[$cacheKey];
+    }
+
+    /**
+     * Return alliance IDs protected from raids/espionage (active NAP or Defense pact).
+     *
+     * @return array<int, int>
+     */
+    public function getProtectedAllianceIds(int $allianceId): array
+    {
+        return $this->getPactAllianceIds($allianceId, null);
     }
 
     private BotAiFfiService $botAiFfiService;
@@ -265,6 +316,7 @@ class BotCombatService
             ->get();
 
         $enemyAllianceIds = $botAllianceId !== null ? $this->getEnemyAllianceIds((int) $botAllianceId) : [];
+        $protectedAllianceIds = $botAllianceId !== null ? $this->getProtectedAllianceIds((int) $botAllianceId) : [];
 
         $targets = [];
 
@@ -301,9 +353,11 @@ class BotCombatService
                 continue;
             }
 
-            // Alliance check (don't spy or attack alliance members)
-            if ($botAllianceId !== null && $targetUser->alliance_id !== null && $botAllianceId === $targetUser->alliance_id) {
-                continue;
+            // Alliance check (don't spy or attack alliance members or NAP/Defense pact allies)
+            if ($botAllianceId !== null && $targetUser->alliance_id !== null) {
+                if ($botAllianceId === $targetUser->alliance_id || in_array((int) $targetUser->alliance_id, $protectedAllianceIds, true)) {
+                    continue;
+                }
             }
 
             // Inactive player check (last activity older than 7 days)
@@ -349,10 +403,13 @@ class BotCombatService
             ];
         }
 
-        // Sort by inactive first, then distance ascending
+        // Sort by inactive first, then active war targets, then distance ascending
         usort($targets, function ($a, $b) {
             if ($a['is_inactive'] !== $b['is_inactive']) {
                 return $a['is_inactive'] ? -1 : 1;
+            }
+            if ($a['is_war_target'] !== $b['is_war_target']) {
+                return $a['is_war_target'] ? -1 : 1;
             }
             return $a['distance'] <=> $b['distance'];
         });
@@ -798,8 +855,10 @@ class BotCombatService
                 if ($this->settingsService->botProtectAdmins() && ($targetUser->hasRole('admin') || $targetUser->username === 'Legor')) {
                     continue;
                 }
-                if ($botAllianceId !== null && $targetUser->alliance_id !== null && $targetUser->alliance_id === $botAllianceId) {
-                    continue;
+                if ($botAllianceId !== null && $targetUser->alliance_id !== null) {
+                    if ($targetUser->alliance_id === $botAllianceId || in_array((int) $targetUser->alliance_id, $this->getProtectedAllianceIds((int) $botAllianceId), true)) {
+                        continue;
+                    }
                 }
                 // Newbie protection check: do not raid protected newbies
                 if ($targetPlanet->getPlayer() !== null && $targetPlanet->getPlayer()->isNewbie($player)) {
@@ -944,7 +1003,10 @@ class BotCombatService
                 && in_array((int) $targetUser->alliance_id, $this->getEnemyAllianceIds((int) $botAllianceId), true);
 
             if ($isWarTarget) {
-                $safetyMultiplier *= 1.5; // War focus priority bonus
+                $botAllianceClass = $botAllianceId !== null ? Alliance::where('id', (int) $botAllianceId)->value('alliance_class') : null;
+                $isWarrior = $botAllianceClass === AllianceClass::WARRIOR
+                    || (is_numeric($botAllianceClass) && (int) $botAllianceClass === AllianceClass::WARRIOR->value);
+                $safetyMultiplier *= $isWarrior ? 1.8 : 1.5; // War focus priority bonus (boosted for WARRIOR class)
             }
 
             $distance = $this->fleetMissionService->calculateFleetMissionDistance($planet, $targetCoord);

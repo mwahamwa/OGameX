@@ -79,10 +79,12 @@ class BotAcsDefendService
             return;
         }
 
-        // Collect ally and buddy user IDs
+        // Collect ally, defense-pact ally, and buddy user IDs
         $allyIds = [];
         if ($botUser->alliance_id !== null) {
-            $allyIds = User::where('alliance_id', $botUser->alliance_id)
+            $defensePactAllianceIds = resolve(BotCombatService::class)->getPactAllianceIds((int) $botUser->alliance_id, 'defense');
+            $protectedAllianceIds = array_values(array_unique(array_merge([(int) $botUser->alliance_id], $defensePactAllianceIds)));
+            $allyIds = User::whereIn('alliance_id', $protectedAllianceIds)
                 ->where('id', '!=', $botUser->id)
                 ->pluck('id')
                 ->all();

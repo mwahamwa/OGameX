@@ -5,8 +5,10 @@ namespace Modules\Bots\Services;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use OGame\Enums\AllianceClass;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\GameObjects\Models\Units\UnitCollection;
+use OGame\Models\Alliance;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\EspionageReport;
 use OGame\Models\FleetMission;
@@ -269,11 +271,17 @@ class BotAcsService
         }
 
         $initiatorAllianceId = $initiator->getUser()->alliance_id;
+        $enemyAllianceIds = $initiatorAllianceId !== null ? $this->botCombatService->getEnemyAllianceIds((int) $initiatorAllianceId) : [];
+        $protectedAllianceIds = $initiatorAllianceId !== null ? $this->botCombatService->getProtectedAllianceIds((int) $initiatorAllianceId) : [];
+        $initiatorClassRaw = $initiatorAllianceId !== null ? Alliance::where('id', (int) $initiatorAllianceId)->value('alliance_class') : null;
+        $isWarriorAlliance = $initiatorClassRaw === AllianceClass::WARRIOR
+            || (is_numeric($initiatorClassRaw) && (int) $initiatorClassRaw === AllianceClass::WARRIOR->value);
         $bestTarget = null;
         $highestScore = -1.0;
 
         foreach ($latestReports as $report) {
-            // Skip allies and admins
+            $isWarTarget = false;
+            // Skip allies, NAP/Defense pact allies, and admins
             if ($report->planet_user_id !== null) {
                 $targetUser = User::find($report->planet_user_id);
                 if ($targetUser !== null) {
@@ -281,8 +289,11 @@ class BotAcsService
                     if ($this->settingsService->botProtectAdmins() && $targetUser->hasRole('admin')) {
                         continue;
                     }
-                    if ($initiatorAllianceId !== null && $targetUser->alliance_id !== null && $targetUser->alliance_id === $initiatorAllianceId) {
-                        continue;
+                    if ($initiatorAllianceId !== null && $targetUser->alliance_id !== null) {
+                        if ($targetUser->alliance_id === $initiatorAllianceId || in_array((int) $targetUser->alliance_id, $protectedAllianceIds, true)) {
+                            continue;
+                        }
+                        $isWarTarget = in_array((int) $targetUser->alliance_id, $enemyAllianceIds, true);
                     }
                 }
             }
@@ -329,7 +340,10 @@ class BotAcsService
 
             $targetCoord = new Coordinate($report->planet_galaxy, $report->planet_system, $report->planet_position);
             $distance = $this->fleetMissionService->calculateFleetMissionDistance($planet, $targetCoord);
-            $score = (float)($totalLoot / max(1, $distance / 100));
+            $score = (float) ($totalLoot / max(1, $distance / 100));
+            if ($isWarTarget) {
+                $score *= $isWarriorAlliance ? 2.5 : 2.0; // Prioritize active war enemies in ACS strikes
+            }
 
             if ($score > $highestScore) {
                 $highestScore = $score;
@@ -529,9 +543,11 @@ class BotAcsService
             return;
         }
 
-        // Fetch all bots in the same alliance (excluding initiator)
+        // Fetch all bots in the same alliance OR linked via an active defense pact (excluding initiator)
+        $defenseAllyAllianceIds = $this->botCombatService->getPactAllianceIds((int) $initiatorUser->alliance_id, 'defense');
+        $inviteAllianceIds = array_values(array_unique(array_merge([(int) $initiatorUser->alliance_id], $defenseAllyAllianceIds)));
         $allyBots = User::where('is_bot', true)
-            ->where('alliance_id', $initiatorUser->alliance_id)
+            ->whereIn('alliance_id', $inviteAllianceIds)
             ->where('id', '!=', $initiatorUser->id)
             ->get();
 
