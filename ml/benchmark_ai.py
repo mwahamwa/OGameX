@@ -661,7 +661,7 @@ def eval_orion_probes(onnx_predict, n_planets: int = 24, horizon: int = 48, seed
 
 
 def eval_war_probes(onnx_predict, n_pairs: int = 12) -> dict[str, Any]:
-    """Compare WARRIOR-at-war vs TRADER-at-peace paired planets (policy shift & zero illegal leaks)."""
+    """Compare WARRIOR-at-war vs TRADER-at-peace paired planets when building queue is busy (fleet vs defense vs save)."""
     war_combat_prob: list[float] = []
     peace_combat_prob: list[float] = []
     combat_idx = [30, 31, 32, 33, 34, 35, 36]
@@ -676,6 +676,9 @@ def eval_war_probes(onnx_predict, n_pairs: int = 12) -> dict[str, Any]:
             techs={"astrophysics": 10, "combustion_drive": 8, "impulse_drive": 6, "hyperspace_drive": 5, "energy_technology": 12, "weapon_technology": 10, "shielding_technology": 10, "armor_technology": 10, "plasma_technology": 8},
             solar_satellites=120,
             max_fields=240,
+            planet_count=6,
+            cargos=80,
+            building_queue_fill=2,
             ias_lvl=2,
         )
         st_war = SimPlanetState(**common, in_active_war=True, alliance_class=1)
@@ -1157,7 +1160,8 @@ def main() -> int:
             return 1
 
         ok, reason = is_candidate_better(cand, base)
-        print(f"=== Tournoi OGame V11 ({args.episodes} empires x {args.horizon}h) — Ancien vs Nouveau ===")
+        ver_tag = "V12" if int(cand.get("action_dim", 55)) >= 57 else "V11"
+        print(f"=== Tournoi OGame {ver_tag} ({args.episodes} empires x {args.horizon}h) — Ancien vs Nouveau ===")
         _print_french_scoreboard("Référence Math ROI", cand["roi_reference"])
         _print_french_scoreboard("Ancien modèle (Base)", base["masked"], base["raw"]["valid_action_pct"])
         _print_french_scoreboard("Nouveau modèle (Cand)", cand["masked"], cand["raw"]["valid_action_pct"])
@@ -1169,6 +1173,17 @@ def main() -> int:
             f"  Probes Formes de vie(24) : spam pop={cand['lifeform_probes']['pop_spam_violations']} "
             f"| adoption FV={cand['lifeform_probes']['lf_adoption_pct']}% | bonus prod=+{cand['lifeform_probes']['mean_lf_bonus_gain']:.3f}"
         )
+        if "orion_probes" in cand:
+            print(
+                f"  Probes Orion (24)        : IAS interdits={cand['orion_probes']['unsafe_ias_violations']} "
+                f"| adoption Orion={cand['orion_probes']['orion_adoption_pct']}%"
+            )
+        if "war_probes" in cand:
+            print(
+                f"  Probes Guerre/Paix (12)  : flotte WARRIOR guerre={cand['war_probes']['warrior_war_combat_prob']:.3f} "
+                f"| TRADER paix={cand['war_probes']['trader_peace_combat_prob']:.3f} "
+                f"| delta={cand['war_probes']['war_minus_peace_delta']:+.3f}"
+            )
         print(
             f"  Parité Python <-> Rust   : checked={cand['rust_ffi_parity']['checked']} "
             f"| passed={cand['rust_ffi_parity']['passed']} | max_diff={cand['rust_ffi_parity']['max_abs_diff']}"
@@ -1190,12 +1205,17 @@ def main() -> int:
         print(json.dumps(cand))
         return 0
 
-    print(f"=== Tournoi OGame V11 ({cand['episodes']} empires x {args.horizon}h) — Bot AI v11 ===")
+    ver_tag = "V12" if int(cand.get("action_dim", 55)) >= 57 else "V11"
+    print(f"=== Tournoi OGame {ver_tag} ({cand['episodes']} empires x {args.horizon}h) — Bot AI {ver_tag.lower()} ===")
     _print_french_scoreboard("Référence Math ROI", cand["roi_reference"])
     _print_french_scoreboard("IA non entraînée", cand["untrained"])
-    _print_french_scoreboard("IA v11 (jeu réel)", cand["masked"], cand["raw"]["valid_action_pct"])
+    _print_french_scoreboard(f"IA {ver_tag.lower()} (jeu réel)", cand["masked"], cand["raw"]["valid_action_pct"])
     print(f"  Probes Lunes (24)        : {cand['moon_probes']}")
     print(f"  Probes Formes de vie(24) : {cand['lifeform_probes']}")
+    if "orion_probes" in cand:
+        print(f"  Probes Orion (24)        : {cand['orion_probes']}")
+    if "war_probes" in cand:
+        print(f"  Probes Guerre/Paix (12)  : {cand['war_probes']}")
     print(f"  Parité Python <-> Rust   : {cand['rust_ffi_parity']}")
     print(f"Combat FFI ({cand['combat_samples']} batailles) : corr={cand['raid_corr']:.4f} mse={cand['raid_mse']:.4f} | probes={cand['raid_probes']}")
     for pname, pm in cand["profiles"].items():
