@@ -401,6 +401,44 @@ class TestBotAiSchemaParity(unittest.TestCase):
         vm = vec.valid_action_mask().cpu()
         self.assertFalse(bool(vm[0, 47].item()), "VecEnv valid_action_mask[47] must match CPU save_overflow_guard")
 
+    def test_lot1_storage_level_cap_cpu_gpu_parity(self) -> None:
+        import torch
+        from ogame_sim import SimPlanetState, compute_action_signals
+        from ogame_vec_env import TorchOGameVecEnv
+
+        # Late-game planet (econ_lvl = 40.0 -> cap 22) with metal_store = 15 MUST allow upgrading metal_store (idx 5)
+        st_late = SimPlanetState(
+            profile=0,
+            sub_type=1,
+            metal=120_000_000.0,
+            crystal=120_000_000.0,
+            deut=50_000_000.0,
+            levels=[44, 38, 38, 0, 18, 15, 15, 15, 10, 12, 14, 7, 5],
+            max_fields=280,
+        )
+        leg_cpu, _ = compute_action_signals(st_late)
+        self.assertEqual(leg_cpu[5], 1.0, "CPU must allow metal_store upgrade beyond lvl 15 at econ_lvl=40")
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        vec = TorchOGameVecEnv.from_sim_states([st_late], device=device)
+        vm = vec.valid_action_mask().cpu()
+        self.assertTrue(bool(vm[0, 5].item()), "VecEnv must allow metal_store upgrade beyond lvl 15 at econ_lvl=40")
+
+        # Ultra-late capped planet (econ_lvl = 40.0 -> cap 22) with metal_store = 22 MUST block idx 5
+        st_capped = SimPlanetState(
+            profile=0,
+            sub_type=1,
+            metal=9_000_000_000.0,
+            crystal=5_000_000_000.0,
+            deut=1_000_000_000.0,
+            levels=[44, 38, 38, 0, 18, 22, 15, 15, 10, 12, 14, 7, 5],
+            max_fields=280,
+        )
+        leg_cap, _ = compute_action_signals(st_capped)
+        self.assertEqual(leg_cap[5], 0.0, "CPU must block metal_store upgrade at econ_lvl=40 cap (22)")
+        vec_cap = TorchOGameVecEnv.from_sim_states([st_capped], device=device)
+        self.assertFalse(bool(vec_cap.valid_action_mask().cpu()[0, 5].item()))
+
 
 if __name__ == "__main__":
     unittest.main()

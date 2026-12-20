@@ -2764,4 +2764,51 @@ class BotAiFfiTest extends IsolatedAccountTestCase
             @rmdir($tmpDir);
         }
     }
+
+    public function test_lot1_storage_level_cap_unlocks_late_game_stores(): void
+    {
+        $this->assertSame(11, BotAiFfiService::getStorageLevelCap(10.0));
+        $this->assertSame(14, BotAiFfiService::getStorageLevelCap(20.0));
+        $this->assertSame(18, BotAiFfiService::getStorageLevelCap(28.0));
+        $this->assertSame(22, BotAiFfiService::getStorageLevelCap(38.0));
+        $this->assertSame(26, BotAiFfiService::getStorageLevelCap(46.0));
+
+        $service = resolve(BotAiFfiService::class);
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 44, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 38, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 38, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 15, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_store')->id, 15, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 15, true);
+        Planet::where('id', $planet->getPlanetId())->update([
+            'field_max' => 280,
+            'metal' => 120000000,
+            'crystal' => 120000000,
+            'deuterium' => 50000000,
+        ]);
+        $planet->reloadPlanet();
+        $planet->updateResourceStorageStats(true);
+        $planet->updateResourceProductionStats(true);
+
+        BotAiFfiService::clearCache();
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'bot_late_storage',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: [],
+            characterClass: 0,
+            subType: BotTurnService::SUBTYPE_BALANCED,
+        );
+
+        $signals = $service->computeActionSignals($context);
+        $this->assertSame(1.0, $signals['legal'][5], 'Late-game planet (econLvl=40) must allow upgrading metal_store beyond lvl 15.');
+        $this->assertSame(1.0, $signals['legal'][6], 'Late-game planet (econLvl=40) must allow upgrading crystal_store beyond lvl 15.');
+    }
 }

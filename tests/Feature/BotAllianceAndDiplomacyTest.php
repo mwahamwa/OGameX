@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Date;
 use Modules\Bots\Services\BotAllianceService;
 use Modules\Bots\Services\BotCombatService;
 use Modules\Bots\Services\BotTurnService;
+use OGame\Enums\AllianceClass;
 use OGame\Models\Alliance;
 use OGame\Models\AllianceApplication;
 use OGame\Models\AllianceJumpBeacon;
@@ -65,6 +66,7 @@ class BotAllianceAndDiplomacyTest extends IsolatedAccountTestCase
         $this->assertNotNull($alliance, 'Faction alliance MINE should have been created by bot');
         $this->assertEquals($this->currentUserId, $alliance->founder_user_id);
         $this->assertTrue((bool)$alliance->is_open);
+        $this->assertSame(AllianceClass::TRADER, $alliance->alliance_class);
 
         $user->refresh();
         $this->assertEquals($alliance->id, $user->alliance_id);
@@ -232,5 +234,30 @@ class BotAllianceAndDiplomacyTest extends IsolatedAccountTestCase
         $botUser->refresh();
         $this->assertNotNull($botUser->alliance_id);
         $this->assertNotSame($humanAlliance->id, $botUser->alliance_id);
+    }
+
+    public function testBotFounderRetroactivelyClaimsFreeAllianceClassWhenNone(): void
+    {
+        $botAllianceService = resolve(BotAllianceService::class);
+        $tag = 'R' . rand(100, 999);
+        Alliance::where('alliance_tag', $tag)->delete();
+
+        $alliance = Alliance::create([
+            'alliance_tag' => $tag,
+            'alliance_name' => 'Raider Alliance ' . $tag,
+            'founder_user_id' => $this->currentUserId,
+            'alliance_class' => AllianceClass::NONE,
+            'is_open' => true,
+        ]);
+
+        $player = $this->player();
+        $user = $player->getUser();
+        $user->alliance_id = $alliance->id;
+        $user->save();
+
+        $botAllianceService->processBotAlliance($player, BotTurnService::PROFILE_RAIDER);
+
+        $alliance->refresh();
+        $this->assertSame(AllianceClass::WARRIOR, $alliance->alliance_class);
     }
 }

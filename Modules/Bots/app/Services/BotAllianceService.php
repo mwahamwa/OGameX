@@ -4,6 +4,7 @@ namespace Modules\Bots\Services;
 
 use Exception;
 use Illuminate\Support\Facades\Log;
+use OGame\Enums\AllianceClass;
 use OGame\Models\Alliance;
 use OGame\Models\AllianceApplication;
 use OGame\Models\AllianceMember;
@@ -98,6 +99,19 @@ class BotAllianceService
             $alliance = Alliance::find((int) $user->alliance_id);
             if ($alliance === null) {
                 return;
+            }
+
+            // 1b. Retroactively claim the free first alliance class for bot-founded alliances still at NONE
+            if (
+                $alliance->founder_user_id === $user->id
+                && in_array($alliance->alliance_class, [null, AllianceClass::NONE, 0], true)
+            ) {
+                $chosenClass = self::resolveAllianceClass($alliance->alliance_tag, $profile);
+                $alliance->alliance_class = $chosenClass;
+                $alliance->save();
+                if ($logger) {
+                    $logger("   🏛️ [Alliance] Classe d'alliance gratuite choisie pour [{$alliance->alliance_tag}] : {$chosenClass->getName()}.");
+                }
             }
 
             // 2. If the bot is a member or founder, review pending applications
@@ -262,12 +276,14 @@ class BotAllianceService
 
             $alliance->external_text = $template['description'];
             $alliance->is_open = true;
+            $chosenClass = self::resolveAllianceClass($template['tag'], $profile);
+            $alliance->alliance_class = $chosenClass;
             $alliance->save();
 
             $player->getUser()->alliance_id = $alliance->id;
 
             if ($logger) {
-                $logger("   👑 [Alliance] Fondation de [{$template['tag']}] {$template['name']} par {$player->getUsername()} (Spécialité : {$profile}) !");
+                $logger("   👑 [Alliance] Fondation de [{$template['tag']}] {$template['name']} ({$chosenClass->getName()}) par {$player->getUsername()} (Spécialité : {$profile}) !");
             }
         } catch (Exception $e) {
             $this->logJson('BOT_ALLIANCE_CREATE_FAILED', ['alliance_tag' => $template['tag']], $e);
@@ -389,6 +405,32 @@ class BotAllianceService
                 }
             }
         }
+    }
+
+    /**
+     * Resolve the default free alliance class for a bot-founded alliance by faction tag then founder profile.
+     */
+    public static function resolveAllianceClass(string $allianceTag, string $founderProfile): AllianceClass
+    {
+        return match (strtoupper($allianceTag)) {
+            'RAID' => AllianceClass::WARRIOR,
+            'MINE', 'FED' => AllianceClass::TRADER,
+            'SCI' => AllianceClass::RESEARCHER,
+            default => self::resolveAllianceClassForProfile($founderProfile),
+        };
+    }
+
+    /**
+     * Map a bot archetype profile to its matching OGame alliance class.
+     */
+    public static function resolveAllianceClassForProfile(string $profile): AllianceClass
+    {
+        return match (strtoupper($profile)) {
+            BotTurnService::PROFILE_RAIDER => AllianceClass::WARRIOR,
+            BotTurnService::PROFILE_MINER => AllianceClass::TRADER,
+            BotTurnService::PROFILE_SCIENTIST => AllianceClass::RESEARCHER,
+            default => AllianceClass::TRADER,
+        };
     }
 
     /**

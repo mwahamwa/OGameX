@@ -2658,23 +2658,30 @@ class BotTurnService
         PlanetService $planetService,
         callable|null $logger = null
     ): bool {
+        $metalMineLvl = $planetService->getObjectLevel('metal_mine');
+        $crystalMineLvl = $planetService->getObjectLevel('crystal_mine');
+        $deutMineLvl = $planetService->getObjectLevel('deuterium_synthesizer');
+        $nextMetalMineMetal = $metalMineLvl > 0 ? (60.0 * pow(1.5, $metalMineLvl)) : 0.0;
+        $nextCrystalMineCrystal = $crystalMineLvl > 0 ? (24.0 * pow(1.6, $crystalMineLvl)) : 0.0;
+        $nextDeutMineDeut = $deutMineLvl > 0 ? (225.0 * pow(1.5, $deutMineLvl)) : 0.0;
+
         $candidates = [
             [
                 'name' => 'metal_store',
                 'floor' => 12,
-                'amount' => (float) $planetService->metal()->get(),
+                'amount' => max((float) $planetService->metal()->get(), $nextMetalMineMetal),
                 'level' => $planetService->getObjectLevel('metal_store'),
             ],
             [
                 'name' => 'crystal_store',
                 'floor' => 11,
-                'amount' => (float) $planetService->crystal()->get(),
+                'amount' => max((float) $planetService->crystal()->get(), $nextCrystalMineCrystal),
                 'level' => $planetService->getObjectLevel('crystal_store'),
             ],
             [
                 'name' => 'deuterium_store',
                 'floor' => 10,
-                'amount' => (float) $planetService->deuterium()->get(),
+                'amount' => max((float) $planetService->deuterium()->get(), $nextDeutMineDeut),
                 'level' => $planetService->getObjectLevel('deuterium_store'),
             ],
         ];

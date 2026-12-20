@@ -2499,7 +2499,7 @@ class BotAiFfiService
                 'crystal_store' => $crystalRatio,
                 default => $deutRatio,
             };
-            $storageCap = $econLvl >= 26.0 ? 15 : ($econLvl >= 18.0 ? 13 : 11);
+            $storageCap = self::getStorageLevelCap($econLvl);
             if ($curLvl >= $storageCap) {
                 return false;
             }
@@ -2520,6 +2520,21 @@ class BotAiFfiService
         }
 
         return $this->areRequirementsMetFast($machineName, $planetModel, $context, $planet);
+    }
+
+    /**
+     * Tiered storage level ceiling matched 1:1 with ml/ogame_sim.py and ml/ogame_vec_env.py.
+     * Unlocks late-game mines (lvl 40-52) instead of deadlocking at store lvl 15 (110.9M).
+     */
+    public static function getStorageLevelCap(float $econLvl): int
+    {
+        return match (true) {
+            $econLvl >= 42.0 => 26,
+            $econLvl >= 34.0 => 22,
+            $econLvl >= 26.0 => 18,
+            $econLvl >= 18.0 => 14,
+            default => 11,
+        };
     }
 
     /**

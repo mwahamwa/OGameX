@@ -842,7 +842,15 @@ class TorchOGameVecEnv:
         req[:, 3] = non_moon & fields_ok_planet & bqueue_ok & (~solar_blocked)
         req[:, 4] = non_moon & fields_ok_planet & bqueue_ok & (d_mine >= 5) & (e_tech >= 3)
 
-        storage_cap_lvl = torch.where(econ_lvl >= 26.0, 15, torch.where(econ_lvl >= 18.0, 13, 11))
+        storage_cap_lvl = torch.where(
+            econ_lvl >= 42.0,
+            26,
+            torch.where(
+                econ_lvl >= 34.0,
+                22,
+                torch.where(econ_lvl >= 26.0, 18, torch.where(econ_lvl >= 18.0, 14, 11)),
+            ),
+        )
         for st_idx, res_vec, cap_vec in ((5, self.metal, m_cap), (6, self.crystal, c_cap), (7, self.deut, d_cap)):
             st_lvl = self.levels[:, st_idx]
             st_ratio = res_vec / cap_vec

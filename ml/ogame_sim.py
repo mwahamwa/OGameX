@@ -678,7 +678,16 @@ def _is_action_prereq_ok(state: SimPlanetState, action_idx: int) -> bool:
                 return False
         elif action_idx in (5, 6, 7):
             cur_lvl = state.levels[action_idx]
-            storage_cap = 15 if econ_lvl >= 26.0 else (13 if econ_lvl >= 18.0 else 11)
+            if econ_lvl >= 42.0:
+                storage_cap = 26
+            elif econ_lvl >= 34.0:
+                storage_cap = 22
+            elif econ_lvl >= 26.0:
+                storage_cap = 18
+            elif econ_lvl >= 18.0:
+                storage_cap = 14
+            else:
+                storage_cap = 11
             if cur_lvl >= storage_cap:
                 return False
             res_amt = state.metal if action_idx == 5 else (state.crystal if action_idx == 6 else state.deut)
