@@ -1607,6 +1607,11 @@ class TorchOGameVecEnv:
         phalanx_mult = 1.0 + 0.08 * self.sensor_phalanx.clamp(max=10).float()
         war_mult = torch.where(self.in_active_war, 1.25, 1.0)
         warrior_mult = torch.where((self.alliance_class == 1) & self.in_active_war, 1.10, 1.0)
+        war_cap_mult = torch.where(
+            self.in_active_war,
+            torch.where(self.alliance_class == 1, 1.35 * 1.15, 1.35),
+            1.0,
+        )
         raid_rate = (
             torch.where(self.profile == 1, 2.8, torch.where(self.sub_type == 2, 1.5, 0.55))
             * combat_mult
@@ -1616,7 +1621,7 @@ class TorchOGameVecEnv:
             * warrior_mult
         )
         raid_active = (~self.is_moon) & (prev_energy >= 0.0) & (raid_power > 0.0) & (prev_deut >= 500.0)
-        max_raid_cap = (prev_prod * 1.6).clamp(min=50_000.0)
+        max_raid_cap = (prev_prod * 1.6 * war_cap_mult).clamp(min=50_000.0)
         raid_income = torch.where(raid_active, torch.minimum(max_raid_cap, raid_power * raid_rate * SIM_DT_H), 0.0)
         raid_fuel = torch.where(raid_active, torch.minimum(self.deut * 0.04, raid_income * 0.004), 0.0)
         raid_income_eq = raid_income * 1.75

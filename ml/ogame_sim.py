@@ -1460,9 +1460,10 @@ def step_planet(
     phalanx_mult = 1.0 + 0.08 * min(10, state.sensor_phalanx)
     war_mult = 1.25 if state.in_active_war else 1.0
     warrior_mult = 1.10 if (state.alliance_class == 1 and state.in_active_war) else 1.0
+    war_cap_mult = (1.35 * (1.15 if state.alliance_class == 1 else 1.0)) if state.in_active_war else 1.0
     raid_rate = (2.8 if state.profile == 1 else (1.5 if state.sub_type == 2 else 0.55)) * combat_mult * (1.0 + lf_ce) * phalanx_mult * war_mult * warrior_mult
     raid_active = (not state.is_moon) and prev_energy >= 0.0 and raid_power > 0.0 and prev_deut >= 500.0
-    max_raid_cap = max(50_000.0, prev_prod * 1.6)
+    max_raid_cap = max(50_000.0, prev_prod * 1.6 * war_cap_mult)
     raid_income = min(max_raid_cap, raid_power * raid_rate * SIM_DT_H) if raid_active else 0.0
     raid_fuel = min(state.deut * 0.04, raid_income * 0.004) if raid_active else 0.0
     raid_income_eq = raid_income * 1.75

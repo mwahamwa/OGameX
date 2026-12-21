@@ -796,23 +796,26 @@ def _eval_gate_slice_score(
     candidate_state: dict[str, torch.Tensor],
     raid_prefixes: tuple[str, ...],
     device: torch.device,
-    episodes: int = 108,
+    episodes: int = 216,
     seed: int = VAL_SLICE_SEED,
     horizon: int = 168,
 ) -> float:
-    """Evaluate a macro state on an internal 7-day validation slice strictly disjoint from final Gate (seed=99901)."""
+    """Evaluate a macro state across two disjoint internal 7-day slices (strictly disjoint from Gate seed=99901)."""
     from benchmark_ai import build_gate_states
 
-    gate_states = build_gate_states(episodes=episodes, seed=seed)
-    return _eval_gate_vec_score(
-        model,
-        candidate_state,
-        raid_prefixes,
-        gate_states,
-        device,
-        horizon=horizon,
-        seed=seed,
-    )
+    scores = [
+        _eval_gate_vec_score(
+            model,
+            candidate_state,
+            raid_prefixes,
+            build_gate_states(episodes=episodes, seed=s),
+            device,
+            horizon=horizon,
+            seed=s,
+        )
+        for s in (seed, seed + 1009)
+    ]
+    return sum(scores) / len(scores)
 
 
 def warmup_critic(
@@ -1327,7 +1330,7 @@ def train_and_export(args: argparse.Namespace) -> None:
         for k, v in model.state_dict().items()
         if k.startswith(raid_prefixes)
     }
-    gate_eps = 108 if rl_episodes_pass >= 10 else 36
+    gate_eps = 216 if rl_episodes_pass >= 10 else 36
     if raid_warm_started and not warm_started:
         init_raid_mse = eval_raid_mse(model, raid_val, device)
         best_raid_mse = init_raid_mse
