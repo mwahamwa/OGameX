@@ -359,9 +359,12 @@ class AdminAutopilotService
         }
 
         // 2. Uncapped balanced Bunker ratio: pick the most under-represented affordable defense unit
-        $rlBase = max(100, $planet->getObjectAmount('rocket_launcher'));
+        //    with a safe per-batch cap (50,000/turn) so ultra-wealthy worlds build mixed defenses cleanly
+        //    without overflowing int32 or dumping 50% of metal into a single unit stack.
+        $rlCurrent = $planet->getObjectAmount('rocket_launcher');
+        $rlBase = max(100, $rlCurrent);
         $bestUnit = null;
-        $bestDeficitRatio = 0.0;
+        $bestDeficitRatio = -INF;
         $bestQty = 0;
 
         foreach (self::BUNKER_RATIO as $unitName => $ratioPerTenRl) {
@@ -384,14 +387,18 @@ class AdminAutopilotService
             $current = $planet->getObjectAmount($unitName);
             $target = max(1.0, ($rlBase / 10.0) * $ratioPerTenRl);
             $deficitRatio = ($target - $current) / $target;
-            if ($unitName === 'rocket_launcher' && $bestUnit === null) {
-                $deficitRatio = max($deficitRatio, 0.01);
-            }
 
-            if ($deficitRatio > $bestDeficitRatio || ($bestUnit === null && $maxAff > 0)) {
+            if ($deficitRatio > $bestDeficitRatio) {
                 $bestDeficitRatio = $deficitRatio;
                 $bestUnit = $unitObj;
-                $bestQty = min($maxAff, max(1, (int) ceil($maxAff * 0.50)));
+                $perBatchCap = match ($unitName) {
+                    'plasma_turret' => 1000,
+                    'gauss_cannon', 'ion_cannon' => 2500,
+                    'heavy_laser' => 10000,
+                    'light_laser' => 25000,
+                    default => 50000,
+                };
+                $bestQty = min($maxAff, $perBatchCap, max(1, (int) ceil($maxAff * 0.25)));
             }
         }
 
