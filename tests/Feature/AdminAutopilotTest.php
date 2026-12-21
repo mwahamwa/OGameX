@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Modules\Bots\Services\AdminAutopilotService;
 use Modules\Bots\Services\BotAction;
+use Modules\Bots\Services\BotPlanetNamer;
 use OGame\Models\PlanetActiveItem;
 use OGame\Models\Resources;
 use OGame\Models\User;
@@ -180,6 +181,30 @@ class AdminAutopilotTest extends IsolatedAccountTestCase
         $this->assertDatabaseMissing('messages', ['id' => $oldExpeId]);
         $this->assertDatabaseHas('messages', ['id' => $recentFleetId]);
         $this->assertDatabaseHas('messages', ['id' => $oldAlertId]);
+    }
+
+    public function testPlanetNamerRenamesOnlyGenericPlanetsUniquelyAndSafely(): void
+    {
+        $namer = resolve(BotPlanetNamer::class);
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+        $second = $this->secondPlanetService;
+        $this->assertNotNull($second);
+
+        $this->planetService->setPlanetName('Planète mère', true);
+        $second->setPlanetName('MonBastionPerso', true);
+
+        $renamed = $namer->renameGenericPlanets($player);
+        $this->assertSame(1, $renamed);
+
+        $this->planetService->reloadPlanet();
+        $second->reloadPlanet();
+        $this->assertFalse($namer->isGenericName($this->planetService->getPlanetName()));
+        $this->assertTrue($this->planetService->isValidPlanetName($this->planetService->getPlanetName()));
+        $this->assertSame('MonBastionPerso', $second->getPlanetName());
+
+        // Second pass must be a clean no-op
+        $this->assertSame(0, $namer->renameGenericPlanets($player));
     }
 
     public function testAutopilotToggleSettingPersistsCleanly(): void

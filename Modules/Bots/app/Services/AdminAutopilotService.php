@@ -92,6 +92,7 @@ class AdminAutopilotService
         private BotCombatService $botCombatService,
         private BotFleetsaveService $botFleetsaveService,
         private BotColonizationService $botColonizationService,
+        private BotPlanetNamer $botPlanetNamer,
         private UnitQueueService $unitQueueService,
         private ObjectService $objectService,
         private ItemService $itemService,
@@ -384,6 +385,9 @@ class AdminAutopilotService
                     $logger("   [AUTOPILOT DRY-RUN] colonization -> [{$target->asString()}] ({$cur}/{$max})");
                 }
             }
+
+            // Rename any planets still carrying generic default names ("Planète mère", "Colonie", etc.)
+            $this->botPlanetNamer->renameGenericPlanets($playerService, $logger, $dryRun);
 
             // PASS 2 (leftover surplus ONLY): Balanced uncapped Bunker defense across all colonies
             // that are NOT saving for a building or research (unless storages are saturated >= 95%).

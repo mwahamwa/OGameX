@@ -1242,6 +1242,12 @@ class BotTurnService
             }
 
             try {
+                resolve(BotPlanetNamer::class)->renameGenericPlanets($playerService, $logger);
+            } catch (Throwable $e) {
+                $this->logJson('PLANET_RENAME_ERROR', ['bot' => $bot->username, 'profile' => $profile], $e);
+            }
+
+            try {
                 $colonizePriority = $isAutonomousAi ? (float) ($lastStrategy['colonize_priority'] ?? 0.5) : 1.0;
                 if (!$isAutonomousAi || $colonizePriority >= 0.25) {
                     $this->botColonizationService->processColonization($playerService, $profile, $logger);
