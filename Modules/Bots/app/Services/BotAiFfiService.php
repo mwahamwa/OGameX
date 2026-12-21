@@ -417,6 +417,9 @@ class BotAiFfiService
 
     private static string|null $lastPlanetSnapshotKey = null;
 
+    /** @var array<int, true> */
+    private static array $botHasRealStrategy = [];
+
     public static function preloadOrionAndAllianceForPlayer(PlayerService $player): void
     {
         $userId = $player->getId();
@@ -487,6 +490,7 @@ class BotAiFfiService
         self::$orionWarTelemetryCache = [];
         self::$lastPlanetSnapshot = null;
         self::$lastPlanetSnapshotKey = null;
+        self::$botHasRealStrategy = [];
         self::$lastStrategy = [
             'expedition_appetite' => 0.5,
             'merchant_urgency' => 0.5,
@@ -1934,6 +1938,43 @@ class BotAiFfiService
         }
 
         $isRaidQuery = $this->isRaidContextQuery($raidContext);
+        if (!$isRaidQuery && ($context->planetService->isMoon() || isset(self::$botHasRealStrategy[$context->botId]))) {
+            $fastStartNs = hrtime(true);
+            $fastState = $this->evaluatePlanetActionState($context, (float) (self::$lastStrategy['fleet_aggression'] ?? 0.5));
+            $legalCount = 0;
+            $onlyLegalIdx = -1;
+            foreach ($fastState['legal'] as $bIdx => $isLegal) {
+                if ($isLegal >= 0.5) {
+                    $legalCount++;
+                    $onlyLegalIdx = (int) $bIdx;
+                    if ($legalCount > 1) {
+                        break;
+                    }
+                }
+            }
+            if ($legalCount === 1 && $onlyLegalIdx >= 0 && $onlyLegalIdx < self::MACRO_ACTION_DIM) {
+                $macroLogits = array_fill(0, self::MACRO_ACTION_DIM, -1000.0);
+                $macroProbs = array_fill(0, self::MACRO_ACTION_DIM, 0.0);
+                $macroLogits[$onlyLegalIdx] = 20.0;
+                $macroProbs[$onlyLegalIdx] = 1.0;
+                $fastLatUs = round((hrtime(true) - $fastStartNs) / 1000.0, 2);
+                self::$turnInferenceCount++;
+                self::$turnTotalLatencyUs += $fastLatUs;
+
+                return [
+                    'macro_probs' => $macroProbs,
+                    'macro_logits' => $macroLogits,
+                    'raid_score' => 0.0,
+                    'batch_scale' => 0.5,
+                    'strategy' => self::$lastStrategy,
+                    'top_bucket_index' => $onlyLegalIdx,
+                    'top_bucket' => self::MACRO_ACTIONS[$onlyLegalIdx],
+                    'top_prob' => 1.0,
+                    'latency_us' => $fastLatUs,
+                ];
+            }
+        }
+
         $features = $this->extractFeatures($context, $raidContext);
 
         try {
@@ -2035,6 +2076,7 @@ class BotAiFfiService
             // Only macro queries update process-wide strategy/aux cache (raid queries zero [72..167] and would poison macro strategy)
             if (!$isRaidQuery) {
                 self::$lastStrategy = $strategy;
+                self::$botHasRealStrategy[$context->botId] = true;
                 self::$lastAux = [
                     'batch_scale' => $batchScaleVal,
                     'strategy' => $strategy,

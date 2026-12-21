@@ -110,7 +110,8 @@ class BotColonizationService
         PlayerService $player,
         PlanetService $originPlanet,
         string $profile,
-        int $systemRange = 10
+        int $systemRange = 25,
+        int $maxPerSystem = 2,
     ): Coordinate|null {
         $originCoords = $originPlanet->getPlanetCoordinates();
         $galaxy = $originCoords->galaxy;
@@ -122,47 +123,76 @@ class BotColonizationService
 
         $totalSystems = $this->settingsService->numberOfSystems();
 
-        // Search in a spiral: system 0, +1, -1, +2, -2...
-        for ($offset = 0; $offset <= $systemRange; $offset++) {
-            $systemsToCheck = $offset === 0 ? [$originCoords->system] : [
-                $originCoords->system + $offset,
-                $originCoords->system - $offset,
-            ];
+        // Count how many planets (existing + in-flight colonizations) this player already has per system
+        // so new colonies spread naturally across neighboring systems instead of stacking 14 in one system.
+        $ownPerSystem = Planet::where('user_id', $player->getId())
+            ->where('galaxy', $galaxy)
+            ->where('planet_type', PlanetType::Planet->value)
+            ->where('destroyed', 0)
+            ->selectRaw('`system`, count(*) as c')
+            ->groupBy('system')
+            ->pluck('c', 'system')
+            ->map(static fn (mixed $v): int => (int) $v)
+            ->all();
 
-            foreach ($systemsToCheck as $sys) {
-                if ($sys < 1 || $sys > $totalSystems) {
-                    continue;
-                }
+        $ownInFlight = FleetMission::where('user_id', $player->getId())
+            ->where('galaxy_to', $galaxy)
+            ->where('mission_type', 7)
+            ->where('processed', 0)
+            ->where('canceled', 0)
+            ->pluck('system_to')
+            ->all();
+        foreach ($ownInFlight as $inFlightSys) {
+            $s = (int) $inFlightSys;
+            $ownPerSystem[$s] = ($ownPerSystem[$s] ?? 0) + 1;
+        }
 
-                // Get all existing planets in this system
-                $occupiedPositions = Planet::where('galaxy', $galaxy)
-                    ->where('system', $sys)
-                    ->where('planet_type', PlanetType::Planet->value)
-                    ->where('destroyed', 0)
-                    ->pluck('planet')
-                    ->toArray();
+        // First pass: respect $maxPerSystem spread cap. Second pass fallback: uncapped so colonization never deadlocks.
+        foreach ([$maxPerSystem, PHP_INT_MAX] as $cap) {
+            for ($offset = 0; $offset <= $systemRange; $offset++) {
+                $systemsToCheck = $offset === 0 ? [$originCoords->system] : [
+                    $originCoords->system + $offset,
+                    $originCoords->system - $offset,
+                ];
 
-                // Get positions targeted by active colonization missions
-                $targetedPositions = FleetMission::where('galaxy_to', $galaxy)
-                    ->where('system_to', $sys)
-                    ->where('mission_type', 7)
-                    ->where('processed', 0)
-                    ->where('canceled', 0)
-                    ->pluck('position_to')
-                    ->toArray();
-
-                $unavailable = array_merge($occupiedPositions, $targetedPositions);
-
-                foreach ($preferredPositions as $pos) {
-                    if (in_array($pos, $unavailable)) {
+                foreach ($systemsToCheck as $sys) {
+                    if ($sys < 1 || $sys > $totalSystems) {
+                        continue;
+                    }
+                    if (($ownPerSystem[$sys] ?? 0) >= $cap) {
                         continue;
                     }
 
-                    if (!$player->canColonizePosition($pos)) {
-                        continue;
-                    }
+                    // Get all existing planets in this system
+                    $occupiedPositions = Planet::where('galaxy', $galaxy)
+                        ->where('system', $sys)
+                        ->where('planet_type', PlanetType::Planet->value)
+                        ->where('destroyed', 0)
+                        ->pluck('planet')
+                        ->toArray();
 
-                    return new Coordinate($galaxy, $sys, $pos);
+                    // Get positions targeted by active colonization missions
+                    $targetedPositions = FleetMission::where('galaxy_to', $galaxy)
+                        ->where('system_to', $sys)
+                        ->where('mission_type', 7)
+                        ->where('processed', 0)
+                        ->where('canceled', 0)
+                        ->pluck('position_to')
+                        ->toArray();
+
+                    $unavailable = array_merge($occupiedPositions, $targetedPositions);
+
+                    foreach ($preferredPositions as $pos) {
+                        if (in_array($pos, $unavailable)) {
+                            continue;
+                        }
+
+                        if (!$player->canColonizePosition($pos)) {
+                            continue;
+                        }
+
+                        return new Coordinate($galaxy, $sys, $pos);
+                    }
                 }
             }
         }

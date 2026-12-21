@@ -1106,10 +1106,15 @@ class BotTurnService
                     }
                     $moonName = $moonService->getPlanetName();
                     $moonId = $moonService->getPlanetId();
-                    try {
-                        $moonService->update();
-                    } catch (Throwable $e) {
-                        $this->logJson('MOON_REFRESH_ERROR', ['bot' => $bot->username, 'moon' => $moonName], $e);
+                    // Moons produce 0 resources/energy: only run DB-locked update() when a building or unit queue exists.
+                    $moonHasPendingQueue = resolve(BuildingQueueService::class)->retrieveQueueItems($moonService)->isNotEmpty()
+                        || resolve(UnitQueueService::class)->retrieveQueueItems($moonService)->isNotEmpty();
+                    if ($moonHasPendingQueue) {
+                        try {
+                            $moonService->update();
+                        } catch (Throwable $e) {
+                            $this->logJson('MOON_REFRESH_ERROR', ['bot' => $bot->username, 'moon' => $moonName], $e);
+                        }
                     }
                     $moonFleetsaved = false;
                     try {

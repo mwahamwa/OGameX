@@ -1986,8 +1986,8 @@ class PlanetService
             }
         } while ($processed_any);
 
-        // If there were no finished queue items at all, we still check if we need to start the next one.
-        if ($build_queue->isEmpty()) {
+        // If there were no finished queue items at all, only check start() when the queue actually has pending items.
+        if ($build_queue->isEmpty() && $queue->retrieveQueueItems($this)->isNotEmpty()) {
             $queue->start($this);
         }
     }
