@@ -263,6 +263,10 @@ class AdminAutopilotService
                     if ($action->type === 'build_unit' && in_array($action->target, self::ALLOWED_DEFENSE_UNITS, true)) {
                         continue;
                     }
+                    // Skip research_lab upgrades while any research is actively running on the account
+                    if ($action->type === 'build_building' && $action->target === 'research_lab' && $playerService->isResearching()) {
+                        continue;
+                    }
                     if ($action->type === 'strategic' && $action->target === 'save_resources') {
                         $planetSaving = true;
                         $empireSaving = true;

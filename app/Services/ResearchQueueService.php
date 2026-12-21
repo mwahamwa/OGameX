@@ -525,8 +525,9 @@ class ResearchQueueService
 
         foreach ($research_queue_items as $research_queue_item) {
             $object = ObjectService::getObjectById($research_queue_item->object_id);
+            $researchPlanet = $player->planets->getById($research_queue_item->planet_id);
 
-            if (!ObjectService::objectRequirementsMetWithQueue($object->machine_name, $research_queue_item->object_level_target, $planet)) {
+            if (!ObjectService::objectRequirementsMetWithQueue($object->machine_name, $research_queue_item->object_level_target, $researchPlanet)) {
                 $this->cancel($player, $research_queue_item->id, $object->id);
                 break;
             }

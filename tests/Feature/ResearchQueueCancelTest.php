@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use Exception;
 use Illuminate\Testing\TestResponse;
 use OGame\Models\Resources;
+use OGame\Services\ObjectService;
+use OGame\Services\ResearchQueueService;
 use Tests\IsolatedAccountTestCase;
 
 /**
@@ -231,5 +233,38 @@ class ResearchQueueCancelTest extends IsolatedAccountTestCase
         $response->assertStatus(200);
 
         $this->assertEmptyResearchQueue($response);
+    }
+
+    /**
+     * Regression: canceling/validating on a colony with research_lab=0 must NOT cancel
+     * an active research launched on another planet that meets the lab requirement.
+     *
+     * @throws Exception
+     */
+    public function testCancelItemMissingRequirementsChecksOriginPlanetNotCallerPlanet(): void
+    {
+        $this->planetSetObjectLevel('research_lab', 2);
+        $this->planetAddResources(new Resources(5000, 5000, 5000, 0));
+
+        $playerService = $this->planetService->getPlayer();
+        $this->assertNotNull($playerService);
+        $secondPlanet = $this->secondPlanetService;
+        $this->assertNotNull($secondPlanet);
+
+        $energyObj = ObjectService::getObjectByMachineName('energy_technology');
+        $researchQueueService = resolve(ResearchQueueService::class);
+        $researchQueueService->add($playerService, $this->planetService, $energyObj->id);
+
+        $this->assertTrue($playerService->isResearching());
+
+        // Simulate a colony with research_lab = 0 triggering cross-planet requirement validation
+        $secondPlanet->setObjectLevel(ObjectService::getObjectByMachineName('research_lab')->id, 0, true);
+        $researchQueueService->cancelItemMissingRequirements($playerService, $secondPlanet);
+
+        ResearchQueueService::clearCache($this->currentUserId);
+        $this->assertTrue(
+            $playerService->isResearching(),
+            'Active research on main planet must not be canceled when checked from a colony without research_lab.'
+        );
     }
 }
