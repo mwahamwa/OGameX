@@ -55,7 +55,7 @@ elif [ "$role" = "queue" ]; then
     i=1
     while [ "$i" -le "$fleet_workers" ]; do
         while true; do
-            php /var/www/artisan queue:work database --queue=fleet-arrivals,fleet-arrivals-heavy --sleep="$queue_sleep" --rest="$queue_rest" --max-jobs=200 --max-time=1800 --timeout=120 --verbose --no-interaction || true
+            php /var/www/artisan queue:work database --queue=fleet-arrivals,fleet-arrivals-heavy --sleep="$queue_sleep" --rest="$queue_rest" --max-jobs=200 --max-time=1800 --memory=256 --timeout=120 --verbose --no-interaction || true
             sleep 1
         done &
         i=$((i + 1))
@@ -69,7 +69,7 @@ elif [ "$role" = "queue" ]; then
     i=1
     while [ "$i" -le "$default_workers" ]; do
         while true; do
-            php /var/www/artisan queue:work database --queue="$default_queues" --sleep="$queue_sleep" --rest="$queue_rest" --max-jobs=200 --max-time=1800 --timeout=120 --verbose --no-interaction || true
+            php /var/www/artisan queue:work database --queue="$default_queues" --sleep="$queue_sleep" --rest="$queue_rest" --max-jobs=200 --max-time=1800 --memory=256 --timeout=120 --verbose --no-interaction || true
             sleep 1
         done &
         i=$((i + 1))
@@ -79,7 +79,7 @@ elif [ "$role" = "queue" ]; then
     i=1
     while [ "$i" -le "$bot_workers" ]; do
         while true; do
-            php /var/www/artisan queue:work redis --queue=bots --sleep="$queue_sleep" --rest="$queue_rest" --max-jobs=200 --max-time=1800 --timeout=300 --verbose --no-interaction || true
+            php /var/www/artisan queue:work redis --queue=bots --sleep="$queue_sleep" --rest="$queue_rest" --max-jobs=200 --max-time=1800 --memory=256 --timeout=300 --verbose --no-interaction || true
             sleep 1
         done &
         i=$((i + 1))
