@@ -1447,22 +1447,6 @@ class BotAiFfiService
                 $moonCount++;
             }
         }
-        $lifeformState = !$isMoon
-            ? resolve(BotLifeformService::class)->evaluateLifeformState($context)
-            : [
-                'has_lifeform' => false,
-                'species' => 0,
-                'unlocked_slots' => 0,
-                'pop_unlock' => ['needs_unlock' => false, 'bottleneck' => 'none'],
-                'best_unlock_building' => null,
-                'best_econ_building' => null,
-                'best_tech_econ' => null,
-                'best_tech_fleet' => null,
-                'bonuses' => [],
-                'combat_exp_bonus' => 0.0,
-                'best_lf_roi_vs_mine' => 0.0,
-            ];
-
         $snapshotKey = $context->planetId
             . '|' . round($metalAmt)
             . '|' . round($crystalAmt)
@@ -1479,8 +1463,7 @@ class BotAiFfiService
             . '|' . (int) ($planetModel->sensor_phalanx ?? 0)
             . '|' . (int) ($planetModel->jump_gate ?? 0)
             . '|' . $moonCount
-            . '|' . (!empty($lifeformState['has_lifeform']) ? 1 : 0)
-            . '|' . (int) ($lifeformState['unlocked_slots'] ?? 0)
+            . '|' . (int) ($planetModel->time_last_update ?? 0)
             . '|' . $context->profile
             . '|' . $context->subType
             . '|' . sprintf('%.3f', $fleetAggression);
@@ -1491,6 +1474,23 @@ class BotAiFfiService
 
             return $cached;
         }
+
+        // Compute lifeform state only on snapshot cache miss (saves ~25ms/planet across predict + buildAutonomousActions).
+        $lifeformState = !$isMoon
+            ? resolve(BotLifeformService::class)->evaluateLifeformState($context)
+            : [
+                'has_lifeform' => false,
+                'species' => 0,
+                'unlocked_slots' => 0,
+                'pop_unlock' => ['needs_unlock' => false, 'bottleneck' => 'none'],
+                'best_unlock_building' => null,
+                'best_econ_building' => null,
+                'best_tech_econ' => null,
+                'best_tech_fleet' => null,
+                'bonuses' => [],
+                'combat_exp_bonus' => 0.0,
+                'best_lf_roi_vs_mine' => 0.0,
+            ];
 
         $hasEnergyEmergency = !$isMoon && ($energy < 0 || (($metalLevel + $crystalLevel + $deutLevel) >= 1 && $solarLevel === 0 && $fusionLevel === 0));
         $metalCap = max(10000.0, $context->getMetalStorage());
@@ -1940,7 +1940,7 @@ class BotAiFfiService
         $isRaidQuery = $this->isRaidContextQuery($raidContext);
         if (!$isRaidQuery && ($context->planetService->isMoon() || isset(self::$botHasRealStrategy[$context->botId]))) {
             $fastStartNs = hrtime(true);
-            $fastState = $this->evaluatePlanetActionState($context, (float) (self::$lastStrategy['fleet_aggression'] ?? 0.5));
+            $fastState = $this->evaluatePlanetActionState($context, 0.5);
             $legalCount = 0;
             $onlyLegalIdx = -1;
             foreach ($fastState['legal'] as $bIdx => $isLegal) {
