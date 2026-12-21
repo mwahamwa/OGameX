@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
 use Modules\Bots\Services\AdminAutopilotService;
 use Modules\Bots\Services\BotAction;
 use OGame\Models\PlanetActiveItem;
@@ -131,6 +132,54 @@ class AdminAutopilotTest extends IsolatedAccountTestCase
         $service->processAccount($this->currentUserId, dryRun: false, force: true);
         $dmAfterRenew = (int) User::where('id', $this->currentUserId)->value('dark_matter');
         $this->assertSame($dmAfterFirst - $price, $dmAfterRenew);
+    }
+
+    public function testAutopilotPrunesOnlyOldFleetNoiseMessages(): void
+    {
+        $service = resolve(AdminAutopilotService::class);
+        User::where('id', $this->currentUserId)->update(['is_bot' => false, 'vacation_mode' => false]);
+
+        $old = Date::now()->subDays(2);
+        $recent = Date::now()->subHours(2);
+
+        $oldFleetId = DB::table('messages')->insertGetId([
+            'user_id' => $this->currentUserId,
+            'key' => 'return_of_fleet',
+            'params' => '[]',
+            'created_at' => $old,
+            'updated_at' => $old,
+        ]);
+
+        $oldExpeId = DB::table('messages')->insertGetId([
+            'user_id' => $this->currentUserId,
+            'key' => 'expedition_resources',
+            'params' => '[]',
+            'created_at' => $old,
+            'updated_at' => $old,
+        ]);
+
+        $recentFleetId = DB::table('messages')->insertGetId([
+            'user_id' => $this->currentUserId,
+            'key' => 'return_of_fleet',
+            'params' => '[]',
+            'created_at' => $recent,
+            'updated_at' => $recent,
+        ]);
+
+        $oldAlertId = DB::table('messages')->insertGetId([
+            'user_id' => $this->currentUserId,
+            'key' => 'espionage_detected',
+            'params' => '[]',
+            'created_at' => $old,
+            'updated_at' => $old,
+        ]);
+
+        $service->processAccount($this->currentUserId, dryRun: false, force: true);
+
+        $this->assertDatabaseMissing('messages', ['id' => $oldFleetId]);
+        $this->assertDatabaseMissing('messages', ['id' => $oldExpeId]);
+        $this->assertDatabaseHas('messages', ['id' => $recentFleetId]);
+        $this->assertDatabaseHas('messages', ['id' => $oldAlertId]);
     }
 
     public function testAutopilotToggleSettingPersistsCleanly(): void

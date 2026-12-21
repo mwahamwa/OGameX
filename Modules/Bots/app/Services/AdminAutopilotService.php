@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Log;
 use OGame\Factories\PlayerServiceFactory;
+use OGame\Models\Message;
 use OGame\Models\PlanetActiveItem;
 use OGame\Models\User;
 use OGame\Models\UserItem;
@@ -90,6 +91,7 @@ class AdminAutopilotService
         private BotOrionService $botOrionService,
         private BotCombatService $botCombatService,
         private BotFleetsaveService $botFleetsaveService,
+        private BotColonizationService $botColonizationService,
         private UnitQueueService $unitQueueService,
         private ObjectService $objectService,
         private ItemService $itemService,
@@ -172,7 +174,8 @@ class AdminAutopilotService
             $playerService = $this->playerServiceFactory->make($user->id, true);
             $profile = BotTurnService::PROFILE_MINER;
             $subType = BotTurnService::SUBTYPE_DEFENSIVE;
-            $maxActions = max(10, (int) config('bots.admin_autopilot_max_actions', 60));
+            $maxActions = max(10, (int) config('bots.admin_autopilot_max_actions', 80));
+            $maxActionsPerPlanet = max(1, min(6, (int) config('bots.admin_autopilot_max_actions_per_planet', 3)));
             $deadline = microtime(true) + max(5.0, (float) config('bots.admin_autopilot_max_seconds', 15.0));
 
             $allBodies = $playerService->planets->all();
@@ -210,98 +213,127 @@ class AdminAutopilotService
                     $this->botFleetsaveService->processFleetsave($playerService, $planet, $logger);
                 }
 
-                $ctx = new BotContext(
-                    botId: $user->id,
-                    botName: $user->username,
-                    planetId: $planet->getPlanetId(),
-                    planetName: $planet->getPlanetName(),
-                    profile: $profile,
-                    playerService: $playerService,
-                    planetService: $planet,
-                    researches: $researches,
-                    characterClass: (int) ($user->character_class ?? 0),
-                    subType: $subType,
-                    incomingThreat: $hasThreat,
-                );
-
-                $prediction = $this->botAiFfiService->isAvailable() ? $this->botAiFfiService->predict($ctx) : null;
-                $candidates = $prediction !== null
-                    ? $this->botAiFfiService->buildAutonomousActions($ctx, $prediction)
-                    : [];
-
-                // Strongly favor buildings, research, lifeforms, and Orion ahead of defense/civil units
-                usort($candidates, static function (BotAction $a, BotAction $b): int {
-                    $prio = static fn (BotAction $act): int => match ($act->type) {
-                        'build_building', 'launch_research' => 3,
-                        'orion', 'lifeform' => 2,
-                        'build_unit' => in_array($act->target, self::ALLOWED_CIVIL_UNITS, true) ? 1 : 0,
-                        default => 0,
-                    };
-                    $pa = $prio($a);
-                    $pb = $prio($b);
-                    if ($pa !== $pb) {
-                        return $pb <=> $pa;
-                    }
-
-                    return $b->score <=> $a->score;
-                });
-
                 $planetSaving = false;
-                // Scan ALL candidates before executing/breaking so Pass 2 never spends savings
-                // earmarked for a pending building or research (even when Pass 1 executes a cheaper action).
-                foreach ($candidates as $candidate) {
-                    if ($candidate->type !== 'strategic' || $candidate->target !== 'save_resources') {
-                        continue;
-                    }
-                    $saveTargetIdx = $candidate->payload['save_target'] ?? null;
-                    $savingTop = (bool) ($candidate->payload['saving_for_top_target'] ?? false);
-                    if ($savingTop || $saveTargetIdx !== null) {
-                        $pct = (int) round(((float) ($candidate->payload['save_progress'] ?? 0.0)) * 100);
-                        $targetLabel = is_int($saveTargetIdx) && isset(BotAiFfiService::MACRO_ACTIONS[$saveTargetIdx])
-                            ? BotAiFfiService::MACRO_ACTIONS[$saveTargetIdx]
-                            : 'bâtiment/recherche';
-                        $bunkerSaveReasonMap[$planet->getPlanetId()] = $pct > 0 ? "{$targetLabel} ({$pct}%)" : $targetLabel;
-                    }
-                    break;
-                }
+                $maxSteps = $dryRun ? 1 : $maxActionsPerPlanet;
+                /** @var array<string, true> $seenActionKeys */
+                $seenActionKeys = [];
 
-                foreach ($candidates as $action) {
-                    if (!$this->isActionAllowed($action)) {
-                        continue;
+                for ($step = 0; $step < $maxSteps; $step++) {
+                    if ($step > 0) {
+                        if (microtime(true) >= $deadline || $executed >= $maxActions) {
+                            break;
+                        }
+                        $planet->reloadPlanet();
+                        $planet->update();
+                        BuildingQueueService::clearCache($planet->getPlanetId());
                     }
-                    // Defer defense builds to Pass 2 so mines, research, LF, and Orion always spend first
-                    if ($action->type === 'build_unit' && in_array($action->target, self::ALLOWED_DEFENSE_UNITS, true)) {
-                        continue;
-                    }
-                    // Skip research_lab upgrades while any research is actively running on the account
-                    if ($action->type === 'build_building' && $action->target === 'research_lab' && $playerService->isResearching()) {
-                        continue;
-                    }
-                    if ($action->type === 'strategic' && $action->target === 'save_resources') {
-                        $planetSaving = true;
-                        $empireSaving = true;
-                        break;
-                    }
-                    if ($dryRun) {
-                        $executed++;
-                        if ($logger) {
-                            $logger("   [AUTOPILOT DRY-RUN] {$planet->getPlanetName()} -> {$action->type}:{$action->target} (lvl/qty {$action->targetLevel})");
+
+                    $ctx = new BotContext(
+                        botId: $user->id,
+                        botName: $user->username,
+                        planetId: $planet->getPlanetId(),
+                        planetName: $planet->getPlanetName(),
+                        profile: $profile,
+                        playerService: $playerService,
+                        planetService: $planet,
+                        researches: $researches,
+                        characterClass: (int) ($user->character_class ?? 0),
+                        subType: $subType,
+                        incomingThreat: $hasThreat,
+                    );
+
+                    $prediction = $this->botAiFfiService->isAvailable() ? $this->botAiFfiService->predict($ctx) : null;
+                    $candidates = $prediction !== null
+                        ? $this->botAiFfiService->buildAutonomousActions($ctx, $prediction)
+                        : [];
+
+                    // Strongly favor buildings, research, lifeforms, and Orion ahead of defense/civil units
+                    usort($candidates, static function (BotAction $a, BotAction $b): int {
+                        $prio = static fn (BotAction $act): int => match ($act->type) {
+                            'build_building', 'launch_research' => 3,
+                            'orion', 'lifeform' => 2,
+                            'build_unit' => in_array($act->target, self::ALLOWED_CIVIL_UNITS, true) ? 1 : 0,
+                            default => 0,
+                        };
+                        $pa = $prio($a);
+                        $pb = $prio($b);
+                        if ($pa !== $pb) {
+                            return $pb <=> $pa;
+                        }
+
+                        return $b->score <=> $a->score;
+                    });
+
+                    // Scan ALL candidates before executing/breaking so Pass 2 never spends savings
+                    // earmarked for a pending building or research (even when Pass 1 executes a cheaper action).
+                    unset($bunkerSaveReasonMap[$planet->getPlanetId()]);
+                    foreach ($candidates as $candidate) {
+                        if ($candidate->type !== 'strategic' || $candidate->target !== 'save_resources') {
+                            continue;
+                        }
+                        $saveTargetIdx = $candidate->payload['save_target'] ?? null;
+                        $savingTop = (bool) ($candidate->payload['saving_for_top_target'] ?? false);
+                        if ($savingTop || $saveTargetIdx !== null) {
+                            $pct = (int) round(((float) ($candidate->payload['save_progress'] ?? 0.0)) * 100);
+                            $targetLabel = is_int($saveTargetIdx) && isset(BotAiFfiService::MACRO_ACTIONS[$saveTargetIdx])
+                                ? BotAiFfiService::MACRO_ACTIONS[$saveTargetIdx]
+                                : 'bâtiment/recherche';
+                            $bunkerSaveReasonMap[$planet->getPlanetId()] = $pct > 0 ? "{$targetLabel} ({$pct}%)" : $targetLabel;
                         }
                         break;
                     }
-                    if ($this->botTurnService->executeAutopilotAction($ctx, $action, $logger)) {
-                        $executed++;
-                        if ($action->type === 'launch_research') {
-                            ResearchQueueService::clearCache($user->id);
-                            $playerService->updateResearchQueue();
-                            $researches[$action->target] = (int) $playerService->getResearchLevel($action->target);
+
+                    $stepExecuted = false;
+                    foreach ($candidates as $action) {
+                        if (!$this->isActionAllowed($action)) {
+                            continue;
                         }
-                        $this->logEvent('AUTOPILOT_ACTION', [
-                            'user_id' => $user->id,
-                            'planet_id' => $planet->getPlanetId(),
-                            'action' => $action->type . ':' . $action->target,
-                            'target_level' => $action->targetLevel,
-                        ]);
+                        // Defer defense builds to Pass 2 so mines, research, LF, and Orion always spend first
+                        if ($action->type === 'build_unit' && in_array($action->target, self::ALLOWED_DEFENSE_UNITS, true)) {
+                            continue;
+                        }
+                        // Skip research_lab upgrades while any research is actively running on the account
+                        if ($action->type === 'build_building' && $action->target === 'research_lab' && $playerService->isResearching()) {
+                            continue;
+                        }
+                        if ($action->type === 'strategic' && $action->target === 'save_resources') {
+                            $planetSaving = true;
+                            $empireSaving = true;
+                            break;
+                        }
+                        $actionKey = "{$action->type}:{$action->target}:{$action->targetLevel}";
+                        if (isset($seenActionKeys[$actionKey])) {
+                            continue;
+                        }
+                        if ($dryRun) {
+                            $executed++;
+                            $stepExecuted = true;
+                            if ($logger) {
+                                $logger("   [AUTOPILOT DRY-RUN] {$planet->getPlanetName()} -> {$action->type}:{$action->target} (lvl/qty {$action->targetLevel})");
+                            }
+                            break;
+                        }
+                        if ($this->botTurnService->executeAutopilotAction($ctx, $action, $logger)) {
+                            $executed++;
+                            $stepExecuted = true;
+                            $seenActionKeys[$actionKey] = true;
+                            if ($action->type === 'launch_research') {
+                                ResearchQueueService::clearCache($user->id);
+                                $playerService->updateResearchQueue();
+                                $researches[$action->target] = (int) $playerService->getResearchLevel($action->target);
+                            }
+                            $this->logEvent('AUTOPILOT_ACTION', [
+                                'user_id' => $user->id,
+                                'planet_id' => $planet->getPlanetId(),
+                                'action' => $action->type . ':' . $action->target,
+                                'target_level' => $action->targetLevel,
+                                'step' => $step + 1,
+                            ]);
+                            break;
+                        }
+                    }
+
+                    if ($planetSaving || !$stepExecuted) {
                         break;
                     }
                 }
@@ -341,6 +373,16 @@ class AdminAutopilotService
                 );
                 $this->botTurnService->runGlobalExpeditions($playerService, $profile, $logger, $executed, $maxActions, $deadline, 0.85);
                 $this->botTurnService->runResourceConsolidation($playerService, $profile, $logger);
+                if ($playerService->planets->planetCount() < $playerService->getMaxPlanetAmount()) {
+                    $this->botColonizationService->processColonization($playerService, $profile, $logger);
+                }
+            } elseif ($dryRun && $playerService->planets->planetCount() < $playerService->getMaxPlanetAmount()) {
+                $target = $this->botColonizationService->findBestAvailableCoordinate($playerService, $playerService->planets->current(), $profile);
+                if ($target !== null && $logger) {
+                    $cur = $playerService->planets->planetCount();
+                    $max = $playerService->getMaxPlanetAmount();
+                    $logger("   [AUTOPILOT DRY-RUN] colonization -> [{$target->asString()}] ({$cur}/{$max})");
+                }
             }
 
             // PASS 2 (leftover surplus ONLY): Balanced uncapped Bunker defense across all colonies
@@ -360,6 +402,11 @@ class AdminAutopilotService
                     $bunkerBuilt += $built;
                     $executed++;
                 }
+            }
+
+            // J+1 cleanup of fleet/expedition/autopilot noise messages (never touches combat/spy/chat/alliance).
+            if (!$dryRun) {
+                $this->pruneAutopilotMessages($user->id, $logger);
             }
 
             $this->logEvent('AUTOPILOT_CYCLE_END', [
@@ -624,6 +671,42 @@ class AdminAutopilotService
         }
 
         return $bestQty;
+    }
+
+    /**
+     * Delete autopilot/fleet noise messages older than 24h (J+1), preserving combat/spy reports and human messages.
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    private function pruneAutopilotMessages(int $userId, callable|null $logger = null): int
+    {
+        $cutoff = Date::now()->subDay();
+        $deleted = Message::where('user_id', $userId)
+            ->where('created_at', '<', $cutoff)
+            ->whereNull('espionage_report_id')
+            ->whereNull('battle_report_id')
+            ->where(static function ($q): void {
+                $q->where('key', 'return_of_fleet')
+                    ->orWhere('key', 'like', 'expedition_%')
+                    ->orWhere('key', 'like', 'transport_%')
+                    ->orWhere('key', 'like', 'debris_%')
+                    ->orWhere('key', 'like', 'colon%')
+                    ->orWhere('key', 'like', 'fleet_return%')
+                    ->orWhere('key', 'like', 'recycle%');
+            })
+            ->delete();
+
+        if ($deleted > 0) {
+            $this->logEvent('AUTOPILOT_MESSAGES_PRUNED', [
+                'user_id' => $userId,
+                'deleted' => $deleted,
+            ]);
+            if ($logger) {
+                $logger("   🧹 [Autopilot] {$deleted} message(s) flotte/expé J+1 supprimé(s).");
+            }
+        }
+
+        return (int) $deleted;
     }
 
     /**
