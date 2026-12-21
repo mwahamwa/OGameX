@@ -163,8 +163,8 @@ class AdminAutopilotService
             $playerService = $this->playerServiceFactory->make($user->id, true);
             $profile = BotTurnService::PROFILE_MINER;
             $subType = BotTurnService::SUBTYPE_DEFENSIVE;
-            $maxActions = max(6, (int) config('bots.max_actions_per_turn', 18));
-            $deadline = microtime(true) + max(4.0, (float) config('bots.max_turn_seconds', 6.0));
+            $maxActions = max(10, (int) config('bots.admin_autopilot_max_actions', 60));
+            $deadline = microtime(true) + max(5.0, (float) config('bots.admin_autopilot_max_seconds', 15.0));
 
             $allBodies = $playerService->planets->all();
             $allBodyIds = array_map(static fn (PlanetService $b): int => $b->getPlanetId(), $allBodies);
@@ -181,9 +181,13 @@ class AdminAutopilotService
                 $researches[$tech] = $playerService->getResearchLevel($tech);
             }
 
+            $allPlanets = $playerService->planets->allPlanets();
             $empireSaving = false;
+            /** @var array<int, bool> $planetSavingMap */
+            $planetSavingMap = [];
 
-            foreach ($playerService->planets->allPlanets() as $planet) {
+            // PASS 1 (strict priority): Emergency fleetsave + Buildings/Research/LF/Orion/Civil ships across ALL colonies
+            foreach ($allPlanets as $planet) {
                 if (microtime(true) >= $deadline || $executed >= $maxActions) {
                     break;
                 }
@@ -213,10 +217,30 @@ class AdminAutopilotService
                     ? $this->botAiFfiService->buildAutonomousActions($ctx, $prediction)
                     : [];
 
+                // Strongly favor buildings, research, lifeforms, and Orion ahead of defense/civil units
+                usort($candidates, static function (BotAction $a, BotAction $b): int {
+                    $prio = static fn (BotAction $act): int => match ($act->type) {
+                        'build_building', 'launch_research' => 3,
+                        'orion', 'lifeform' => 2,
+                        'build_unit' => in_array($act->target, self::ALLOWED_CIVIL_UNITS, true) ? 1 : 0,
+                        default => 0,
+                    };
+                    $pa = $prio($a);
+                    $pb = $prio($b);
+                    if ($pa !== $pb) {
+                        return $pb <=> $pa;
+                    }
+
+                    return $b->score <=> $a->score;
+                });
+
                 $planetSaving = false;
-                $planetActed = false;
                 foreach ($candidates as $action) {
                     if (!$this->isActionAllowed($action)) {
+                        continue;
+                    }
+                    // Defer defense builds to Pass 2 so mines, research, LF, and Orion always spend first
+                    if ($action->type === 'build_unit' && in_array($action->target, self::ALLOWED_DEFENSE_UNITS, true)) {
                         continue;
                     }
                     if ($action->type === 'strategic' && $action->target === 'save_resources') {
@@ -226,7 +250,6 @@ class AdminAutopilotService
                     }
                     if ($dryRun) {
                         $executed++;
-                        $planetActed = true;
                         if ($logger) {
                             $logger("   [AUTOPILOT DRY-RUN] {$planet->getPlanetName()} -> {$action->type}:{$action->target} (lvl/qty {$action->targetLevel})");
                         }
@@ -234,10 +257,10 @@ class AdminAutopilotService
                     }
                     if ($this->botTurnService->executeAutopilotAction($ctx, $action, $logger)) {
                         $executed++;
-                        $planetActed = true;
                         if ($action->type === 'launch_research') {
                             ResearchQueueService::clearCache($user->id);
                             $playerService->updateResearchQueue();
+                            $researches[$action->target] = (int) $playerService->getResearchLevel($action->target);
                         }
                         $this->logEvent('AUTOPILOT_ACTION', [
                             'user_id' => $user->id,
@@ -248,9 +271,10 @@ class AdminAutopilotService
                         break;
                     }
                 }
+                $planetSavingMap[$planet->getPlanetId()] = $planetSaving;
 
                 // Project Orion (IAS + Lithium converter, zero DM)
-                if (!$dryRun && microtime(true) < $deadline) {
+                if (!$dryRun && microtime(true) < $deadline && $executed < $maxActions) {
                     $this->botOrionService->processPlanetOrion(
                         $playerService,
                         $planet,
@@ -263,22 +287,13 @@ class AdminAutopilotService
                     );
                 }
 
-                // Uncapped balanced Bunker surplus spending when nothing is actively saving
-                if (!$planetSaving && (!$planetActed || $planet->getObjectLevel('shipyard') >= 1)) {
-                    $built = $this->spendSurplusOnBunker($playerService, $planet, $dryRun, $logger);
-                    if ($built > 0) {
-                        $bunkerBuilt += $built;
-                        $executed++;
-                    }
-                }
-
                 // Debris recycling (strictly non-offensive)
                 if (!$dryRun && microtime(true) < $deadline) {
                     $this->botCombatService->harvestNearbyDebris($planet, $playerService, 5, $logger);
                 }
             }
 
-            // Empire-wide non-offensive operations (Orion CC/anomalies, expeditions, intra-empire consolidation)
+            // Empire-wide non-offensive operations (Orion CC/anomalies, expeditions, intra-empire consolidation) BEFORE Bunker
             if (!$dryRun && microtime(true) < $deadline) {
                 $this->botOrionService->processEmpireOrion(
                     $playerService,
@@ -292,6 +307,23 @@ class AdminAutopilotService
                 );
                 $this->botTurnService->runGlobalExpeditions($playerService, $profile, $logger, $executed, $maxActions, $deadline, 0.85);
                 $this->botTurnService->runResourceConsolidation($playerService, $profile, $logger);
+            }
+
+            // PASS 2 (leftover surplus ONLY): Balanced uncapped Bunker defense across all non-saving colonies
+            foreach ($allPlanets as $planet) {
+                if (microtime(true) >= $deadline || $executed >= $maxActions) {
+                    break;
+                }
+                if ($planetSavingMap[$planet->getPlanetId()] ?? false) {
+                    continue;
+                }
+                $planet->reloadPlanet();
+                $planet->update();
+                $built = $this->spendSurplusOnBunker($playerService, $planet, $dryRun, $logger);
+                if ($built > 0) {
+                    $bunkerBuilt += $built;
+                    $executed++;
+                }
             }
 
             $this->logEvent('AUTOPILOT_CYCLE_END', [

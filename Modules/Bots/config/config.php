@@ -82,4 +82,8 @@ return [
     'admin_autopilot_user_ids' => (string) env('ADMIN_AUTOPILOT_USER_IDS', '2'),
 
     'admin_autopilot_every_minutes' => max(1, (int) env('ADMIN_AUTOPILOT_EVERY_MINUTES', 5)),
+
+    'admin_autopilot_max_actions' => max(10, (int) env('ADMIN_AUTOPILOT_MAX_ACTIONS', 60)),
+
+    'admin_autopilot_max_seconds' => max(5.0, (float) env('ADMIN_AUTOPILOT_MAX_SECONDS', 15.0)),
 ];
