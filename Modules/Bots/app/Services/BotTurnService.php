@@ -784,6 +784,9 @@ class BotTurnService
                 BuildingQueueService::preloadForPlanets($allBodyIds);
                 UnitQueueService::preloadForPlanets($allBodyIds);
                 BotAiFfiService::preloadOrionAndAllianceForPlayer($playerService);
+                if (app()->bound(LithiumService::class)) {
+                    LithiumService::preloadConvertersForPlanets($allBodyIds);
+                }
                 PlanetService::preloadActiveItemsForPlanets($allBodyServices);
                 $this->botFleetsaveService->preloadIncomingThreatsForPlanets($allBodyIds);
                 $this->botAiFfiService->preloadInFlightUnits($playerService);
@@ -1147,7 +1150,10 @@ class BotTurnService
                             subType: $subType,
                             incomingThreat: $moonIncomingThreat
                         );
-                        $recordMoonTraj = $this->trajectoryLogger->isEnabled();
+                        // Skip trajectory feature extraction on completely idle empty moons (saves CPU & disk I/O).
+                        $moonIsEmptyIdle = !$moonHasPendingQueue
+                            && ($moonService->metal()->get() + $moonService->crystal()->get() + $moonService->deuterium()->get()) < 1000;
+                        $recordMoonTraj = $this->trajectoryLogger->isEnabled() && !$moonIsEmptyIdle;
                         $moonBeforeFeats = $recordMoonTraj ? $this->botAiFfiService->extractFeatures($moonCtx) : [];
                         $rankedMoonActions = $this->decisionEngine->evaluateRankedActions($moonCtx);
                         $moonPrimary = null;

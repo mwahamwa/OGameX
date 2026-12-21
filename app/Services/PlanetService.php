@@ -1505,6 +1505,7 @@ class PlanetService
 
             if ($planet) {
                 // Assign the locked, fresh Planet model directly (avoids redundant SELECT).
+                $planet->setRelation('user', $this->player->getUser());
                 $this->planet = $planet;
 
                 // ------
@@ -1523,9 +1524,9 @@ class PlanetService
                 $this->updateUnitQueue(false);
 
                 // ------
-                // 4. Update resource production / consumption
+                // 4. Update resource production / consumption (keep preloaded active items cache)
                 // ------
-                $this->updateResourceProductionStats(false);
+                $this->updateResourceProductionStats(false, false);
 
                 // ------
                 // 5. Update resource storage
@@ -2407,9 +2408,11 @@ class PlanetService
      *   the save planet itself to prevent on unnecessary multiple updates.
      * @throws Exception
      */
-    public function updateResourceProductionStats(bool $save_planet = true): void
+    public function updateResourceProductionStats(bool $save_planet = true, bool $refreshActiveItems = true): void
     {
-        $this->activeItemsCache = null;
+        if ($refreshActiveItems) {
+            $this->activeItemsCache = null;
+        }
 
         // Destroyed planets produce nothing (including base income) until permanent purge.
         if ($this->isDestroyed()) {

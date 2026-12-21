@@ -5,6 +5,7 @@ namespace Modules\Bots\Services;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Log;
+use Modules\ProjectOrion\Services\LithiumService;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\Models\Message;
 use OGame\Models\PlanetActiveItem;
@@ -185,6 +186,10 @@ class AdminAutopilotService
                 app(LifeformService::class)->preloadForPlanets($allBodies);
                 BuildingQueueService::preloadForPlanets($allBodyIds);
                 UnitQueueService::preloadForPlanets($allBodyIds);
+                PlanetService::preloadActiveItemsForPlanets($allBodies);
+                if (app()->bound(LithiumService::class)) {
+                    LithiumService::preloadConvertersForPlanets($allBodyIds);
+                }
                 $this->botFleetsaveService->preloadIncomingThreatsForPlanets($allBodyIds);
             }
             BotAiFfiService::preloadOrionAndAllianceForPlayer($playerService);
@@ -428,6 +433,9 @@ class AdminAutopilotService
         } finally {
             $this->playerServiceFactory->clearInstances();
             BotAiFfiService::clearCache();
+            if (app()->bound(LithiumService::class)) {
+                LithiumService::clearCache();
+            }
             if ($force || $lock->owner() !== null) {
                 $lock->release();
             }

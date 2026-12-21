@@ -212,6 +212,33 @@ class LithiumService
     /**
      * Get the converter record for a planet (if configured).
      */
+    /**
+     * Batch-preload planet Lithium converters for multiple planets in a single SQL query.
+     *
+     * @param array<int, int> $planetIds
+     */
+    public static function preloadConvertersForPlanets(array $planetIds): void
+    {
+        $missing = [];
+        foreach ($planetIds as $id) {
+            if ($id > 0 && !array_key_exists($id, self::$converterCache)) {
+                $missing[] = $id;
+            }
+        }
+        if ($missing === []) {
+            return;
+        }
+
+        foreach ($missing as $id) {
+            self::$converterCache[$id] = null;
+        }
+
+        $rows = OrionPlanetConverter::whereIn('planet_id', $missing)->get();
+        foreach ($rows as $row) {
+            self::$converterCache[(int) $row->planet_id] = $row;
+        }
+    }
+
     public function getPlanetConverter(int $planetId): OrionPlanetConverter|null
     {
         if (array_key_exists($planetId, self::$converterCache)) {

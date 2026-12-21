@@ -417,6 +417,11 @@ class BotAiFfiService
 
     private static string|null $lastPlanetSnapshotKey = null;
 
+    /** @var array<int, float>|null */
+    private static array|null $lastFeatures = null;
+
+    private static string|null $lastFeaturesKey = null;
+
     /** @var array<int, true> */
     private static array $botHasRealStrategy = [];
 
@@ -490,6 +495,8 @@ class BotAiFfiService
         self::$orionWarTelemetryCache = [];
         self::$lastPlanetSnapshot = null;
         self::$lastPlanetSnapshotKey = null;
+        self::$lastFeatures = null;
+        self::$lastFeaturesKey = null;
         self::$botHasRealStrategy = [];
         self::$lastStrategy = [
             'expedition_appetite' => 0.5,
@@ -1304,6 +1311,10 @@ class BotAiFfiService
         }
 
         $snapshot = $this->evaluatePlanetActionState($context, 0.5);
+        if (self::$lastFeatures !== null && self::$lastFeaturesKey !== null && self::$lastFeaturesKey === self::$lastPlanetSnapshotKey) {
+            return self::$lastFeatures;
+        }
+
         $base = $this->extractBaseFeatures($context, $raidContext, $snapshot);
         foreach ($snapshot['legal'] as $v) {
             $base[] = $v;
@@ -1311,6 +1322,9 @@ class BotAiFfiService
         foreach ($snapshot['readiness'] as $v) {
             $base[] = $v;
         }
+
+        self::$lastFeatures = $base;
+        self::$lastFeaturesKey = self::$lastPlanetSnapshotKey;
 
         return $base;
     }
