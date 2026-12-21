@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\View\View;
+use Modules\Bots\Services\AdminAutopilotService;
 use OGame\Factories\PlayerServiceFactory;
 use OGame\Http\Controllers\OGameController;
 use OGame\Models\Enums\PlanetType;
@@ -50,7 +51,26 @@ class BotAdminController extends OGameController
             return $bot;
         });
 
-        return view('bots::admin.index', ['bots' => $bots]);
+        $autopilot = app(AdminAutopilotService::class);
+
+        return view('bots::admin.index', [
+            'bots' => $bots,
+            'autopilotEnabled' => $autopilot->isEnabled(),
+            'autopilotUserIds' => $autopilot->getConfiguredUserIds(),
+        ]);
+    }
+
+    public function toggleAutopilot(AdminAutopilotService $autopilot): RedirectResponse
+    {
+        $newState = !$autopilot->isEnabled();
+        $autopilot->setEnabled($newState);
+
+        return redirect()->route('admin.bots.index')->with(
+            'success',
+            $newState
+                ? 'Autopilote Admin ACTIVÉ (Économie, Bunker, Recherches, FV, Orion, Expés, Recyclage — aucune attaque ni AM).'
+                : 'Autopilote Admin DÉSACTIVÉ.'
+        );
     }
 
     public function store(Request $request): RedirectResponse

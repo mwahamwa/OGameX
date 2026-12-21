@@ -1,0 +1,439 @@
+<?php
+
+namespace Modules\Bots\Services;
+
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\Log;
+use OGame\Factories\PlayerServiceFactory;
+use OGame\Models\User;
+use OGame\Services\BuildingQueueService;
+use OGame\Services\LifeformService;
+use OGame\Services\ObjectService;
+use OGame\Services\PlanetService;
+use OGame\Services\PlayerService;
+use OGame\Services\ResearchQueueService;
+use OGame\Services\SettingsService;
+use OGame\Services\UnitQueueService;
+use Throwable;
+
+/**
+ * Safe opt-in Economy + Bunker Defense + Utility Fleet autopilot for human Admin accounts.
+ *
+ * Strictly preserves `is_bot = 0` human protections and NEVER runs:
+ * - Attacks, raids, ACS strikes, moon destruction, missile strikes, or offensive espionage
+ * - Dark Matter spending, Merchant trades, Auctions, or Import/Export
+ * - Alliance diplomacy, wars, pacts, ceasefires, applications, or chat/messages
+ * - Building demolitions or AI training trajectory logging
+ */
+class AdminAutopilotService
+{
+    public const string SETTING_KEY_ENABLED = 'admin_autopilot_enabled';
+
+    /** @var array<int, string> */
+    private const array ALLOWED_CIVIL_UNITS = [
+        'small_cargo',
+        'large_cargo',
+        'recycler',
+        'pathfinder',
+        'solar_satellite',
+    ];
+
+    /** @var array<int, string> */
+    private const array ALLOWED_DEFENSE_UNITS = [
+        'rocket_launcher',
+        'light_laser',
+        'heavy_laser',
+        'gauss_cannon',
+        'ion_cannon',
+        'plasma_turret',
+        'small_shield_dome',
+        'large_shield_dome',
+    ];
+
+    /**
+     * Target balanced Bunker ratio for uncapped surplus defense spending.
+     *
+     * @var array<string, float>
+     */
+    private const array BUNKER_RATIO = [
+        'plasma_turret' => 0.25,
+        'gauss_cannon' => 0.50,
+        'ion_cannon' => 0.50,
+        'heavy_laser' => 2.00,
+        'light_laser' => 5.00,
+        'rocket_launcher' => 10.00,
+    ];
+
+    /** @var array<int, string> */
+    private const array RESEARCH_KEYS = [
+        'energy_technology', 'laser_technology', 'ion_technology', 'hyperspace_technology',
+        'plasma_technology', 'combustion_drive', 'impulse_drive', 'hyperspace_drive',
+        'espionage_technology', 'computer_technology', 'astrophysics',
+        'intergalactic_research_network', 'graviton_technology', 'weapon_technology',
+        'shielding_technology', 'armor_technology',
+    ];
+
+    public function __construct(
+        private SettingsService $settingsService,
+        private PlayerServiceFactory $playerServiceFactory,
+        private BotAiFfiService $botAiFfiService,
+        private BotTurnService $botTurnService,
+        private BotOrionService $botOrionService,
+        private BotCombatService $botCombatService,
+        private BotFleetsaveService $botFleetsaveService,
+        private UnitQueueService $unitQueueService,
+        private ObjectService $objectService,
+    ) {
+    }
+
+    public function isEnabled(): bool
+    {
+        $fallback = config('bots.admin_autopilot_enabled', false) ? '1' : '0';
+
+        try {
+            return $this->settingsService->get(self::SETTING_KEY_ENABLED, $fallback) === '1';
+        } catch (Throwable) {
+            return $fallback === '1';
+        }
+    }
+
+    public function setEnabled(bool $enabled): void
+    {
+        $this->settingsService->set(self::SETTING_KEY_ENABLED, $enabled ? '1' : '0');
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    public function getConfiguredUserIds(): array
+    {
+        $raw = (string) config('bots.admin_autopilot_user_ids', '2');
+        $ids = [];
+        foreach (explode(',', $raw) as $part) {
+            $id = (int) trim($part);
+            if ($id > 0) {
+                $ids[] = $id;
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    public function isActionAllowed(BotAction $action): bool
+    {
+        if (in_array($action->type, ['build_building', 'launch_research', 'lifeform', 'orion', 'strategic'], true)) {
+            return true;
+        }
+
+        if ($action->type === 'build_unit') {
+            return in_array($action->target, self::ALLOWED_CIVIL_UNITS, true)
+                || in_array($action->target, self::ALLOWED_DEFENSE_UNITS, true);
+        }
+
+        return false;
+    }
+
+    /**
+     * Run a single safe autopilot turn for a human Admin account (keeps is_bot=0 untouched).
+     *
+     * @param (callable(string): void)|null $logger
+     * @return array{executed: int, bunker_built: int, skipped: bool, reason: string|null}
+     */
+    public function processAccount(int $userId, callable|null $logger = null, bool $dryRun = false, bool $force = false): array
+    {
+        $lock = Cache::lock("admin_autopilot_{$userId}", 120);
+        if (!$force && !$lock->get()) {
+            return ['executed' => 0, 'bunker_built' => 0, 'skipped' => true, 'reason' => 'locked'];
+        }
+
+        $executed = 0;
+        $bunkerBuilt = 0;
+
+        try {
+            $user = User::find($userId);
+            if ($user === null || $user->vacation_mode) {
+                return ['executed' => 0, 'bunker_built' => 0, 'skipped' => true, 'reason' => 'missing_or_vacation'];
+            }
+
+            if ($user->is_bot) {
+                return ['executed' => 0, 'bunker_built' => 0, 'skipped' => true, 'reason' => 'account_is_bot'];
+            }
+
+            $playerService = $this->playerServiceFactory->make($user->id, true);
+            $profile = BotTurnService::PROFILE_MINER;
+            $subType = BotTurnService::SUBTYPE_DEFENSIVE;
+            $maxActions = max(6, (int) config('bots.max_actions_per_turn', 18));
+            $deadline = microtime(true) + max(4.0, (float) config('bots.max_turn_seconds', 6.0));
+
+            $allBodies = $playerService->planets->all();
+            $allBodyIds = array_map(static fn (PlanetService $b): int => $b->getPlanetId(), $allBodies);
+            if ($allBodyIds !== []) {
+                app(LifeformService::class)->preloadForPlanets($allBodies);
+                BuildingQueueService::preloadForPlanets($allBodyIds);
+                UnitQueueService::preloadForPlanets($allBodyIds);
+                $this->botFleetsaveService->preloadIncomingThreatsForPlanets($allBodyIds);
+            }
+            BotAiFfiService::preloadOrionAndAllianceForPlayer($playerService);
+
+            $researches = [];
+            foreach (self::RESEARCH_KEYS as $tech) {
+                $researches[$tech] = $playerService->getResearchLevel($tech);
+            }
+
+            $empireSaving = false;
+
+            foreach ($playerService->planets->allPlanets() as $planet) {
+                if (microtime(true) >= $deadline || $executed >= $maxActions) {
+                    break;
+                }
+
+                $planet->update();
+                $hasThreat = $this->botFleetsaveService->hasIncomingThreat($planet->getPlanetId());
+                if ($hasThreat && !$dryRun) {
+                    $this->botFleetsaveService->processFleetsave($playerService, $planet, $logger);
+                }
+
+                $ctx = new BotContext(
+                    botId: $user->id,
+                    botName: $user->username,
+                    planetId: $planet->getPlanetId(),
+                    planetName: $planet->getPlanetName(),
+                    profile: $profile,
+                    playerService: $playerService,
+                    planetService: $planet,
+                    researches: $researches,
+                    characterClass: (int) ($user->character_class ?? 0),
+                    subType: $subType,
+                    incomingThreat: $hasThreat,
+                );
+
+                $prediction = $this->botAiFfiService->isAvailable() ? $this->botAiFfiService->predict($ctx) : null;
+                $candidates = $prediction !== null
+                    ? $this->botAiFfiService->buildAutonomousActions($ctx, $prediction)
+                    : [];
+
+                $planetSaving = false;
+                $planetActed = false;
+                foreach ($candidates as $action) {
+                    if (!$this->isActionAllowed($action)) {
+                        continue;
+                    }
+                    if ($action->type === 'strategic' && $action->target === 'save_resources') {
+                        $planetSaving = true;
+                        $empireSaving = true;
+                        break;
+                    }
+                    if ($dryRun) {
+                        $executed++;
+                        $planetActed = true;
+                        if ($logger) {
+                            $logger("   [AUTOPILOT DRY-RUN] {$planet->getPlanetName()} -> {$action->type}:{$action->target} (lvl/qty {$action->targetLevel})");
+                        }
+                        break;
+                    }
+                    if ($this->botTurnService->executeAutopilotAction($ctx, $action, $logger)) {
+                        $executed++;
+                        $planetActed = true;
+                        if ($action->type === 'launch_research') {
+                            ResearchQueueService::clearCache($user->id);
+                            $playerService->updateResearchQueue();
+                        }
+                        $this->logEvent('AUTOPILOT_ACTION', [
+                            'user_id' => $user->id,
+                            'planet_id' => $planet->getPlanetId(),
+                            'action' => $action->type . ':' . $action->target,
+                            'target_level' => $action->targetLevel,
+                        ]);
+                        break;
+                    }
+                }
+
+                // Project Orion (IAS + Lithium converter, zero DM)
+                if (!$dryRun && microtime(true) < $deadline) {
+                    $this->botOrionService->processPlanetOrion(
+                        $playerService,
+                        $planet,
+                        $profile,
+                        $planetSaving,
+                        $logger,
+                        $executed,
+                        $maxActions,
+                        $deadline
+                    );
+                }
+
+                // Uncapped balanced Bunker surplus spending when nothing is actively saving
+                if (!$planetSaving && (!$planetActed || $planet->getObjectLevel('shipyard') >= 1)) {
+                    $built = $this->spendSurplusOnBunker($playerService, $planet, $dryRun, $logger);
+                    if ($built > 0) {
+                        $bunkerBuilt += $built;
+                        $executed++;
+                    }
+                }
+
+                // Debris recycling (strictly non-offensive)
+                if (!$dryRun && microtime(true) < $deadline) {
+                    $this->botCombatService->harvestNearbyDebris($planet, $playerService, 5, $logger);
+                }
+            }
+
+            // Empire-wide non-offensive operations (Orion CC/anomalies, expeditions, intra-empire consolidation)
+            if (!$dryRun && microtime(true) < $deadline) {
+                $this->botOrionService->processEmpireOrion(
+                    $playerService,
+                    $profile,
+                    $subType,
+                    $empireSaving,
+                    $logger,
+                    $executed,
+                    $maxActions,
+                    $deadline
+                );
+                $this->botTurnService->runGlobalExpeditions($playerService, $profile, $logger, $executed, $maxActions, $deadline, 0.85);
+                $this->botTurnService->runResourceConsolidation($playerService, $profile, $logger);
+            }
+
+            $this->logEvent('AUTOPILOT_CYCLE_END', [
+                'user_id' => $user->id,
+                'executed' => $executed,
+                'bunker_built' => $bunkerBuilt,
+                'dry_run' => $dryRun,
+            ]);
+
+            return ['executed' => $executed, 'bunker_built' => $bunkerBuilt, 'skipped' => false, 'reason' => null];
+        } catch (Throwable $e) {
+            $this->logEvent('AUTOPILOT_ERROR', ['user_id' => $userId, 'error' => $e->getMessage()]);
+
+            return ['executed' => $executed, 'bunker_built' => $bunkerBuilt, 'skipped' => false, 'reason' => $e->getMessage()];
+        } finally {
+            $this->playerServiceFactory->clearInstances();
+            BotAiFfiService::clearCache();
+            if ($force || $lock->owner() !== null) {
+                $lock->release();
+            }
+        }
+    }
+
+    /**
+     * Spend free planet surplus on uncapped balanced Bunker defense (plus shield domes if missing).
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    private function spendSurplusOnBunker(
+        PlayerService $playerService,
+        PlanetService $planet,
+        bool $dryRun,
+        callable|null $logger = null,
+    ): int {
+        if ($planet->isMoon() || $planet->getObjectLevel('shipyard') < 1 || $planet->energy()->get() < 0) {
+            return 0;
+        }
+        if ($this->unitQueueService->retrieveQueueItems($planet)->count() >= 3) {
+            return 0;
+        }
+
+        // 1. Missing shield domes first (if requirements met & affordable)
+        foreach (['large_shield_dome', 'small_shield_dome'] as $dome) {
+            if ($planet->getObjectAmount($dome) >= 1) {
+                continue;
+            }
+            if (!ObjectService::objectRequirementsMet($dome, $planet)) {
+                continue;
+            }
+            $price = $this->objectService->getObjectPrice($dome, $planet);
+            if ($planet->hasResources($price)) {
+                if ($dryRun) {
+                    if ($logger) {
+                        $logger("   [AUTOPILOT DRY-RUN] {$planet->getPlanetName()} -> bunker:{$dome} x1");
+                    }
+
+                    return 1;
+                }
+                $obj = $this->objectService->getUnitObjectByMachineName($dome);
+                $this->unitQueueService->add($planet, $obj->id, 1);
+                $this->logEvent('AUTOPILOT_BUNKER', ['planet_id' => $planet->getPlanetId(), 'unit' => $dome, 'amount' => 1]);
+
+                return 1;
+            }
+        }
+
+        // 2. Uncapped balanced Bunker ratio: pick the most under-represented affordable defense unit
+        $rlBase = max(100, $planet->getObjectAmount('rocket_launcher'));
+        $bestUnit = null;
+        $bestDeficitRatio = 0.0;
+        $bestQty = 0;
+
+        foreach (self::BUNKER_RATIO as $unitName => $ratioPerTenRl) {
+            if (!ObjectService::objectRequirementsMet($unitName, $planet)) {
+                continue;
+            }
+            $unitObj = $this->objectService->getUnitObjectByMachineName($unitName);
+            $price = $this->objectService->getObjectPrice($unitName, $planet);
+            $cm = (float) $price->metal->get();
+            $cc = (float) $price->crystal->get();
+            $cd = (float) $price->deuterium->get();
+            $maxM = $cm > 0 ? (int) floor($planet->metal()->get() / $cm) : PHP_INT_MAX;
+            $maxC = $cc > 0 ? (int) floor($planet->crystal()->get() / $cc) : PHP_INT_MAX;
+            $maxD = $cd > 0 ? (int) floor($planet->deuterium()->get() / $cd) : PHP_INT_MAX;
+            $maxAff = max(0, min($maxM, $maxC, $maxD));
+            if ($maxAff <= 0) {
+                continue;
+            }
+
+            $current = $planet->getObjectAmount($unitName);
+            $target = max(1.0, ($rlBase / 10.0) * $ratioPerTenRl);
+            $deficitRatio = ($target - $current) / $target;
+            if ($unitName === 'rocket_launcher' && $bestUnit === null) {
+                $deficitRatio = max($deficitRatio, 0.01);
+            }
+
+            if ($deficitRatio > $bestDeficitRatio || ($bestUnit === null && $maxAff > 0)) {
+                $bestDeficitRatio = $deficitRatio;
+                $bestUnit = $unitObj;
+                $bestQty = min($maxAff, max(1, (int) ceil($maxAff * 0.50)));
+            }
+        }
+
+        if ($bestUnit === null || $bestQty <= 0) {
+            return 0;
+        }
+
+        if ($dryRun) {
+            if ($logger) {
+                $logger("   [AUTOPILOT DRY-RUN] {$planet->getPlanetName()} -> bunker:{$bestUnit->machine_name} x{$bestQty}");
+            }
+
+            return $bestQty;
+        }
+
+        $this->unitQueueService->add($planet, $bestUnit->id, $bestQty);
+        $this->logEvent('AUTOPILOT_BUNKER', [
+            'user_id' => $playerService->getId(),
+            'planet_id' => $planet->getPlanetId(),
+            'unit' => $bestUnit->machine_name,
+            'amount' => $bestQty,
+        ]);
+
+        if ($logger) {
+            $logger("   🛡️ [Autopilot Bunker] {$planet->getPlanetName()} : {$bestQty}x {$bestUnit->machine_name}");
+        }
+
+        return $bestQty;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function logEvent(string $event, array $data): void
+    {
+        $payload = json_encode(array_merge([
+            'timestamp' => Date::now()->format('Y-m-d H:i:s'),
+            'event' => $event,
+        ], $data), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        if ($payload !== false) {
+            Log::channel('bots')->info($payload);
+        }
+    }
+}

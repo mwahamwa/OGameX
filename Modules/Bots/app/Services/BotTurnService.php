@@ -1379,6 +1379,43 @@ class BotTurnService
         return $subTypes[intdiv($botId, 3) % 3];
     }
 
+    /**
+     * Public forwarder for AdminAutopilotService: executes one whitelisted decision action without touching bot flags.
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    public function executeAutopilotAction(BotContext $context, BotAction $decision, callable|null $logger = null): bool
+    {
+        return $this->executeDecisionAction($context, $decision, $logger);
+    }
+
+    /**
+     * Public forwarder for AdminAutopilotService: launches safe Slot 16 expeditions (never attacks or spies).
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    public function runGlobalExpeditions(
+        PlayerService $playerService,
+        string $profile,
+        callable|null $logger,
+        int &$turnActions,
+        int $maxActionsPerTurn,
+        float $turnDeadline,
+        float $expeditionAppetite = 0.75,
+    ): void {
+        $this->processBotGlobalFleetActions($playerService, $profile, $logger, $turnActions, $maxActionsPerTurn, $turnDeadline, $expeditionAppetite, true);
+    }
+
+    /**
+     * Public forwarder for AdminAutopilotService: consolidates surplus resources between owned colonies.
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    public function runResourceConsolidation(PlayerService $playerService, string $profile, callable|null $logger = null): void
+    {
+        $this->processBotResourceConsolidation($playerService, $profile, $logger);
+    }
+
     private function executeDecisionAction(BotContext $context, BotAction $decision, callable|null $logger = null): bool
     {
         try {

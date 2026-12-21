@@ -6,8 +6,10 @@ use Illuminate\Console\Scheduling\Schedule;
 use Modules\Bots\Console\Commands\BenchmarkBotAi;
 use Modules\Bots\Console\Commands\CreateBots;
 use Modules\Bots\Console\Commands\ExportBotAiDataset;
+use Modules\Bots\Console\Commands\RunAdminAutopilot;
 use Modules\Bots\Console\Commands\RunBots;
 use Modules\Bots\Console\Commands\TrainBotAiColab;
+use Modules\Bots\Services\AdminAutopilotService;
 use Modules\Bots\Services\BotAiFfiService;
 use Modules\Bots\Services\BotAiTrajectoryLogger;
 use Modules\Bots\Services\BotCombatService;
@@ -42,6 +44,7 @@ class BotsServiceProvider extends ModuleServiceProvider
             $this->commands([
                 CreateBots::class,
                 RunBots::class,
+                RunAdminAutopilot::class,
                 ExportBotAiDataset::class,
                 TrainBotAiColab::class,
                 BenchmarkBotAi::class,
@@ -74,6 +77,18 @@ class BotsServiceProvider extends ModuleServiceProvider
                 5 => $event->everyFiveMinutes(),
                 default => $event->cron("*/{$intervalMinutes} * * * *"),
             };
+
+            $autopilotMinutes = max(1, (int) config('bots.admin_autopilot_every_minutes', 5));
+            $apEvent = $schedule->command(RunAdminAutopilot::class)
+                ->when(static fn (): bool => app(AdminAutopilotService::class)->isEnabled());
+            match ($autopilotMinutes) {
+                1 => $apEvent->everyMinute(),
+                2 => $apEvent->everyTwoMinutes(),
+                3 => $apEvent->everyThreeMinutes(),
+                4 => $apEvent->everyFourMinutes(),
+                5 => $apEvent->everyFiveMinutes(),
+                default => $apEvent->cron("*/{$autopilotMinutes} * * * *"),
+            };
         });
 
         ModuleSlotService::register('admin.nav', static fn (): string => view('bots::partials.admin-nav-item')->render());
@@ -95,6 +110,7 @@ class BotsServiceProvider extends ModuleServiceProvider
             );
         });
         $this->app->bind(BotTurnService::class);
+        $this->app->bind(AdminAutopilotService::class);
         $this->app->bind(BotLifeformService::class);
         $this->app->bind(BotOrionService::class);
         $this->app->bind(BotCombatService::class);

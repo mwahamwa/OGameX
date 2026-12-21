@@ -73,4 +73,13 @@ return [
     'orion_enabled' => (bool) env('BOT_ORION_ENABLED', true),
 
     'orion_anomaly_cooldown_seconds' => max(60, (int) env('BOT_ORION_ANOMALY_COOLDOWN_SECONDS', 600)),
+
+    /*
+     * Admin Autopilot (keeps is_bot=0 human protections intact; strict non-attack, zero-DM whitelist).
+     */
+    'admin_autopilot_enabled' => (bool) env('ADMIN_AUTOPILOT_ENABLED', false),
+
+    'admin_autopilot_user_ids' => (string) env('ADMIN_AUTOPILOT_USER_IDS', '2'),
+
+    'admin_autopilot_every_minutes' => max(1, (int) env('ADMIN_AUTOPILOT_EVERY_MINUTES', 5)),
 ];

@@ -174,6 +174,24 @@
                         </div>
                     </div>
 
+                    {{-- AUTOPILOTE ADMIN (ECO + BUNKER, SANS ATTAQUE NI AM) --}}
+                    <div style="margin-top: 16px; padding: 10px 14px; border: 1px solid {{ ($autopilotEnabled ?? false) ? '#1e5e3a' : '#2d3f50' }}; background: {{ ($autopilotEnabled ?? false) ? '#0d2216' : '#121820' }}; border-radius: 4px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                        <div style="font-size: 11px; color: #c7d5e0;">
+                            <strong style="color: {{ ($autopilotEnabled ?? false) ? '#2ecc71' : '#e67e22' }};">
+                                {{ ($autopilotEnabled ?? false) ? '● AUTOPILOTE ADMIN ACTIF' : '○ AUTOPILOTE ADMIN INACTIF' }}
+                            </strong>
+                            <span style="margin-left: 8px; color: #8ea4b5;">
+                                Comptes ID: {{ implode(', ', $autopilotUserIds ?? [2]) }} — Éco, Bunker (surplus), Tech, FV, Orion, Expés/Recyclage/Fleetsave (jamais d'attaque, AM, Marchand ni Alliance)
+                            </span>
+                        </div>
+                        <form action="{{ route('admin.bots.autopilot.toggle') }}" method="POST" style="margin: 0;">
+                            @csrf
+                            <button type="submit" class="btn_blue" style="padding: 4px 14px; color: {{ ($autopilotEnabled ?? false) ? '#ffaa88' : '#7ef5a8' }};">
+                                {{ ($autopilotEnabled ?? false) ? 'Désactiver Autopilote' : 'Activer Autopilote' }}
+                            </button>
+                        </form>
+                    </div>
+
                     {{-- LISTE DES BOTS ACTIFS --}}
                     <p class="box_highlight textCenter no_buddies" style="margin-top: 20px;">
                         {{ __('t_admin.bots.active_fleet') }} ({{ count($bots) }})
