@@ -2,10 +2,14 @@
 
 namespace Tests\Feature;
 
+use Illuminate\Support\Facades\Date;
 use Modules\Bots\Services\AdminAutopilotService;
 use Modules\Bots\Services\BotAction;
+use OGame\Models\PlanetActiveItem;
 use OGame\Models\Resources;
 use OGame\Models\User;
+use OGame\Services\ItemService;
+use OGame\Services\SettingsService;
 use Tests\IsolatedAccountTestCase;
 
 class AdminAutopilotTest extends IsolatedAccountTestCase
@@ -83,6 +87,50 @@ class AdminAutopilotTest extends IsolatedAccountTestCase
         $res = $service->processAccount($this->currentUserId, dryRun: true, force: true);
         $this->assertFalse($res['skipped']);
         $this->assertSame(0, $res['bunker_built']);
+    }
+
+    public function testAutopilotBuysAndRenews90dResourceBoosterEvery89Days(): void
+    {
+        $itemService = resolve(ItemService::class);
+        $item = $itemService->getItemByRef(AdminAutopilotService::RESOURCE_BOOSTER_90D_REF);
+        if ($item === null) {
+            $this->markTestSkipped('Dynamic catalog booster item_84b1aedd775abad5_162 not present in test catalog.');
+        }
+
+        $service = resolve(AdminAutopilotService::class);
+        $eco = max(1, (int) resolve(SettingsService::class)->economySpeed());
+        $price = $itemService->getItemPrice($item, $eco);
+        $playerService = $this->planetService->getPlayer();
+        $this->assertNotNull($playerService);
+        $planetCount = count($playerService->planets->allPlanets());
+
+        User::where('id', $this->currentUserId)->update([
+            'is_bot' => false,
+            'vacation_mode' => false,
+            'dark_matter' => $price * ($planetCount + 2),
+        ]);
+
+        // 1. Missing booster -> buys and activates once (90 days) on every colony.
+        $res1 = $service->processAccount($this->currentUserId, dryRun: false, force: true);
+        $this->assertFalse($res1['skipped']);
+        $active = PlanetActiveItem::where('planet_id', $this->planetService->getPlanetId())
+            ->where('item_ref', AdminAutopilotService::RESOURCE_BOOSTER_90D_REF)
+            ->first();
+        $this->assertNotNull($active);
+        $dmAfterFirst = (int) User::where('id', $this->currentUserId)->value('dark_matter');
+        $this->assertSame($price * 2, $dmAfterFirst);
+
+        // 2. ~90 days remaining (> 24h left) -> must NOT buy again.
+        $service->processAccount($this->currentUserId, dryRun: false, force: true);
+        $dmAfterSecond = (int) User::where('id', $this->currentUserId)->value('dark_matter');
+        $this->assertSame($dmAfterFirst, $dmAfterSecond);
+
+        // 3. 12 hours remaining on main planet (day 89.5) -> renews automatically for another 90 days.
+        $active->time_end = (int) Date::now()->timestamp + 43200;
+        $active->save();
+        $service->processAccount($this->currentUserId, dryRun: false, force: true);
+        $dmAfterRenew = (int) User::where('id', $this->currentUserId)->value('dark_matter');
+        $this->assertSame($dmAfterFirst - $price, $dmAfterRenew);
     }
 
     public function testAutopilotToggleSettingPersistsCleanly(): void

@@ -6,8 +6,11 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Log;
 use OGame\Factories\PlayerServiceFactory;
+use OGame\Models\PlanetActiveItem;
 use OGame\Models\User;
+use OGame\Models\UserItem;
 use OGame\Services\BuildingQueueService;
+use OGame\Services\ItemService;
 use OGame\Services\LifeformService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
@@ -22,13 +25,18 @@ use Throwable;
  *
  * Strictly preserves `is_bot = 0` human protections and NEVER runs:
  * - Attacks, raids, ACS strikes, moon destruction, missile strikes, or offensive espionage
- * - Dark Matter spending, Merchant trades, Auctions, or Import/Export
+ * - Dark Matter spending (EXCEPT auto-renewing "Booster de ressources +40% (90 jours)" every 89 days), Merchant trades, Auctions, or Import/Export
  * - Alliance diplomacy, wars, pacts, ceasefires, applications, or chat/messages
  * - Building demolitions or AI training trajectory logging
  */
 class AdminAutopilotService
 {
     public const string SETTING_KEY_ENABLED = 'admin_autopilot_enabled';
+
+    /** Exact shop ref for "Booster de ressources +40% (90 jours)" (auto-renewed every 89 days). */
+    public const string RESOURCE_BOOSTER_90D_REF = 'item_84b1aedd775abad5_162';
+
+    private const int RESOURCE_BOOSTER_RENEW_BEFORE_SECONDS = 86400;
 
     /** @var array<int, string> */
     private const array ALLOWED_CIVIL_UNITS = [
@@ -84,6 +92,7 @@ class AdminAutopilotService
         private BotFleetsaveService $botFleetsaveService,
         private UnitQueueService $unitQueueService,
         private ObjectService $objectService,
+        private ItemService $itemService,
     ) {
     }
 
@@ -195,6 +204,7 @@ class AdminAutopilotService
                 }
 
                 $planet->update();
+                $this->ensureResourceBooster90d($playerService, $planet, $dryRun, $logger);
                 $hasThreat = $this->botFleetsaveService->hasIncomingThreat($planet->getPlanetId());
                 if ($hasThreat && !$dryRun) {
                     $this->botFleetsaveService->processFleetsave($playerService, $planet, $logger);
@@ -371,6 +381,105 @@ class AdminAutopilotService
                 $lock->release();
             }
         }
+    }
+
+    /**
+     * Auto-renew "Booster de ressources +40% (90 jours)" when missing or within 24h of expiry (every 89 days).
+     * Uses existing inventory first, otherwise purchases ONLY this single booster ref with Dark Matter.
+     *
+     * @param (callable(string): void)|null $logger
+     */
+    private function ensureResourceBooster90d(
+        PlayerService $playerService,
+        PlanetService $planet,
+        bool $dryRun,
+        callable|null $logger = null,
+    ): bool {
+        if ($planet->isMoon()) {
+            return false;
+        }
+
+        $item = $this->itemService->getItemByRef(self::RESOURCE_BOOSTER_90D_REF);
+        if ($item === null) {
+            return false;
+        }
+
+        $renewThreshold = (int) Date::now()->timestamp + self::RESOURCE_BOOSTER_RENEW_BEFORE_SECONDS;
+        $hasActive = $planet->getActiveItems()->contains(
+            static fn (PlanetActiveItem $ai): bool => (
+                $ai->item_ref === self::RESOURCE_BOOSTER_90D_REF
+                || ($ai->item_type === 'booster_metal' && $ai->percentage >= 40)
+            ) && $ai->time_end > $renewThreshold
+        );
+        if ($hasActive) {
+            return false;
+        }
+
+        $userId = $playerService->getId();
+        $hasInInventory = UserItem::where('user_id', $userId)
+            ->where('item_ref', self::RESOURCE_BOOSTER_90D_REF)
+            ->where('amount', '>', 0)
+            ->exists();
+
+        $economySpeed = max(1, (int) $this->settingsService->economySpeed());
+        $price = $hasInInventory ? 0 : $this->itemService->getItemPrice($item, $economySpeed);
+
+        if (!$hasInInventory) {
+            $freshUser = $playerService->getUser()->fresh();
+            if ($freshUser === null || $freshUser->dark_matter < $price) {
+                return false;
+            }
+        }
+
+        if ($dryRun) {
+            if ($logger) {
+                $src = $hasInInventory ? 'inventaire' : number_format($price) . ' AM';
+                $logger("   [AUTOPILOT DRY-RUN] {$planet->getPlanetName()} -> booster_40_90d:" . self::RESOURCE_BOOSTER_90D_REF . " ({$src})");
+            }
+
+            return true;
+        }
+
+        if (!$hasInInventory) {
+            $buy = $this->itemService->buyItem($playerService, self::RESOURCE_BOOSTER_90D_REF, $economySpeed);
+            if (!($buy['success'] ?? false)) {
+                $this->logEvent('AUTOPILOT_BOOSTER_ERROR', [
+                    'user_id' => $userId,
+                    'planet_id' => $planet->getPlanetId(),
+                    'stage' => 'buy',
+                    'message' => $buy['message'] ?? 'unknown',
+                ]);
+
+                return false;
+            }
+        }
+
+        $activate = $this->itemService->activateItem($playerService, $planet, self::RESOURCE_BOOSTER_90D_REF);
+        if (!($activate['success'] ?? false)) {
+            $this->logEvent('AUTOPILOT_BOOSTER_ERROR', [
+                'user_id' => $userId,
+                'planet_id' => $planet->getPlanetId(),
+                'stage' => 'activate',
+                'message' => $activate['message'] ?? 'unknown',
+            ]);
+
+            return false;
+        }
+
+        $this->logEvent('AUTOPILOT_BOOSTER', [
+            'user_id' => $userId,
+            'planet_id' => $planet->getPlanetId(),
+            'item_ref' => self::RESOURCE_BOOSTER_90D_REF,
+            'dm_cost' => $price,
+            'from_inventory' => $hasInInventory,
+        ]);
+
+        if ($logger) {
+            $src = $hasInInventory ? 'inventaire' : number_format($price) . ' AM';
+            $logger("   ⚡ [Autopilot Booster] {$planet->getPlanetName()} : +40% (90j) activé ({$src})");
+        }
+
+        return true;
     }
 
     /**

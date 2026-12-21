@@ -75,7 +75,8 @@ return [
     'orion_anomaly_cooldown_seconds' => max(60, (int) env('BOT_ORION_ANOMALY_COOLDOWN_SECONDS', 600)),
 
     /*
-     * Admin Autopilot (keeps is_bot=0 human protections intact; strict non-attack, zero-DM whitelist).
+     * Admin Autopilot (keeps is_bot=0 human protections intact; strict non-attack whitelist;
+     * no DM spending except renewing the 90d +40% resource booster every 89 days).
      */
     'admin_autopilot_enabled' => (bool) env('ADMIN_AUTOPILOT_ENABLED', false),
 
