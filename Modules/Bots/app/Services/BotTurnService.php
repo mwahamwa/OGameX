@@ -3160,14 +3160,45 @@ class BotTurnService
                 continue;
             }
 
-            $needsCrystal = $needy->energy()->get() < 0 || $needy->crystal()->get() < 20000;
-            $needsDeut = $needy->energy()->get() < 0 || $needy->deuterium()->get() < 20000;
-            if (!$needsCrystal && !$needsDeut) {
+            $needyMetalLvl = $needy->getObjectLevel('metal_mine');
+            $needyCrystalLvl = $needy->getObjectLevel('crystal_mine');
+            $needyDeutLvl = $needy->getObjectLevel('deuterium_synthesizer');
+            $isYoungColony = $needyMetalLvl < 30 || $needyCrystalLvl < 25 || $needyDeutLvl < 25;
+
+            $needsEnergy = $needy->energy()->get() < 0;
+            $needsCrystal = $needsEnergy || $needy->crystal()->get() < 20000;
+            $needsDeut = $needsEnergy || $needy->deuterium()->get() < 20000;
+            if (!$needsCrystal && !$needsDeut && !$isYoungColony) {
                 continue;
+            }
+
+            // Compute desired starter/mine-upgrade pack for young colonies, capped to 50% of free storage
+            $wantMetal = 0;
+            $wantCrystal = 0;
+            $wantDeut = 0;
+            if ($isYoungColony) {
+                $mmPrice = ObjectService::getObjectPrice('metal_mine', $needy);
+                $cmPrice = ObjectService::getObjectPrice('crystal_mine', $needy);
+                $dsPrice = ObjectService::getObjectPrice('deuterium_synthesizer', $needy);
+                $freeM = max(0.0, (float) $needy->metalStorage()->get() - (float) $needy->metal()->get());
+                $freeC = max(0.0, (float) $needy->crystalStorage()->get() - (float) $needy->crystal()->get());
+                $freeD = max(0.0, (float) $needy->deuteriumStorage()->get() - (float) $needy->deuterium()->get());
+                $targetM = max((float) $mmPrice->metal->get(), (float) $cmPrice->metal->get(), (float) $dsPrice->metal->get());
+                $targetC = max((float) $mmPrice->crystal->get(), (float) $cmPrice->crystal->get(), (float) $dsPrice->crystal->get());
+                $targetD = max((float) $mmPrice->deuterium->get(), (float) $cmPrice->deuterium->get(), (float) $dsPrice->deuterium->get());
+                $wantMetal = (int) min($freeM * 0.5, max(0.0, $targetM - (float) $needy->metal()->get()));
+                $wantCrystal = (int) min($freeC * 0.5, max(0.0, $targetC - (float) $needy->crystal()->get()));
+                $wantDeut = (int) min($freeD * 0.5, max(0.0, $targetD - (float) $needy->deuterium()->get()));
+                if ($wantMetal + $wantCrystal + $wantDeut < 40000 && !$needsCrystal && !$needsDeut) {
+                    continue;
+                }
             }
 
             foreach ($planets as $donor) {
                 if ($donor->getPlanetId() === $needy->getPlanetId()) {
+                    continue;
+                }
+                if ($isYoungColony && $donor->getObjectLevel('metal_mine') <= $needyMetalLvl) {
                     continue;
                 }
                 $donor->reloadPlanet();
@@ -3176,13 +3207,20 @@ class BotTurnService
                     continue;
                 }
 
+                $sendMetal = 0;
                 $sendCrystal = $needsCrystal && $donor->crystal()->get() > 200000 ? 75000 : 0;
                 $sendDeut = $needsDeut && $donor->deuterium()->get() > 200000 ? 50000 : 0;
-                if ($sendCrystal === 0 && $sendDeut === 0) {
+                if ($isYoungColony && ($wantMetal + $wantCrystal + $wantDeut) >= 40000) {
+                    // Donor contributes at most 5% of its own stockpile so it never hurts its own queue.
+                    $sendMetal = max($sendMetal, (int) min($wantMetal, floor((float) $donor->metal()->get() * 0.05)));
+                    $sendCrystal = max($sendCrystal, (int) min($wantCrystal, floor((float) $donor->crystal()->get() * 0.05)));
+                    $sendDeut = max($sendDeut, (int) min($wantDeut, floor((float) $donor->deuterium()->get() * 0.05)));
+                }
+                if ($sendMetal + $sendCrystal + $sendDeut === 0) {
                     continue;
                 }
 
-                $totalRelief = $sendCrystal + $sendDeut;
+                $totalRelief = $sendMetal + $sendCrystal + $sendDeut;
                 $largeCargoObj = ObjectService::getUnitObjectByMachineName('large_cargo');
                 $smallCargoObj = ObjectService::getUnitObjectByMachineName('small_cargo');
                 $largeCap = $largeCargoObj->properties->capacity->calculate($playerService)->totalValue;
@@ -3203,12 +3241,21 @@ class BotTurnService
                     $allocated += $sendS * $smallCap;
                 }
 
-                if ($units->getAmount() === 0 || $allocated < $totalRelief) {
+                if ($units->getAmount() === 0 || $allocated <= 0) {
+                    continue;
+                }
+
+                // Scale shipment proportionally if donor has limited cargo ships.
+                $scale = min(1.0, (float) $allocated / $totalRelief);
+                $sendMetal = (int) floor($sendMetal * $scale);
+                $sendCrystal = (int) floor($sendCrystal * $scale);
+                $sendDeut = (int) floor($sendDeut * $scale);
+                if ($sendMetal + $sendCrystal + $sendDeut < 10000) {
                     continue;
                 }
 
                 $needyCoord = $needy->getPlanetCoordinates();
-                $reliefRes = new Resources(0, $sendCrystal, $sendDeut, 0);
+                $reliefRes = new Resources($sendMetal, $sendCrystal, $sendDeut, 0);
                 if (!$this->fleetDispatchGuard->canDispatch($donor, $needyCoord, $needy->getPlanetType(), 3, $units, $reliefRes, 10.0, 0)) {
                     continue;
                 }
@@ -3283,11 +3330,26 @@ class BotTurnService
             $metal = (float) $colony->metal()->get();
             $crystal = (float) $colony->crystal()->get();
             $deut = (float) $colony->deuterium()->get();
+            $metalCap = max(1.0, (float) $colony->metalStorage()->get());
+            $crystalCap = max(1.0, (float) $colony->crystalStorage()->get());
+            $nearOverflow = ($metal / $metalCap) >= 0.85 || ($crystal / $crystalCap) >= 0.85;
 
-            // Reserve safety buffer for colony's own development
+            // Let developing colonies keep resources to build their own mines; only export true surplus
+            // above the next mine costs (unless storage is >= 85% full and risks wasting production).
             $bufferMetal = 20000.0;
             $bufferCrystal = 10000.0;
             $bufferDeut = 10000.0;
+            if (!$nearOverflow) {
+                if ($colony->getObjectLevel('metal_mine') < 30) {
+                    continue;
+                }
+                foreach (['metal_mine', 'crystal_mine', 'deuterium_synthesizer'] as $mineName) {
+                    $mPrice = ObjectService::getObjectPrice($mineName, $colony);
+                    $bufferMetal = max($bufferMetal, (float) $mPrice->metal->get());
+                    $bufferCrystal = max($bufferCrystal, (float) $mPrice->crystal->get());
+                    $bufferDeut = max($bufferDeut, (float) $mPrice->deuterium->get());
+                }
+            }
 
             $sendMetal = max(0.0, $metal - $bufferMetal);
             $sendCrystal = max(0.0, $crystal - $bufferCrystal);
