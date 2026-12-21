@@ -217,18 +217,25 @@ class ExpeditionDepletionService
     }
 
     /**
+     * Return the translation key for the communications officer logbook entry.
+     */
+    public function getLogbookEntryKey(int $level): string
+    {
+        $variation = random_int(1, 2);
+
+        return match ($level) {
+            self::LEVEL_PRISTINE => "t_messages.expedition_depletion.logbook_level_0_{$variation}",
+            self::LEVEL_LOW => "t_messages.expedition_depletion.logbook_level_1_{$variation}",
+            self::LEVEL_MEDIUM => "t_messages.expedition_depletion.logbook_level_2_{$variation}",
+            default => 't_messages.expedition_depletion.logbook_level_3_1',
+        };
+    }
+
+    /**
      * Generate communication officer logbook entry for espionage probes on expedition.
      */
     public function getLogbookEntry(int $level): string
     {
-        $variation = random_int(1, 2);
-        $key = match ($level) {
-            self::LEVEL_PRISTINE => "t_messages.expedition_depletion.logbook_level_0_{$variation}",
-            self::LEVEL_LOW => "t_messages.expedition_depletion.logbook_level_1_{$variation}",
-            self::LEVEL_MEDIUM => "t_messages.expedition_depletion.logbook_level_2_{$variation}",
-            default => "t_messages.expedition_depletion.logbook_level_3_1",
-        };
-
-        return __($key);
+        return __($this->getLogbookEntryKey($level));
     }
 }

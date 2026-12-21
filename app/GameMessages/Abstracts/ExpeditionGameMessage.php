@@ -86,12 +86,42 @@ abstract class ExpeditionGameMessage extends GameMessage
             ExpeditionGainShips::class,
             ExpeditionGainDarkMatter::class,
         ], true)) {
-            if (!empty($params['depletion_logbook'])) {
-                $translatedBody .= '<br /><br />' . $params['depletion_logbook'];
+            $logbook = $this->resolveDepletionLogbook($params);
+            if ($logbook !== null) {
+                $translatedBody .= '<br /><br />' . $logbook;
             }
         }
 
         return $translatedBody;
+    }
+
+    /**
+     * Resolve expedition depletion logbook text in the viewer's active locale.
+     * Supports both translation keys (`depletion_logbook_key`) and legacy English strings (`depletion_logbook`).
+     *
+     * @param array<string, mixed> $params
+     */
+    protected function resolveDepletionLogbook(array $params): string|null
+    {
+        if (!empty($params['depletion_logbook_key']) && is_string($params['depletion_logbook_key'])) {
+            return (string) __($params['depletion_logbook_key']);
+        }
+
+        if (empty($params['depletion_logbook']) || !is_string($params['depletion_logbook'])) {
+            return null;
+        }
+
+        $raw = $params['depletion_logbook'];
+        $enEntries = __('t_messages.expedition_depletion', [], 'en');
+        if (is_array($enEntries)) {
+            foreach ($enEntries as $key => $enText) {
+                if ($enText === $raw) {
+                    return (string) __('t_messages.expedition_depletion.' . $key);
+                }
+            }
+        }
+
+        return $raw;
     }
 
     /**

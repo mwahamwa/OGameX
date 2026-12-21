@@ -59,8 +59,9 @@ class ExpeditionGainResources extends ExpeditionGameMessage
             $translatedBody .= '<br /><br />' . __('t_messages.expedition_resources_captured', ['resource_type' => $resourceTypeLabel, 'resource_amount' => $params['resource_amount']]);
         }
 
-        if (!empty($params['depletion_logbook'])) {
-            $translatedBody .= '<br /><br />' . $params['depletion_logbook'];
+        $logbook = $this->resolveDepletionLogbook($params);
+        if ($logbook !== null) {
+            $translatedBody .= '<br /><br />' . $logbook;
         }
 
         return $translatedBody;

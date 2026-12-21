@@ -73,12 +73,12 @@ class ExpeditionMission extends GameMission
     protected ?array $currentDepletion = null;
 
     /**
-     * Communications officer logbook entry for espionage probes.
+     * Communications officer logbook translation key for espionage probes (translated at view time).
      */
-    protected string|null $depletionLogbook = null;
+    protected string|null $depletionLogbookKey = null;
 
     /**
-     * Send an expedition message to player with automatic depletion logbook attachment.
+     * Send an expedition message to player with automatic depletion logbook key attachment.
      *
      * @param PlayerService $player
      * @param class-string<GameMessage> $messageClass
@@ -86,8 +86,8 @@ class ExpeditionMission extends GameMission
      */
     protected function sendExpeditionMessage(PlayerService $player, string $messageClass, array $params): void
     {
-        if ($this->depletionLogbook !== null && !isset($params['depletion_logbook'])) {
-            $params['depletion_logbook'] = $this->depletionLogbook;
+        if ($this->depletionLogbookKey !== null && !isset($params['depletion_logbook_key'])) {
+            $params['depletion_logbook_key'] = $this->depletionLogbookKey;
         }
 
         $this->messageService->sendSystemMessageToPlayer($player, $messageClass, $params);
@@ -207,9 +207,9 @@ class ExpeditionMission extends GameMission
         );
 
         if ($units->getAmountByMachineName('espionage_probe') > 0) {
-            $this->depletionLogbook = $depletionService->getLogbookEntry($this->currentDepletion['level']);
+            $this->depletionLogbookKey = $depletionService->getLogbookEntryKey($this->currentDepletion['level']);
         } else {
-            $this->depletionLogbook = null;
+            $this->depletionLogbookKey = null;
         }
 
         $returnResources = new Resources(0, 0, 0, 0);

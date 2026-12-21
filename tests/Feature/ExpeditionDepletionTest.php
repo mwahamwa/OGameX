@@ -2,7 +2,7 @@
 
 namespace Tests\Feature;
 
-use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Date;
 use OGame\Factories\GameMessageFactory;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\ExpeditionDepletion;
@@ -91,18 +91,18 @@ class ExpeditionDepletionTest extends FleetDispatchTestCase
         // Test temporal decay: travel forward in time
         $interval = $depletionService->getRegenerationInterval();
         // Forward 10 intervals -> 10 visits regenerated -> 30 - 10 = 20 visits (Medium)
-        Carbon::setTestNow(Carbon::now()->addSeconds($interval * 10 + 1));
+        $this->travelTo(Date::now()->addSeconds($interval * 10 + 1));
         $dep = $depletionService->getDepletion(1, 100);
         $this->assertEquals(20, $dep['visits']);
         $this->assertEquals(ExpeditionDepletionService::LEVEL_MEDIUM, $dep['level']);
 
         // Forward another 20 intervals -> total 30 regenerated -> 0 visits (Pristine)
-        Carbon::setTestNow(Carbon::now()->addSeconds($interval * 20 + 1));
+        $this->travelTo(Date::now()->addSeconds($interval * 20 + 1));
         $dep = $depletionService->getDepletion(1, 100);
         $this->assertEquals(0, $dep['visits']);
         $this->assertEquals(ExpeditionDepletionService::LEVEL_PRISTINE, $dep['level']);
 
-        Carbon::setTestNow();
+        $this->travelTo(null);
     }
 
     /**
@@ -166,9 +166,54 @@ class ExpeditionDepletionTest extends FleetDispatchTestCase
             ->first();
 
         $this->assertNotNull($message);
-        $this->assertArrayHasKey('depletion_logbook', $message->params);
+        $this->assertArrayHasKey('depletion_logbook_key', $message->params);
         $messageViewModel = GameMessageFactory::createGameMessage($message);
         $this->assertStringContainsString('logbook', strtolower($messageViewModel->getBody()));
+    }
+
+    /**
+     * Verify both new logbook keys, legacy English logbooks, and return_of_fleet "planet " prefixes
+     * translate cleanly into the viewer's active locale (French).
+     */
+    public function testFrenchMessagesRenderLogbookAndReturnOfFleetLocalized(): void
+    {
+        app()->setLocale('fr');
+        $player = $this->planetService->getPlayer();
+        $this->assertNotNull($player);
+
+        $legacyLogbook = new Message();
+        $legacyLogbook->user_id = $player->getId();
+        $legacyLogbook->key = 'expedition_failed';
+        $legacyLogbook->params = [
+            'message_variation_id' => 5,
+            'depletion_logbook' => 'Entry from the communications officers logbook: It feels great to be the first ones traveling through an unexplored sector.',
+        ];
+        $legacyVm = GameMessageFactory::createGameMessage($legacyLogbook);
+        $this->assertStringContainsString('journal de bord', strtolower($legacyVm->getBody()));
+        $this->assertStringNotContainsString('entry from the communications', strtolower($legacyVm->getBody()));
+
+        $keyLogbook = new Message();
+        $keyLogbook->user_id = $player->getId();
+        $keyLogbook->key = 'expedition_failed';
+        $keyLogbook->params = [
+            'message_variation_id' => 5,
+            'depletion_logbook_key' => 't_messages.expedition_depletion.logbook_level_0_1',
+        ];
+        $keyVm = GameMessageFactory::createGameMessage($keyLogbook);
+        $this->assertStringContainsString('journal de bord', strtolower($keyVm->getBody()));
+
+        $retMsg = new Message();
+        $retMsg->user_id = $player->getId();
+        $retMsg->key = 'return_of_fleet';
+        $retMsg->params = [
+            'from' => '[coordinates]1:2:16[/coordinates]',
+            'to' => 'planet [planet]' . $this->planetService->getPlanetId() . '[/planet]',
+        ];
+        $retVm = GameMessageFactory::createGameMessage($retMsg);
+        $this->assertStringContainsString('sur planète ', strtolower($retVm->getBody()));
+        $this->assertStringNotContainsString('sur planet ', strtolower($retVm->getBody()));
+
+        app()->setLocale('en');
     }
 
     /**
