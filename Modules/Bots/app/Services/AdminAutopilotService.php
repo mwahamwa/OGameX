@@ -185,6 +185,8 @@ class AdminAutopilotService
             $empireSaving = false;
             /** @var array<int, bool> $planetSavingMap */
             $planetSavingMap = [];
+            /** @var array<int, string> $bunkerSaveReasonMap */
+            $bunkerSaveReasonMap = [];
 
             // PASS 1 (strict priority): Emergency fleetsave + Buildings/Research/LF/Orion/Civil ships across ALL colonies
             foreach ($allPlanets as $planet) {
@@ -235,6 +237,24 @@ class AdminAutopilotService
                 });
 
                 $planetSaving = false;
+                // Scan ALL candidates before executing/breaking so Pass 2 never spends savings
+                // earmarked for a pending building or research (even when Pass 1 executes a cheaper action).
+                foreach ($candidates as $candidate) {
+                    if ($candidate->type !== 'strategic' || $candidate->target !== 'save_resources') {
+                        continue;
+                    }
+                    $saveTargetIdx = $candidate->payload['save_target'] ?? null;
+                    $savingTop = (bool) ($candidate->payload['saving_for_top_target'] ?? false);
+                    if ($savingTop || $saveTargetIdx !== null) {
+                        $pct = (int) round(((float) ($candidate->payload['save_progress'] ?? 0.0)) * 100);
+                        $targetLabel = is_int($saveTargetIdx) && isset(BotAiFfiService::MACRO_ACTIONS[$saveTargetIdx])
+                            ? BotAiFfiService::MACRO_ACTIONS[$saveTargetIdx]
+                            : 'bâtiment/recherche';
+                        $bunkerSaveReasonMap[$planet->getPlanetId()] = $pct > 0 ? "{$targetLabel} ({$pct}%)" : $targetLabel;
+                    }
+                    break;
+                }
+
                 foreach ($candidates as $action) {
                     if (!$this->isActionAllowed($action)) {
                         continue;
@@ -309,7 +329,8 @@ class AdminAutopilotService
                 $this->botTurnService->runResourceConsolidation($playerService, $profile, $logger);
             }
 
-            // PASS 2 (leftover surplus ONLY): Balanced uncapped Bunker defense across all non-saving colonies
+            // PASS 2 (leftover surplus ONLY): Balanced uncapped Bunker defense across all colonies
+            // that are NOT saving for a building or research (unless storages are saturated >= 95%).
             foreach ($allPlanets as $planet) {
                 if (microtime(true) >= $deadline || $executed >= $maxActions) {
                     break;
@@ -319,7 +340,8 @@ class AdminAutopilotService
                 }
                 $planet->reloadPlanet();
                 $planet->update();
-                $built = $this->spendSurplusOnBunker($playerService, $planet, $dryRun, $logger);
+                $saveReason = $bunkerSaveReasonMap[$planet->getPlanetId()] ?? null;
+                $built = $this->spendSurplusOnBunker($playerService, $planet, $dryRun, $logger, $saveReason);
                 if ($built > 0) {
                     $bunkerBuilt += $built;
                     $executed++;
@@ -357,12 +379,42 @@ class AdminAutopilotService
         PlanetService $planet,
         bool $dryRun,
         callable|null $logger = null,
+        string|null $saveReason = null,
     ): int {
         if ($planet->isMoon() || $planet->getObjectLevel('shipyard') < 1 || $planet->energy()->get() < 0) {
             return 0;
         }
         if ($this->unitQueueService->retrieveQueueItems($planet)->count() >= 3) {
             return 0;
+        }
+
+        // Hold Bunker defense whenever the planet is saving for a building or research,
+        // except when both metal and crystal storages are saturated (>= 95%) and saving wastes production.
+        $metalCap = max(1.0, (float) $planet->metalStorage()->get());
+        $crystalCap = max(1.0, (float) $planet->crystalStorage()->get());
+        $metalFill = $planet->metal()->get() / $metalCap;
+        $crystalFill = $planet->crystal()->get() / $crystalCap;
+        $isSaturated = $metalFill >= 0.95 && $crystalFill >= 0.95;
+
+        if (!$isSaturated) {
+            if ($saveReason !== null) {
+                if ($logger) {
+                    $logger("   ⏸️ [Autopilot Bunker] {$planet->getPlanetName()} : reporté (économie pour {$saveReason})");
+                }
+
+                return 0;
+            }
+            if ($metalFill < 0.85 && $crystalFill < 0.85) {
+                foreach (['metal_mine', 'crystal_mine', 'deuterium_synthesizer'] as $mine) {
+                    if (!$planet->hasResources($this->objectService->getObjectPrice($mine, $planet))) {
+                        if ($logger) {
+                            $logger("   ⏸️ [Autopilot Bunker] {$planet->getPlanetName()} : reporté (économie pour {$mine})");
+                        }
+
+                        return 0;
+                    }
+                }
+            }
         }
 
         // 1. Missing shield domes first (if requirements met & affordable)

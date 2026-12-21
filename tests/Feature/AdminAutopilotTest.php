@@ -60,6 +60,31 @@ class AdminAutopilotTest extends IsolatedAccountTestCase
         $this->assertFalse((bool) $user->is_bot);
     }
 
+    public function testAutopilotSkipsBunkerWhenSavingForNextMineBelowStorageCap(): void
+    {
+        $service = resolve(AdminAutopilotService::class);
+        User::where('id', $this->currentUserId)->update(['is_bot' => false, 'vacation_mode' => false]);
+
+        $this->planetSetObjectLevel('robot_factory', 2);
+        $this->planetSetObjectLevel('shipyard', 4);
+        $this->planetSetObjectLevel('solar_plant', 25);
+        $this->planetSetObjectLevel('metal_store', 12);
+        $this->planetSetObjectLevel('crystal_store', 12);
+        $this->planetSetObjectLevel('deuterium_store', 12);
+        $this->planetSetObjectLevel('metal_mine', 30);
+        $this->planetSetObjectLevel('crystal_mine', 28);
+        $this->planetSetObjectLevel('deuterium_synthesizer', 26);
+        $this->planetService->reloadPlanet();
+        $this->planetService->updateResourceStorageStats(true);
+        $this->planetAddResources(new Resources(5000000, 1000000, 500000, 0));
+
+        // Dry-run isolates Pass 2 Bunker check without mutating queues; with < 85% storage and unaffordable mines,
+        // Bunker must hold instead of draining savings earmarked for upcoming buildings/research.
+        $res = $service->processAccount($this->currentUserId, dryRun: true, force: true);
+        $this->assertFalse($res['skipped']);
+        $this->assertSame(0, $res['bunker_built']);
+    }
+
     public function testAutopilotToggleSettingPersistsCleanly(): void
     {
         $service = resolve(AdminAutopilotService::class);
