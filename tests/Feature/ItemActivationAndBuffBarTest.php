@@ -231,4 +231,53 @@ class ItemActivationAndBuffBarTest extends IsolatedAccountTestCase
         $response->assertSee(__('t_overview.time_remaining'));
         $response->assertSee('item_item_8ebb3507898d4ba4_276');
     }
+
+    /**
+     * Regression: "Booster de ressources +40% (90 jours)" must classify as booster_all,
+     * sanitize legacy booster_metal records, and boost metal + crystal + deuterium production.
+     */
+    public function testAllResourceBoosterSanitizesAndBoostsAllThreeMines(): void
+    {
+        $itemRef = 'item_84b1aedd775abad5_162';
+        /** @var ItemService $itemService */
+        $itemService = resolve(ItemService::class);
+        if ($itemService->getItemByRef($itemRef) === null) {
+            $this->markTestSkipped("Catalog item {$itemRef} not present in test environment.");
+        }
+
+        $this->planetSetObjectLevel('metal_mine', 20);
+        $this->planetSetObjectLevel('crystal_mine', 20);
+        $this->planetSetObjectLevel('deuterium_synthesizer', 20);
+        $this->planetSetObjectLevel('solar_plant', 30);
+        $this->planetService->reloadPlanet();
+        $this->planetService->updateResourceProductionStats(true);
+
+        $baseMetal = $this->planetService->getMetalProductionPerHour();
+        $baseCrystal = $this->planetService->getCrystalProductionPerHour();
+        $baseDeut = $this->planetService->getDeuteriumProductionPerHour();
+        $this->assertGreaterThan(0, $baseMetal);
+        $this->assertGreaterThan(0, $baseCrystal);
+        $this->assertGreaterThan(0, $baseDeut);
+
+        // Simulate legacy misclassified active record stored as booster_metal
+        $active = PlanetActiveItem::create([
+            'planet_id' => $this->planetService->getPlanetId(),
+            'user_id' => $this->currentUserId,
+            'item_ref' => $itemRef,
+            'item_type' => 'booster_metal',
+            'tier' => 'bronze',
+            'percentage' => 40,
+            'time_start' => time() - 60,
+            'time_end' => time() + 86400,
+        ]);
+
+        $this->planetService->reloadPlanet();
+        $this->planetService->updateResourceProductionStats(true);
+
+        $active->refresh();
+        $this->assertSame('booster_all', $active->item_type);
+        $this->assertGreaterThan($baseMetal, $this->planetService->getMetalProductionPerHour());
+        $this->assertGreaterThan($baseCrystal, $this->planetService->getCrystalProductionPerHour());
+        $this->assertGreaterThan($baseDeut, $this->planetService->getDeuteriumProductionPerHour());
+    }
 }

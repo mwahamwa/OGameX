@@ -1187,13 +1187,7 @@ class ItemService
                 $toAddDeut = max(0, $planet->deuteriumStorage()->get() - $planet->deuterium()->get());
                 $planet->addResources(new Resources($toAddMetal, $toAddCrystal, $toAddDeut, 0));
             } elseif (str_contains($nameKey, 'booster') || str_starts_with($category, 'booster') || in_array($nameKey, ['metal_booster', 'crystal_booster', 'deuterium_booster', 'energy_booster'])) {
-                $itemType = match (true) {
-                    str_contains($nameKey, 'energy') || str_contains($nameKey, 'energie') || str_contains($nameKey, 'nergie') || str_contains($nameKey, 'énergie') => 'booster_energy',
-                    str_contains($nameKey, 'deuterium') || str_contains($nameKey, 'deut__rium') || str_contains($nameKey, 'deut_rium') || str_contains($nameKey, 'deutérium') => 'booster_deuterium',
-                    str_contains($nameKey, 'crystal') || str_contains($nameKey, 'cristal') => 'booster_crystal',
-                    str_contains($nameKey, 'metal') || str_contains($nameKey, 'm__tal') || str_contains($nameKey, 'm_tal') || str_contains($nameKey, 'métal') => 'booster_metal',
-                    default => 'booster_metal',
-                };
+                $itemType = $this->resolveBoosterItemType($nameKey, 'booster_metal');
 
                 $tierKey = $item['tier_key'] ?? 'bronze';
                 if ($itemType === 'booster_energy') {
@@ -1346,13 +1340,7 @@ class ItemService
         }
 
         $nameKey = $itemDef['name_key'] ?? '';
-        $correctType = match (true) {
-            str_contains($nameKey, 'energy') || str_contains($nameKey, 'energie') || str_contains($nameKey, 'nergie') || str_contains($nameKey, 'énergie') => 'booster_energy',
-            str_contains($nameKey, 'deuterium') || str_contains($nameKey, 'deut__rium') || str_contains($nameKey, 'deut_rium') || str_contains($nameKey, 'deutérium') => 'booster_deuterium',
-            str_contains($nameKey, 'crystal') || str_contains($nameKey, 'cristal') => 'booster_crystal',
-            str_contains($nameKey, 'metal') || str_contains($nameKey, 'm__tal') || str_contains($nameKey, 'm_tal') || str_contains($nameKey, 'métal') => 'booster_metal',
-            default => $activeItem->item_type,
-        };
+        $correctType = $this->resolveBoosterItemType($nameKey, $activeItem->item_type);
 
         $changed = false;
         if ($activeItem->item_type !== $correctType) {
@@ -1363,5 +1351,17 @@ class ItemService
         if ($changed) {
             $activeItem->save();
         }
+    }
+
+    private function resolveBoosterItemType(string $nameKey, string $fallback = 'booster_metal'): string
+    {
+        return match (true) {
+            str_contains($nameKey, 'energy') || str_contains($nameKey, 'energie') || str_contains($nameKey, 'nergie') || str_contains($nameKey, 'énergie') => 'booster_energy',
+            str_contains($nameKey, 'deuterium') || str_contains($nameKey, 'deut__rium') || str_contains($nameKey, 'deut_rium') || str_contains($nameKey, 'deutérium') => 'booster_deuterium',
+            str_contains($nameKey, 'crystal') || str_contains($nameKey, 'cristal') => 'booster_crystal',
+            str_contains($nameKey, 'metal') || str_contains($nameKey, 'm__tal') || str_contains($nameKey, 'm_tal') || str_contains($nameKey, 'métal') => 'booster_metal',
+            str_contains($nameKey, 'ressource') || str_contains($nameKey, 'resource') => 'booster_all',
+            default => $fallback,
+        };
     }
 }

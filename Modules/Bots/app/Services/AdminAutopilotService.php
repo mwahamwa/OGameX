@@ -408,7 +408,7 @@ class AdminAutopilotService
         $hasActive = $planet->getActiveItems()->contains(
             static fn (PlanetActiveItem $ai): bool => (
                 $ai->item_ref === self::RESOURCE_BOOSTER_90D_REF
-                || ($ai->item_type === 'booster_metal' && $ai->percentage >= 40)
+                || ($ai->item_type === 'booster_all' && $ai->percentage >= 40)
             ) && $ai->time_end > $renewThreshold
         );
         if ($hasActive) {

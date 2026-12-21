@@ -577,19 +577,22 @@ class GameObjectProduction
         foreach ($activeItems as $activeItem) {
             $percent = $activeItem->percentage / 100;
 
-            if ($activeItem->item_type === 'booster_metal' && $productionIndex->mine->metal->get() > 0) {
+            if (($activeItem->item_type === 'booster_metal' || $activeItem->item_type === 'booster_all') && $productionIndex->mine->metal->get() > 0) {
                 $productionIndex->items->metal->add(
                     new Resource(floor(($productionIndex->mine->metal->get() + $productionIndex->planet_slot->metal->get()) * $percent))
                 );
-            } elseif ($activeItem->item_type === 'booster_crystal' && $productionIndex->mine->crystal->get() > 0) {
+            }
+            if (($activeItem->item_type === 'booster_crystal' || $activeItem->item_type === 'booster_all') && $productionIndex->mine->crystal->get() > 0) {
                 $productionIndex->items->crystal->add(
                     new Resource(floor(($productionIndex->mine->crystal->get() + $productionIndex->planet_slot->crystal->get()) * $percent))
                 );
-            } elseif ($activeItem->item_type === 'booster_deuterium' && $productionIndex->mine->deuterium->get() > 0) {
+            }
+            if (($activeItem->item_type === 'booster_deuterium' || $activeItem->item_type === 'booster_all') && $productionIndex->mine->deuterium->get() > 0) {
                 $productionIndex->items->deuterium->add(
                     new Resource(floor(($productionIndex->mine->deuterium->get() + $productionIndex->planet_slot->deuterium->get()) * $percent))
                 );
-            } elseif ($activeItem->item_type === 'booster_energy' && $productionIndex->mine->energy->get() > 0) {
+            }
+            if ($activeItem->item_type === 'booster_energy' && $productionIndex->mine->energy->get() > 0) {
                 $productionIndex->items->energy->add(
                     new Resource(floor($productionIndex->mine->energy->get() * $percent))
                 );
