@@ -1440,7 +1440,7 @@ class TorchOGameVecEnv:
         was_valid = valid_mask.gather(1, actions.unsqueeze(1)).squeeze(1)
         high_roi_affordable = valid_mask[:, self._high_roi_indices].any(dim=1)
         moon_fac_affordable = self.is_moon & valid_mask[:, self._moon_fac_indices].any(dim=1)
-        save_worthwhile = readiness[:, 47] >= 0.45
+        save_worthwhile = readiness[:, 47] >= 0.65
 
         active = (~is_save) & was_valid
         act_u = actions.unsqueeze(1)
@@ -1733,9 +1733,9 @@ class TorchOGameVecEnv:
         r_blackout = torch.where(new_energy < 0.0, -0.60, 0.0)
 
         r_idle_opp = torch.where(
-            high_roi_affordable | (pre_max_sr >= 0.86),
-            -0.18,
-            torch.where(save_worthwhile, 0.06 * readiness[:, 47], -0.02),
+            high_roi_affordable | (pre_max_sr >= 0.80),
+            -0.25,
+            torch.where(save_worthwhile, 0.015 * readiness[:, 47], -0.05),
         )
         save_reward = r_flow + r_overflow + r_raid_loss + r_raid_gain + r_blackout + r_idle_opp
 

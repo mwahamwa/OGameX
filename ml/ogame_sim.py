@@ -1313,7 +1313,7 @@ def step_planet(
     was_valid = 0 <= action_idx < MACRO_ACTION_DIM and legal_f[action_idx] > 0.5
     high_roi_affordable = any(legal_f[i] > 0.5 for i in (0, 1, 2, 13, 15, 49, 50))
     moon_fac_affordable = state.is_moon and any(legal_f[i] > 0.5 for i in (8, 9, 52, 53, 54))
-    save_worthwhile = readiness[47] >= 0.45
+    save_worthwhile = readiness[47] >= 0.65
 
     spent_m = 0.0
     spent_c = 0.0
@@ -1555,12 +1555,12 @@ def step_planet(
     r_blackout = -0.60 if new_energy < 0.0 else 0.0
 
     if action_idx == 47:
-        # Penalize passive waiting when a high-ROI option is affordable OR any storage is >= 90% full
-        # (matches 24h Prod/Preprod audit: free idle saves cluster on near-full/above-cap worlds).
+        # V13b: curb passive waiting bias (V12/V13 drifted Épargne 0.3% -> 6.9%, costing -4.5% prod/h vs V11).
+        # Reward waiting only when genuinely close (>= 65%) to an unaffordable target and below 80% storage fill.
         r_idle_opp = (
-            -0.18
-            if (high_roi_affordable or max(pre_ratios) >= 0.86)
-            else (0.06 * readiness[47] if save_worthwhile else -0.02)
+            -0.25
+            if (high_roi_affordable or max(pre_ratios) >= 0.80)
+            else (0.015 * readiness[47] if save_worthwhile else -0.05)
         )
         return r_flow + r_overflow + r_raid_loss + r_raid_gain + r_blackout + r_idle_opp
 
