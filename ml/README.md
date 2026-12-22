@@ -1,14 +1,14 @@
-# OGameX Bot AI `v11/v12` (`BotBrainNetV5` — `194D -> 55` active / `204D -> 57` V12 ready, Action-Aware ONNX + Rust `tract-onnx` FFI ABI v3)
+# OGameX Bot AI `v12` (`BotBrainNetV5` — `204D -> 57` active, Action-Aware ONNX + Rust `tract-onnx` FFI ABI v3)
 
-Voir [`docs/BOT_AI_ARCHITECTURE.md`](file:///home/toor/ogamex_preprod/docs/BOT_AI_ARCHITECTURE.md) et [`ml/bot_ai_schema.json`](file:///home/toor/ogamex_preprod/ml/bot_ai_schema.json) pour la spécification complète des `194` entrées (`84` état + `55` masque légal + `55` disponibilité) et `55` actions (`0..47` classique, `48..51` Formes de vie, `52..54` Lunes).
+Voir [`docs/BOT_AI_ARCHITECTURE.md`](file:///home/toor/ogamex_preprod/docs/BOT_AI_ARCHITECTURE.md) et [`ml/bot_ai_schema.json`](file:///home/toor/ogamex_preprod/ml/bot_ai_schema.json) pour la spécification complète des `204` entrées (`90` état : `0..71` classique, `72..79` Formes de vie, `80..83` Lunes, `84..89` Orion/Guerre/Classe d'alliance + `57` masque légal + `57` disponibilité) et `57` actions (`0..47` classique, `48..51` Formes de vie, `52..54` Lunes, `55..56` Orion).
 
 ## 1. Commandes principales
 
-- **Exporter le jeu de données anonymisé (`194D -> 55`) :**
+- **Exporter le jeu de données anonymisé (`204D -> 57`) :**
   ```bash
   d-artisan bot:export-ai-dataset
   ```
-- **Synchroniser le replay buffer V11 (14j, purge des anciens `64/72D`) vers Prod `.196` avant le cron `00:05` :**
+- **Synchroniser le replay buffer V12 (14j, purge des anciens `64/72D`) vers Prod `LXC 102` (`192.168.0.188`) :**
   ```bash
   ./scripts/sync_preprod_replay_to_prod.sh
   ```
@@ -36,14 +36,13 @@ Voir [`docs/BOT_AI_ARCHITECTURE.md`](file:///home/toor/ogamex_preprod/docs/BOT_A
   ```
 
 ## 2. Tests, Diagnostics & Déploiement
-- **Tests Python (parité schéma PHP/Python `194D -> 55`, Physique v2 CPU/GPU, masquage ONNX, `merge_replay_buffer`, Gate V11) :**
+- **Tests Python (parité schéma PHP/Python `204D -> 57`, Physique v2 CPU/GPU, masquage ONNX, `merge_replay_buffer`, Gate V12 — `35/35`) :**
   ```bash
   python3 -m unittest discover -s ml/tests -v
   ```
-- **Recompiler la FFI Rust ABI v3 (`x86_64` Preprod + `aarch64` Prod) :**
+- **Recompiler la FFI Rust ABI v3 (`x86_64` Preprod & Prod `LXC 102` — aucun rebuild ARM64 requis) :**
   ```bash
   d-rust
-  ./scripts/build_rust_arm64.sh --push
   ```
 - **Benchmark live strict sur 100 % des bots & diagnostic flotte complète :**
   ```bash
