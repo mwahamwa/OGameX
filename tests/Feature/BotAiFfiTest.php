@@ -2819,4 +2819,98 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $this->assertSame(1.0, $signals['legal'][5], 'Late-game planet (econLvl=40) must allow upgrading metal_store beyond lvl 15.');
         $this->assertSame(1.0, $signals['legal'][6], 'Late-game planet (econLvl=40) must allow upgrading crystal_store beyond lvl 15.');
     }
+
+    public function test_fusion_throttling_redundant_sat_scrapping_solar_demolition_and_ai_headroom(): void
+    {
+        $botTurnService = resolve(BotTurnService::class);
+        $ffiService = resolve(BotAiFfiService::class);
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $planet = $playerService->planets->current();
+
+        // High Energy Tech (18) + Fusion 18 vastly overproduces energy vs modest mines -> should:
+        // 1) Throttle fusion_plant_percent far below 100% (saving deut) while keeping energy >= 0
+        // 2) Auto-scrap all 40 redundant solar satellites (35% return: +28k crystal, +7k deut, 0 DM)
+        // 3) Keep mines legal in BotAiFfiService via potential Fusion reserve while blocking solar_plant & solar_satellite
+        // 4) Proactively queue solar_plant demolition (even with fusion throttled!)
+        $playerService->setResearchLevel('energy_technology', 18, true);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 20, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 18, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 16, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 15, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('fusion_plant')->id, 18, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_store')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 4, true);
+
+        Planet::where('id', $planet->getPlanetId())->update([
+            'field_max' => 240,
+            'metal' => 500000,
+            'crystal' => 300000,
+            'deuterium' => 200000,
+            'solar_satellite' => 40,
+            'fusion_plant_percent' => 10,
+        ]);
+        $planet->reloadPlanet();
+        $planet->updateResourceStorageStats(true);
+        $planet->updateResourceProductionStats(true);
+
+        $deutProdBefore = $planet->getDeuteriumProductionPerHour();
+        $crystalBefore = $planet->crystal()->get();
+        $deutBefore = $planet->deuterium()->get();
+        $dmBefore = $playerService->getDarkMatter();
+
+        $botTurnService->managePlanetEnergyAndPower($playerService, $planet);
+        $planet->reloadPlanet();
+
+        // 1. Redundant solar satellites must be scrapped (35% of 40 * 2000 C = 28,000 C, 35% of 40 * 500 D = 7,000 D, 0 DM)
+        $this->assertSame(0, $planet->getObjectAmount('solar_satellite'), 'All 40 redundant satellites must be auto-scrapped.');
+        $this->assertSame($dmBefore, $playerService->getDarkMatter(), 'Auto-scrapping satellites must spend 0 Dark Matter.');
+        $this->assertGreaterThanOrEqual($crystalBefore + 28000, $planet->crystal()->get(), 'Scrap Merchant must return 35% crystal.');
+        $this->assertGreaterThanOrEqual($deutBefore + 7000, $planet->deuterium()->get(), 'Scrap Merchant must return 35% deuterium.');
+
+        // 2. Fusion reactor must be throttled below 100%, saving deuterium while maintaining positive energy
+        $throttledPct = $planet->getBuildingPercent('fusion_plant');
+        $this->assertLessThan(10, $throttledPct, 'Overproducing Fusion reactor must be throttled below 100%.');
+        $this->assertGreaterThanOrEqual(0, $planet->energy()->get(), 'Energy balance must stay non-negative after throttling.');
+        $this->assertGreaterThan($deutProdBefore, $planet->getDeuteriumProductionPerHour(), 'Throttling Fusion must increase net deuterium/h.');
+
+        // 3. BotAiFfiService must see potential Fusion reserve: mines stay legal, solar_plant & solar_satellite stay blocked
+        BotAiFfiService::clearCache();
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'bot_fusion_opt',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['energy_technology' => 18],
+            characterClass: 0,
+            subType: BotTurnService::SUBTYPE_BALANCED,
+        );
+        $signals = $ffiService->computeActionSignals($context);
+        $this->assertSame(1.0, $signals['legal'][0], 'metal_mine must remain legal when throttled Fusion has reserve.');
+        $this->assertSame(0.0, $signals['legal'][3], 'solar_plant must be blocked once Fusion dominates.');
+        $this->assertSame(0.0, $signals['legal'][39], 'solar_satellite must be blocked once Fusion dominates.');
+
+        // 4. Proactive solar_plant demolition must trigger even with Fusion throttled and plenty of free fields
+        $botTurnService->manageFullPlanetFields($playerService, $planet, null, false);
+        $queue = resolve(BuildingQueueService::class)->retrieveQueue($planet);
+        $this->assertGreaterThan(0, $queue->count(), 'Obsolete solar_plant demolition must be queued proactively.');
+        $this->assertSame('solar_plant', $queue->queue[0]->object->machine_name);
+        $this->assertSame(14, $queue->queue[0]->level_target, 'Queued solar_plant action must be a demolition (15 -> 14).');
+
+        // 5. Instant Fusion ramp-up when energy dips negative (e.g. after mines grow)
+        $fusionObj = ObjectService::getObjectByMachineName('fusion_plant');
+        $planet->setBuildingPercent($fusionObj->id, 0, true);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 0, true);
+        $planet->updateResourceProductionStats(true);
+        $this->assertLessThan(0, $planet->energy()->get(), 'Precondition: planet with Fusion 0% and Solar 0 must be negative energy.');
+
+        $botTurnService->managePlanetEnergyAndPower($playerService, $planet);
+        $planet->reloadPlanet();
+        $this->assertGreaterThan(0, $planet->getBuildingPercent('fusion_plant'), 'Fusion % must instantly ramp up on energy deficit.');
+        $this->assertGreaterThanOrEqual(0, $planet->energy()->get(), 'Energy must be restored to >= 0 after Fusion ramp-up.');
+    }
 }

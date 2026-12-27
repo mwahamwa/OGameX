@@ -214,6 +214,9 @@ class AdminAutopilotService
 
                 $planet->update();
                 $this->ensureResourceBooster90d($playerService, $planet, $dryRun, $logger);
+                if (!$dryRun) {
+                    $this->botTurnService->managePlanetEnergyAndPower($playerService, $planet, $logger);
+                }
                 $hasThreat = $this->botFleetsaveService->hasIncomingThreat($planet->getPlanetId());
                 if ($hasThreat && !$dryRun) {
                     $this->botFleetsaveService->processFleetsave($playerService, $planet, $logger);
@@ -344,6 +347,12 @@ class AdminAutopilotService
                     }
                 }
                 $planetSavingMap[$planet->getPlanetId()] = $planetSaving;
+
+                // Re-optimize Fusion % / scrap redundant satellites and proactively reclaim obsolete solar_plant fields (0 DM)
+                if (!$dryRun) {
+                    $this->botTurnService->managePlanetEnergyAndPower($playerService, $planet, $logger);
+                    $this->botTurnService->manageFullPlanetFields($playerService, $planet, $logger, false);
+                }
 
                 // Project Orion (IAS + Lithium converter, zero DM)
                 if (!$dryRun && microtime(true) < $deadline && $executed < $maxActions) {

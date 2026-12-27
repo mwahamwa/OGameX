@@ -18,6 +18,7 @@ use Modules\ShipArchitect\Services\CustomShipProductionService;
 use OGame\Enums\CharacterClass;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
+use OGame\GameConstants\UniverseConstants;
 use OGame\GameObjects\Models\Units\UnitCollection;
 use OGame\Models\Enums\PlanetType;
 use OGame\Models\FleetMission;
@@ -35,6 +36,7 @@ use OGame\Services\FleetMissionService;
 use OGame\Services\ImportExportService;
 use OGame\Services\ItemService;
 use OGame\Services\LifeformService;
+use OGame\Services\MilitaryStatisticsService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
@@ -808,7 +810,7 @@ class BotTurnService
                 }
 
                 try {
-                    $this->manageBotCrawlerEnergy($planetService, $logger);
+                    $this->managePlanetEnergyAndPower($playerService, $planetService, $logger);
                 } catch (Throwable $e) {
                     $this->logJson('CRAWLER_ENERGY_ERROR', ['bot' => $bot->username, 'planet' => $planetName], $e);
                 }
@@ -842,7 +844,7 @@ class BotTurnService
                         UnitQueueService::clearCache($planetId);
                         try {
                             $planetService->update();
-                            $this->manageBotCrawlerEnergy($planetService, $logger);
+                            $this->managePlanetEnergyAndPower($playerService, $planetService, $logger);
                         } catch (Throwable) {
                             break;
                         }
@@ -2450,6 +2452,296 @@ class BotTurnService
      * @param PlanetService $planetService
      * @param (callable(string): void)|null $logger
      */
+    /**
+     * Compute exact Fusion Reactor energy production at 100% (including Energy Tech, Officer, Class & Lifeform bonuses).
+     */
+    public static function computeFusionEnergyAt100(PlanetService $planetService, int $fusionLevel, int|null $economySpeed = null): int
+    {
+        if ($fusionLevel <= 0 || $planetService->isMoon()) {
+            return 0;
+        }
+
+        $player = $planetService->getPlayer();
+        if ($player === null) {
+            return 0;
+        }
+
+        try {
+            $fusionObj = ObjectService::getGameObjectsWithProductionByMachineName('fusion_plant');
+            $fusionObj->production->planetService = $planetService;
+            $fusionObj->production->playerService = $player;
+            $fusionObj->production->characterClassService = app(CharacterClassService::class);
+            $fusionObj->production->universe_speed = $economySpeed ?? max(1, (int) resolve(SettingsService::class)->economySpeed());
+
+            return max(0, (int) floor($fusionObj->production->calculate($fusionLevel, 1.0, 1.0)->total->energy->get()));
+        } catch (Throwable) {
+            $player = $planetService->getPlayer();
+            $eTech = $player !== null ? $player->getResearchLevel('energy_technology') : 0;
+
+            return max(0, (int) floor(30.0 * $fusionLevel * pow(1.05 + ($eTech * 0.01), $fusionLevel)));
+        }
+    }
+
+    /**
+     * Compute extra energy immediately available by raising fusion_plant_percent from its current setting to 100%.
+     */
+    public static function computePotentialFusionReserve(PlanetService $planetService, int|null $economySpeed = null): int
+    {
+        if ($planetService->isMoon()) {
+            return 0;
+        }
+
+        $fusionLevel = $planetService->getObjectLevel('fusion_plant');
+        if ($fusionLevel <= 0) {
+            return 0;
+        }
+
+        $fusionPct = $planetService->getBuildingPercent('fusion_plant');
+        if ($fusionPct >= 10) {
+            return 0;
+        }
+
+        // Do not count Fusion reserve if deuterium is critically dry
+        if ($planetService->deuterium()->get() < 500 && $planetService->getDeuteriumProductionPerHour() <= 0) {
+            return 0;
+        }
+
+        $fusion100 = self::computeFusionEnergyAt100($planetService, $fusionLevel, $economySpeed);
+        $fusionNow = (int) floor($fusion100 * ($fusionPct / 10.0));
+
+        return max(0, $fusion100 - $fusionNow);
+    }
+
+    /**
+     * Orchestrates per-planet energy optimization (0 extra SQL when already optimal):
+     * 1. Instant Fusion % ramp-up on energy deficit or crawler overload headroom.
+     * 2. Crawler energy/overload regulation (up to 100% or 150% Collector).
+     * 3. Fusion % throttling to save deuterium when Lifeforms/Fusion overproduce energy.
+     * 4. Automatic Scrap Merchant (35% return, 0 DM) for 100%-redundant solar satellites.
+     */
+    public function managePlanetEnergyAndPower(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        callable|null $logger = null
+    ): void {
+        if ($planetService->isMoon()) {
+            return;
+        }
+
+        $economySpeed = max(1, $this->resolveEconomySpeed());
+        $this->ensureFusionHeadroomForEnergyAndCrawlers($planetService, $economySpeed, $logger);
+        $this->manageBotCrawlerEnergy($planetService, $logger);
+        $this->optimizeFusionPlantPercent($playerService, $planetService, $economySpeed, $logger);
+        $this->scrapRedundantSolarSatellites($playerService, $planetService, $economySpeed, $logger);
+    }
+
+    /**
+     * Ramp up fusion_plant_percent instantaneously (0 cost) if energy is negative or if crawlers
+     * can profitably overload higher with existing Fusion capacity.
+     */
+    private function ensureFusionHeadroomForEnergyAndCrawlers(
+        PlanetService $planetService,
+        int $economySpeed,
+        callable|null $logger = null
+    ): void {
+        $fusionLevel = $planetService->getObjectLevel('fusion_plant');
+        $fusionPct = $planetService->getBuildingPercent('fusion_plant');
+        if ($fusionLevel <= 0 || $fusionPct >= 10) {
+            return;
+        }
+        if ($planetService->deuterium()->get() < 500 && $planetService->getDeuteriumProductionPerHour() <= 0) {
+            return;
+        }
+
+        $energy = (int) $planetService->energy()->get();
+        $extraCrawlerNeed = 0;
+        $crawlerCount = $planetService->getObjectAmount('crawler');
+        $player = $planetService->getPlayer();
+        if ($crawlerCount > 0 && $player !== null) {
+            $user = $player->getUser();
+            $characterClassService = app(CharacterClassService::class);
+            $baseMaxUseful = ($planetService->getObjectLevel('metal_mine')
+                + $planetService->getObjectLevel('crystal_mine')
+                + $planetService->getObjectLevel('deuterium_synthesizer')) * 8;
+            $maxUseful = (int) floor(
+                $baseMaxUseful * $characterClassService->getUsableCrawlersMultiplier($user, $player->hasGeologist())
+            );
+            $effectiveCrawlers = min($crawlerCount, $maxUseful);
+            $maxCrawlerPct = max(10, (int) floor($characterClassService->getMaxCrawlerOverload($user) / 10));
+            $curCrawlerPct = $planetService->getBuildingPercent('crawler');
+            if ($effectiveCrawlers > 0 && $curCrawlerPct < $maxCrawlerPct) {
+                for ($p = $curCrawlerPct; $p < $maxCrawlerPct; $p++) {
+                    $extraCrawlerNeed += $p >= 10 ? ($effectiveCrawlers * 10) : ($effectiveCrawlers * 5);
+                }
+            }
+        }
+
+        $deficit = max(0, -$energy + $extraCrawlerNeed);
+        if ($deficit <= 0) {
+            return;
+        }
+
+        $fusion100 = self::computeFusionEnergyAt100($planetService, $fusionLevel, $economySpeed);
+        if ($fusion100 <= 0) {
+            return;
+        }
+
+        $neededSteps = (int) ceil(($deficit / $fusion100) * 10.0);
+        $targetPct = min(10, $fusionPct + max(1, $neededSteps));
+        if ($targetPct > $fusionPct) {
+            $fusionObj = $this->objectService->getObjectByMachineName('fusion_plant');
+            $planetService->setBuildingPercent($fusionObj->id, $targetPct, true);
+            if ($logger) {
+                $logger("   ⚡ Montée Fusion : {$fusionPct}0% -> {$targetPct}0% sur {$planetService->getPlanetName()}");
+            }
+        }
+    }
+
+    /**
+     * Throttle fusion_plant_percent down to the minimal 10% step that preserves positive energy
+     * plus a safe margin (+5% / +200), eliminating wasted deuterium burn from Lifeform energy bonuses.
+     */
+    private function optimizeFusionPlantPercent(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        int $economySpeed,
+        callable|null $logger = null
+    ): void {
+        $fusionLevel = $planetService->getObjectLevel('fusion_plant');
+        $fusionPct = $planetService->getBuildingPercent('fusion_plant');
+        if ($fusionLevel <= 0 || $fusionPct <= 0) {
+            return;
+        }
+
+        $energyUsed = max(0, (int) $planetService->energyConsumption()->get());
+        $energyMax = (int) $planetService->energyProduction()->get();
+        $fusion100 = self::computeFusionEnergyAt100($planetService, $fusionLevel, $economySpeed);
+        if ($fusion100 <= 0) {
+            return;
+        }
+
+        $fusionNow = (int) floor($fusion100 * ($fusionPct / 10.0));
+        $otherEnergy = max(0, $energyMax - $fusionNow);
+        $margin = max(200, (int) ceil($energyUsed * 0.05));
+        $neededFusion = max(0, ($energyUsed + $margin) - $otherEnergy);
+
+        $targetPct = $neededFusion <= 0
+            ? 0
+            : min(10, (int) ceil(($neededFusion / $fusion100) * 10.0));
+        while ($targetPct < 10 && ($otherEnergy + (int) floor($fusion100 * ($targetPct / 10.0))) < ($energyUsed + $margin)) {
+            $targetPct++;
+        }
+
+        if ($targetPct < $fusionPct) {
+            $fusionObj = $this->objectService->getObjectByMachineName('fusion_plant');
+            $planetService->setBuildingPercent($fusionObj->id, $targetPct, true);
+            if ($logger) {
+                $logger("   ♻️ Régulation Fusion (économie deutérium) : {$fusionPct}0% -> {$targetPct}0% sur {$planetService->getPlanetName()}");
+            }
+            $this->logJson('BOT_ENERGY_FUSION_THROTTLE', [
+                'bot' => $playerService->getUsername(),
+                'planet' => $planetService->getPlanetName(),
+                'fusion_level' => $fusionLevel,
+                'from_pct' => $fusionPct * 10,
+                'to_pct' => $targetPct * 10,
+                'energy_used' => $energyUsed,
+                'fusion_100_energy' => $fusion100,
+            ]);
+        }
+    }
+
+    /**
+     * Automatically scrap 100%-redundant solar satellites at the Scrap Merchant (35% base return, 0 DM)
+     * once Fusion (at 100% potential) + existing solar comfortably cover >= 115% + 500 of total energy demand.
+     */
+    private function scrapRedundantSolarSatellites(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        int $economySpeed,
+        callable|null $logger = null
+    ): void {
+        $satCount = $planetService->getObjectAmount('solar_satellite');
+        $fusionLevel = $planetService->getObjectLevel('fusion_plant');
+        if ($satCount <= 0 || $fusionLevel < 8) {
+            return;
+        }
+
+        // Verify deuterium supply before giving up satellites
+        if ($planetService->deuterium()->get() < 1000 && $planetService->getDeuteriumProductionPerHour() <= 0) {
+            return;
+        }
+
+        $energyUsed = max(0, (int) $planetService->energyConsumption()->get());
+        $energyMax = (int) $planetService->energyProduction()->get();
+        try {
+            $satEnergy = max(0, (int) $planetService->getObjectProduction('solar_satellite', $satCount, true)->energy->get());
+        } catch (Throwable) {
+            $satEach = max(1, (int) floor(($planetService->getPlanetTempMax() + 140) / 6));
+            $satEnergy = $satCount * $satEach;
+        }
+
+        $potentialFusionReserve = self::computePotentialFusionReserve($planetService, $economySpeed);
+        $nonSatMaxEnergy = ($energyMax - $satEnergy) + $potentialFusionReserve;
+        $requiredHeadroom = $energyUsed + max(500, (int) ceil($energyUsed * 0.15));
+        if ($nonSatMaxEnergy < $requiredHeadroom) {
+            return;
+        }
+
+        $satObj = $this->objectService->getObjectByMachineName('solar_satellite');
+        $offerFraction = 0.35; // Base Scrap Merchant offer (0 Dark Matter spent)
+        $metalPerUnit = (int) floor($satObj->price->resources->metal->get() * $offerFraction);
+        $crystalPerUnit = (int) floor($satObj->price->resources->crystal->get() * $offerFraction);
+        $deutPerUnit = (int) floor($satObj->price->resources->deuterium->get() * $offerFraction);
+
+        $freeMetal = max(0.0, $planetService->metalStorage()->get() - $planetService->metal()->get());
+        $freeCrystal = max(0.0, $planetService->crystalStorage()->get() - $planetService->crystal()->get());
+        $freeDeut = max(0.0, $planetService->deuteriumStorage()->get() - $planetService->deuterium()->get());
+
+        $maxByMetal = $metalPerUnit > 0 ? (int) floor($freeMetal / $metalPerUnit) : $satCount;
+        $maxByCrystal = $crystalPerUnit > 0 ? (int) floor($freeCrystal / $crystalPerUnit) : $satCount;
+        $maxByDeut = $deutPerUnit > 0 ? (int) floor($freeDeut / $deutPerUnit) : $satCount;
+
+        $scrapAmount = min($satCount, $maxByMetal, $maxByCrystal, $maxByDeut);
+        if ($scrapAmount <= 0) {
+            return;
+        }
+
+        $returnMetal = (int) floor($satObj->price->resources->metal->get() * $scrapAmount * $offerFraction);
+        $returnCrystal = (int) floor($satObj->price->resources->crystal->get() * $scrapAmount * $offerFraction);
+        $returnDeut = (int) floor($satObj->price->resources->deuterium->get() * $scrapAmount * $offerFraction);
+
+        $planetService->removeUnit('solar_satellite', $scrapAmount, true);
+
+        try {
+            $militaryStatisticsService = resolve(MilitaryStatisticsService::class);
+            $lostPoints = $militaryStatisticsService->calculateMilitaryPointsFromMachineName('solar_satellite', $scrapAmount);
+            if ($lostPoints > 0) {
+                $militaryStatisticsService->addLostPoints($playerService->getUser(), $lostPoints);
+            }
+        } catch (Throwable) {
+            // Non-blocking telemetry
+        }
+
+        $planetService->addResources(new Resources($returnMetal, $returnCrystal, $returnDeut, 0));
+        $planetService->updateResourceProductionStats(true);
+
+        // Smoothly re-balance Fusion % if scrapping satellites dipped energy slightly below 0
+        $this->ensureFusionHeadroomForEnergyAndCrawlers($planetService, $economySpeed, $logger);
+        $this->optimizeFusionPlantPercent($playerService, $planetService, $economySpeed, $logger);
+
+        if ($logger) {
+            $logger("   ♻️ [Ferrailleur] {$scrapAmount} satellites solaires redondants ferraillés sur {$planetService->getPlanetName()} (+{$returnCrystal}C / +{$returnDeut}D)");
+        }
+        $this->logJson('BOT_SCRAP_REDUNDANT_SATELLITES', [
+            'bot' => $playerService->getUsername(),
+            'planet' => $planetService->getPlanetName(),
+            'amount' => $scrapAmount,
+            'crystal' => $returnCrystal,
+            'deuterium' => $returnDeut,
+            'fusion_level' => $fusionLevel,
+        ]);
+    }
+
     private function manageBotCrawlerEnergy(PlanetService $planetService, callable|null $logger = null): void
     {
         $crawlerCount = $planetService->getObjectAmount('crawler');
@@ -2616,27 +2908,48 @@ class BotTurnService
     }
 
     /**
-     * Unblocks a full planet by buying a field extension (DM) or downgrading a redundant building.
+     * Unblocks a full planet by buying a field extension (DM) or downgrading a redundant building,
+     * and proactively dismantles obsolete solar_plant levels once Fusion dominates.
      */
-    private function manageFullPlanetFields(PlayerService $playerService, PlanetService $planetService, callable|null $logger = null): void
-    {
+    public function manageFullPlanetFields(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        callable|null $logger = null,
+        bool $allowDmFieldItems = true
+    ): void {
         if ($planetService->isMoon()) {
             return;
         }
 
         $queue = $this->buildingQueueService->retrieveQueue($planetService);
         $queuedCount = $queue->count();
+        $maxQueueFill = max(1, min(UniverseConstants::MAX_BUILD_QUEUE_TOTAL_ITEMS, (int) config('bots.max_build_queue_fill', 2)));
         $remainingFields = $planetService->getPlanetFieldMax() - ($planetService->getBuildingCount() + $queuedCount);
         $solarLevel = $planetService->getObjectLevel('solar_plant');
         $fusionLevel = $planetService->getObjectLevel('fusion_plant');
 
+        // Check if solar_plant is already in queue so we never stack duplicate demolitions
+        $solarObj = $this->objectService->getObjectByMachineName('solar_plant');
+        $solarAlreadyQueued = false;
+        foreach ($queue->queue as $qItem) {
+            if ($qItem->object->id === $solarObj->id) {
+                $solarAlreadyQueued = true;
+                break;
+            }
+        }
+
         // Proactive Fusion transition: reclaim obsolete solar_plant levels once Fusion dominates
-        // (fusion >= 12 regardless of free fields, or fusion >= 8 when approaching field cap).
+        // (fusion >= 10 regardless of free fields, fusion >= 8 with <= 6 free fields, or Fusion@100% alone covers >= 120% + 500 energy).
+        $energyUsed = max(0, (int) $planetService->energyConsumption()->get());
+        $fusion100 = $fusionLevel > 0 ? self::computeFusionEnergyAt100($planetService, $fusionLevel, max(1, $this->resolveEconomySpeed())) : 0;
+        $fusionDominatesAlone = $fusionLevel >= 8 && $fusion100 >= ((int) ceil($energyUsed * 1.2) + 500);
+
         if ($remainingFields > 1) {
             if (
-                $queuedCount === 0
+                $queuedCount < $maxQueueFill
+                && !$solarAlreadyQueued
                 && $solarLevel >= 1
-                && ($fusionLevel >= 12 || ($fusionLevel >= 8 && $remainingFields <= 4))
+                && ($fusionLevel >= 10 || ($fusionLevel >= 8 && $remainingFields <= 6) || $fusionDominatesAlone)
                 && $this->canSafelyDowngradeSolarPlant($planetService, $solarLevel, 500)
             ) {
                 $this->tryQueueBuildingDowngrade($playerService, $planetService, 'solar_plant', $solarLevel, $logger);
@@ -2647,7 +2960,7 @@ class BotTurnService
 
         $hasTerraformerUnlocked = $planetService->getObjectLevel('nano_factory') >= 1
             && $playerService->getResearchLevel('energy_technology') >= 12
-            && $planetService->energy()->get() >= 0;
+            && ($planetService->energy()->get() + self::computePotentialFusionReserve($planetService)) >= 0;
 
         // If 1 field is reserved and terraformer is unlocked, let normal build handle it
         // (unless fusion >= 8 already makes solar_plant obsolete).
@@ -2656,34 +2969,36 @@ class BotTurnService
         }
 
         // 1. Purchase & activate Planet Fields item if Dark Matter reserve permits (keep >= 50k DM buffer)
-        /** @var ItemService $itemService */
-        $itemService = resolve(ItemService::class);
-        $economySpeed = max(1, $this->resolveEconomySpeed());
-        $user = $playerService->getUser();
-        foreach (['e103_planet_fields_gold', 'e102_planet_fields_silver', 'e101_planet_fields_bronze'] as $itemRef) {
-            $item = $itemService->getItemByRef($itemRef);
-            if ($item === null) {
-                continue;
-            }
-            $price = $itemService->getItemPrice($item, $economySpeed);
-            if ($playerService->getDarkMatter() < ($price + 50000)) {
-                continue;
-            }
-            $buy = $itemService->buyItem($playerService, $itemRef, $economySpeed);
-            if (!empty($buy['success'])) {
-                unset($this->botInventoryCache[$user->id]);
-                $activate = $itemService->activateItem($playerService, $planetService, $itemRef);
-                if (!empty($activate['success'])) {
-                    if ($logger) {
-                        $logger("   📦 [Boutique] Extension de cases {$itemRef} activée sur {$planetService->getPlanetName()}");
+        if ($allowDmFieldItems) {
+            /** @var ItemService $itemService */
+            $itemService = resolve(ItemService::class);
+            $economySpeed = max(1, $this->resolveEconomySpeed());
+            $user = $playerService->getUser();
+            foreach (['e103_planet_fields_gold', 'e102_planet_fields_silver', 'e101_planet_fields_bronze'] as $itemRef) {
+                $item = $itemService->getItemByRef($itemRef);
+                if ($item === null) {
+                    continue;
+                }
+                $price = $itemService->getItemPrice($item, $economySpeed);
+                if ($playerService->getDarkMatter() < ($price + 50000)) {
+                    continue;
+                }
+                $buy = $itemService->buyItem($playerService, $itemRef, $economySpeed);
+                if (!empty($buy['success'])) {
+                    unset($this->botInventoryCache[$user->id]);
+                    $activate = $itemService->activateItem($playerService, $planetService, $itemRef);
+                    if (!empty($activate['success'])) {
+                        if ($logger) {
+                            $logger("   📦 [Boutique] Extension de cases {$itemRef} activée sur {$planetService->getPlanetName()}");
+                        }
+                        $this->logJson('BOT_ACTION_PLANET_FIELD_ITEM', [
+                            'bot' => $playerService->getUsername(),
+                            'planet' => $planetService->getPlanetName(),
+                            'item_ref' => $itemRef,
+                            'dm_cost' => $price,
+                        ]);
+                        return;
                     }
-                    $this->logJson('BOT_ACTION_PLANET_FIELD_ITEM', [
-                        'bot' => $playerService->getUsername(),
-                        'planet' => $planetService->getPlanetName(),
-                        'item_ref' => $itemRef,
-                        'dm_cost' => $price,
-                    ]);
-                    return;
                 }
             }
         }
@@ -2743,7 +3058,9 @@ class BotTurnService
             return false;
         }
 
-        return $planetService->energy()->get() >= ($solarDrop + $minMargin);
+        $effectiveEnergy = $planetService->energy()->get() + self::computePotentialFusionReserve($planetService, max(1, $this->resolveEconomySpeed()));
+
+        return $effectiveEnergy >= ($solarDrop + $minMargin);
     }
 
     /**

@@ -1428,6 +1428,10 @@ class BotAiFfiService
             : (float) $orionWar['war_enemy_fleet_ratio'];
         $customBpOrPvpOrion = ($orionWar['custom_blueprint'] !== null || !empty($orionWar['pvp_orion_active'])) ? 1.0 : 0.0;
 
+        $effectiveEnergyFeature = $energy >= 0.0
+            ? $energy + (float) BotTurnService::computePotentialFusionReserve($planet)
+            : $energy;
+
         return [
             // 0..31: Core v3 features
             0 => $this->clamp(log1p($metal) / 20.0, 0.0, 1.5),
@@ -1436,7 +1440,7 @@ class BotAiFfiService
             3 => $this->clamp($metal / $metalMax, 0.0, 2.0),
             4 => $this->clamp($crystal / $crystalMax, 0.0, 2.0),
             5 => $this->clamp($deut / $deutMax, 0.0, 2.0),
-            6 => $this->clamp($energy / 5000.0, -1.0, 1.0),
+            6 => $this->clamp($effectiveEnergyFeature / 5000.0, -1.0, 1.0),
             7 => $this->clamp($usedFields / $maxFields, 0.0, 1.5),
             8 => $this->clamp((int) ($planetModel->metal_mine ?? 0) / 50.0, 0.0, 1.5),
             9 => $this->clamp((int) ($planetModel->crystal_mine ?? 0) / 50.0, 0.0, 1.5),
@@ -1731,6 +1735,7 @@ class BotAiFfiService
             . '|' . (int) ($planetModel->sensor_phalanx ?? 0)
             . '|' . (int) ($planetModel->jump_gate ?? 0)
             . '|' . $moonCount
+            . '|' . (int) ($planetModel->fusion_plant_percent ?? 10)
             . '|' . (int) ($planetModel->time_last_update ?? 0)
             . '|' . $context->profile
             . '|' . $context->subType
@@ -1760,7 +1765,11 @@ class BotAiFfiService
                 'best_lf_roi_vs_mine' => 0.0,
             ];
 
-        $hasEnergyEmergency = !$isMoon && ($energy < 0 || (($metalLevel + $crystalLevel + $deutLevel) >= 1 && $solarLevel === 0 && $fusionLevel === 0));
+        $potentialFusionReserve = !$isMoon && $fusionLevel > 0 && ((int) ($planetModel->fusion_plant_percent ?? 10)) < 10
+            ? BotTurnService::computePotentialFusionReserve($planet)
+            : 0;
+        $effectiveEnergy = $energy + (float) $potentialFusionReserve;
+        $hasEnergyEmergency = !$isMoon && ($effectiveEnergy < 0 || (($metalLevel + $crystalLevel + $deutLevel) >= 1 && $solarLevel === 0 && $fusionLevel === 0));
         $metalCap = max(10000.0, $context->getMetalStorage());
         $crystalCap = max(10000.0, $context->getCrystalStorage());
         $deutCap = max(10000.0, $context->getDeuteriumStorage());
@@ -1851,7 +1860,7 @@ class BotAiFfiService
                     $queuedBuildingObjectIds,
                     $hasEnergyEmergency,
                     $econLvl,
-                    $energy,
+                    $effectiveEnergy,
                     $metalRatio,
                     $crystalRatio,
                     $deutRatio,
@@ -1934,7 +1943,7 @@ class BotAiFfiService
                 if ($hasEnergyEmergency && $unitName !== 'solar_satellite') {
                     continue;
                 }
-                if ($unitName === 'solar_satellite' && !$hasEnergyEmergency && $energy >= 50) {
+                if ($unitName === 'solar_satellite' && !$hasEnergyEmergency && ($effectiveEnergy >= 50 || ($fusionLevel >= 8 && $effectiveEnergy >= 0))) {
                     continue;
                 }
 
@@ -2174,7 +2183,7 @@ class BotAiFfiService
             'researchInProgress' => $researchInProgress,
             'hasCargoShips' => $currentCargos > 0,
             'hasEnergyEmergency' => $hasEnergyEmergency,
-            'energy' => $energy,
+            'energy' => $effectiveEnergy,
             'buildingQueueFull' => $buildingQueueFull,
             'remainingFields' => $remainingFields,
             'queuedCount' => $queuedCount,
