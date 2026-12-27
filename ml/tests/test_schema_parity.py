@@ -50,7 +50,7 @@ class TestBotAiSchemaParity(unittest.TestCase):
             self.assertEqual(php_buckets.get(idx), expected_name, f"Bucket {idx} mismatch")
 
         self.assertEqual(len(SCHEMA["base_features"]), SCHEMA_BASE_FEATURE_DIM)
-        self.assertEqual(len(SCHEMA_TACTICAL_INDICES), 20)
+        self.assertEqual(len(SCHEMA_TACTICAL_INDICES), 24)
 
     def test_project_features_194_to_168_preserves_legal_and_readiness_alignment(self) -> None:
         # Simulate a future 194D (84 base + 55 legal + 55 readiness) vector projected down to v9 168D (72 + 48 + 48)
@@ -365,7 +365,7 @@ class TestBotAiSchemaParity(unittest.TestCase):
             self.assertEqual(stats["trans"], 1)
             self.assertEqual(stats["raid_real"], 1)
             self.assertEqual(stats["v11_194d"], 3)
-            self.assertEqual(stats["v12_204d"], 1)
+            self.assertEqual(stats["v14_224d"], 1)
 
             with gzip.open(rep, "rt", encoding="utf-8") as fh:
                 kept = [json.loads(line) for line in fh]
@@ -373,8 +373,8 @@ class TestBotAiSchemaParity(unittest.TestCase):
             macro_sv = sorted((r["feature_dim"], r["schema_version"], r["action_dim"]) for r in kept if r["kind"] == "macro")
             self.assertEqual(macro_sv, [(168, 9, 48), (194, 11, 55), (194, 11, 55)])
             raid_row = next(r for r in kept if r["kind"] == "raid")
-            self.assertEqual(len(raid_row["features"]), 204)
-            self.assertEqual(raid_row["schema_version"], 12)
+            self.assertEqual(len(raid_row["features"]), 224)
+            self.assertEqual(raid_row["schema_version"], 14)
 
     def test_v12_save_overflow_guard_cpu_gpu_parity(self) -> None:
         import torch
@@ -440,22 +440,32 @@ class TestBotAiSchemaParity(unittest.TestCase):
         vec_cap = TorchOGameVecEnv.from_sim_states([st_capped], device=device)
         self.assertFalse(bool(vec_cap.valid_action_mask().cpu()[0, 5].item()))
 
-    def test_v12_orion_and_war_204d_cpu_gpu_parity(self) -> None:
+    def test_v14_war_acs_empire_modules_224d_cpu_gpu_parity(self) -> None:
         import torch
-        from bot_ai_schema import SCHEMA_BASE_FEATURE_DIM, SCHEMA_FEATURE_DIM, SCHEMA_MACRO_ACTION_DIM, project_features
+        from bot_ai_schema import (
+            SCHEMA_BASE_FEATURE_DIM,
+            SCHEMA_FEATURE_DIM,
+            SCHEMA_MACRO_ACTION_DIM,
+            SCHEMA_STRATEGY_DIM,
+            project_features,
+        )
         from ogame_sim import SimPlanetState, compute_action_signals
         from ogame_vec_env import TorchOGameVecEnv
         from train_bot_ai import BotBrainNetV5, expand_state_dict_for_schema
 
-        self.assertEqual((SCHEMA_BASE_FEATURE_DIM, SCHEMA_MACRO_ACTION_DIM, SCHEMA_FEATURE_DIM), (90, 57, 204))
+        self.assertEqual(
+            (SCHEMA_BASE_FEATURE_DIM, SCHEMA_MACRO_ACTION_DIM, SCHEMA_FEATURE_DIM, SCHEMA_STRATEGY_DIM),
+            (104, 60, 224, 6),
+        )
         st = SimPlanetState(
-            profile=2,
+            profile=1,
             sub_type=1,
             metal=500_000.0,
             crystal=400_000.0,
             deut=200_000.0,
             levels=[20, 18, 16, 26, 6, 10, 10, 9, 10, 6, 10, 1, 0],
-            techs={"astrophysics": 8, "combustion_drive": 5, "energy_technology": 12},
+            techs={"astrophysics": 8, "combustion_drive": 5, "energy_technology": 12, "computer_technology": 6},
+            combat_ships=60,
             solar_satellites=100,
             max_fields=240,
             ias_lvl=1,
@@ -464,28 +474,61 @@ class TestBotAiSchemaParity(unittest.TestCase):
             orion_anomalies_ready=2,
             in_active_war=True,
             alliance_class=1,
+            war_enemy_in_range=1.0,
+            war_enemy_fleet_ratio=0.75,
+            ally_under_attack=True,
+            open_acs_union_available=True,
+            war_damage_balance=0.35,
+            planet_slot=12,
+            empire_resource_surplus=0.5,
+            sector_threat_density=0.4,
+            event_research_speed=0.25,
+            event_combat_debris_moon=0.2,
+            event_expedition=0.3,
+            has_custom_blueprint=True,
         )
         feats = st.to_features()
-        self.assertEqual(len(feats), 204)
+        self.assertEqual(len(feats), 224)
         self.assertEqual(feats[88], 1.0)
         self.assertAlmostEqual(feats[89], 1.0 / 3.0, places=5)
+        self.assertEqual(feats[90], 1.0)
+        self.assertEqual(feats[92], 1.0)
+        self.assertEqual(feats[93], 1.0)
+        self.assertEqual(feats[103], 1.0)
+        self.assertEqual(len(project_features(feats, 204)), 204)
         self.assertEqual(len(project_features(feats, 194)), 194)
 
         leg_cpu, _ = compute_action_signals(st)
-        self.assertEqual(leg_cpu[55], 1.0)
-        self.assertEqual(leg_cpu[56], 1.0)
+        for act in (55, 56, 57, 58, 59):
+            self.assertEqual(leg_cpu[act], 1.0, f"CPU legal[{act}] must be 1.0")
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         vec = TorchOGameVecEnv.from_sim_states([st], device=device)
+        diff = (vec.to_features()[0].cpu() - torch.tensor(feats, dtype=torch.float32)).abs().max().item()
+        self.assertLess(diff, 1e-4, f"V14 224D CPU-GPU feature mismatch: {diff}")
         vm = vec.valid_action_mask().cpu()
-        self.assertTrue(bool(vm[0, 55].item()))
-        self.assertTrue(bool(vm[0, 56].item()))
+        for act in (55, 56, 57, 58, 59):
+            self.assertTrue(bool(vm[0, act].item()), f"GPU valid_action_mask[{act}] must be True")
 
-        # Lossless weight transfer 194D/55 -> 204D/57
-        src = BotBrainNetV5(hidden_dim=384, num_blocks=5, base_feature_dim=84, macro_action_dim=55)
-        dst = BotBrainNetV5(hidden_dim=384, num_blocks=5, base_feature_dim=90, macro_action_dim=57)
+        # Lossless weight transfer 194D/55/4/18D -> 224D/60/6/24D
+        src = BotBrainNetV5(hidden_dim=128, num_blocks=2, base_feature_dim=84, macro_action_dim=55, strategy_dim=4).eval()
+        dst = BotBrainNetV5(hidden_dim=128, num_blocks=2, base_feature_dim=104, macro_action_dim=60, strategy_dim=6).eval()
+        self.assertEqual(len(src.tactical_indices), 18)
+        self.assertEqual(len(dst.tactical_indices), 24)
         matched, total = expand_state_dict_for_schema(dst, src.state_dict())
         self.assertGreater(matched, 0)
-        self.assertEqual(matched, total)
+        self.assertEqual(matched, len(src.state_dict()))
+
+        v194 = project_features(feats, target_feature_dim=194, target_action_dim=55, source_action_dim=60)
+        v224_from_194 = project_features(v194, target_feature_dim=224, target_action_dim=60, source_action_dim=55)
+        with torch.no_grad():
+            l_src, r_src, b_src, s_src = src(torch.tensor([v194], dtype=torch.float32))
+            l_dst, r_dst, b_dst, s_dst = dst(torch.tensor([v224_from_194], dtype=torch.float32))
+            self.assertEqual(l_dst.shape, (1, 60))
+            self.assertEqual(s_dst.shape, (1, 6))
+            self.assertTrue(torch.allclose(l_src, l_dst[:, :55], atol=1e-5))
+            self.assertTrue(torch.allclose(r_src, r_dst, atol=1e-5))
+            self.assertTrue(torch.allclose(b_src, b_dst, atol=1e-5))
+            self.assertTrue(torch.allclose(s_src, s_dst[:, :4], atol=1e-5))
 
 
 if __name__ == "__main__":

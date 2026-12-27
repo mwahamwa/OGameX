@@ -1,17 +1,18 @@
 {
-  "schema_version": 12,
-  "model_version": "v12",
-  "base_feature_dim": 90,
-  "macro_action_dim": 57,
-  "feature_dim": 204,
-  "strategy_dim": 4,
-  "tactical_indices": [18, 27, 28, 29, 30, 31, 43, 44, 45, 47, 58, 59, 60, 67, 68, 69, 70, 71, 88, 89],
+  "schema_version": 14,
+  "model_version": "v14",
+  "base_feature_dim": 104,
+  "macro_action_dim": 60,
+  "feature_dim": 224,
+  "strategy_dim": 6,
+  "tactical_indices": [18, 27, 28, 29, 30, 31, 43, 44, 45, 47, 58, 59, 60, 67, 68, 69, 70, 71, 88, 89, 91, 92, 94, 95],
   "layouts": [
     {"name": "v6_v8_legacy", "feature_dim": 72, "base_feature_dim": 72, "macro_action_dim": 48, "has_action_signals": false},
     {"name": "v9_action_aware", "feature_dim": 168, "base_feature_dim": 72, "macro_action_dim": 48, "has_action_signals": true},
     {"name": "v10_lifeforms", "feature_dim": 184, "base_feature_dim": 80, "macro_action_dim": 52, "has_action_signals": true},
     {"name": "v10_v11_lifeforms_moons", "feature_dim": 194, "base_feature_dim": 84, "macro_action_dim": 55, "has_action_signals": true},
-    {"name": "v12_orion_wars", "feature_dim": 204, "base_feature_dim": 90, "macro_action_dim": 57, "has_action_signals": true}
+    {"name": "v12_orion_wars", "feature_dim": 204, "base_feature_dim": 90, "macro_action_dim": 57, "has_action_signals": true},
+    {"name": "v14_war_acs_empire_modules", "feature_dim": 224, "base_feature_dim": 104, "macro_action_dim": 60, "has_action_signals": true}
   ],
   "base_features": [
     {"idx": 0, "name": "metal_log", "min": 0.0, "max": 1.5},
@@ -103,7 +104,21 @@
     {"idx": 86, "name": "orion_cc_level_norm", "min": 0.0, "max": 1.5},
     {"idx": 87, "name": "orion_anomalies_ready_norm", "min": 0.0, "max": 1.0},
     {"idx": 88, "name": "in_active_war", "min": 0.0, "max": 1.0},
-    {"idx": 89, "name": "alliance_class_norm", "min": 0.0, "max": 1.0}
+    {"idx": 89, "name": "alliance_class_norm", "min": 0.0, "max": 1.0},
+    {"idx": 90, "name": "war_enemy_in_range", "min": 0.0, "max": 1.0},
+    {"idx": 91, "name": "war_enemy_fleet_ratio", "min": 0.0, "max": 1.5},
+    {"idx": 92, "name": "ally_under_attack", "min": 0.0, "max": 1.0},
+    {"idx": 93, "name": "open_acs_union_available", "min": 0.0, "max": 1.0},
+    {"idx": 94, "name": "alliance_war_damage_balance", "min": -1.0, "max": 1.0},
+    {"idx": 95, "name": "target_is_war_enemy", "min": 0.0, "max": 1.0},
+    {"idx": 96, "name": "is_young_colony", "min": 0.0, "max": 1.0},
+    {"idx": 97, "name": "planet_slot_temp_role", "min": -1.0, "max": 1.0},
+    {"idx": 98, "name": "empire_resource_surplus", "min": 0.0, "max": 1.5},
+    {"idx": 99, "name": "sector_threat_density", "min": 0.0, "max": 1.0},
+    {"idx": 100, "name": "event_research_speed_bonus", "min": 0.0, "max": 1.5},
+    {"idx": 101, "name": "event_combat_debris_moon_bonus", "min": 0.0, "max": 1.5},
+    {"idx": 102, "name": "event_expedition_bonus", "min": 0.0, "max": 1.5},
+    {"idx": 103, "name": "custom_blueprint_or_pvp_orion", "min": 0.0, "max": 1.0}
   ],
   "macro_actions": [
     "build_building:metal_mine",
@@ -162,6 +177,9 @@
     "build_building:sensor_phalanx",
     "build_building:jump_gate",
     "orion:upgrade_ias",
-    "orion:upgrade_control_center"
+    "orion:upgrade_control_center",
+    "acs:launch_or_join_attack",
+    "acs:defend_ally",
+    "ship_architect:build_custom_ship"
   ]
 }

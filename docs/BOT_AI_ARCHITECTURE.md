@@ -1,6 +1,6 @@
-# Architecture de l'IA OGameX (`BotBrainNetV5` / `v11`)
+# Architecture de l'IA OGameX (`BotBrainNetV6` / `v14`)
 
-> **Référence technique à jour (`v11+bc998dfe`)** : fonctionnement de l'IA autonome des bots OGameX (`194` entrées avec conscience des actions légales, de l'épargne, des Formes de vie et des Lunes → `55` actions), moteur d'inférence Rust **ABI v3** (`tract-onnx`), simulateur **Physique v2** multi-jours, **Gate V11 statistique** (`216` empires / `1 200` combats FFI / probes Lunes & Formes de vie) et pipeline GPU local RTX 5060 Ti / Colab CLI.
+> **Référence technique à jour (`v14+d6dc78e2`)** : fonctionnement de l'IA autonome des bots OGameX (`224` entrées : `104` état incluant Formes de vie, Lunes, Project Orion, Guerre/ACS, Vision Empire & Modules Custom + `60` légalité + `60` avancement épargne → `60` actions, `strategy[6]`, tour tactique Guerre/Raid `24D`), moteur d'inférence Rust **ABI v4** (`tract-onnx`, rétro-compatible `72/168/184/194/204/224D`), simulateur **Physique v3** multi-jours (`--rl-horizon 96`, `gamma=0.992`), **Gate V14 statistique** (`216` empires × `168h` / `1 200` combats FFI / sondes Lunes, Formes de vie, Orion, Guerre/Paix & ACS) et pipeline GPU local RTX 5060 Ti (`0 CU`) / Prod `LXC 102` (`192.168.0.188`, `x86_64`).
 
 ---
 
@@ -9,19 +9,19 @@
 ```mermaid
 flowchart TD
     DB["MariaDB (Planètes, Lunes, Formes de vie, Files, Flottes, Techs)"] --> CTX["BotContext + BotAiFfiService::evaluatePlanetActionState() (0 SQL)"]
-    CTX --> FEAT["Vecteur 194 floats (84 état + 55 légalité + 55 avancement épargne)"]
-    FEAT --> FFI["Rust FFI libbot_ai_ffi.so ABI v3 (tract-onnx, lock-free Arc, 72/168/184/194D)"]
-    FFI --> HEADS["4 Sorties ONNX: macro_logits[55] pré-masqués, raid_score[1], batch_scale[1], strategy[4]"]
-    HEADS --> EXEC["BotAiFfiService::buildAutonomousActions() -> BotTurnService (100% choix #1 directs, anti-deadlock Lunes)"]
-    HEADS --> COMBAT["BotCombatService (Veto raid_score isolé + fleet_aggression + Escorte)"]
-    EXEC --> LOG["BotAiTrajectoryLogger (trajectories.jsonl + schema_version=11)"]
-    LOG --> EXPORT["bot:export-ai-dataset (Planètes + Lunes, 168/184/194D)"]
+    CTX --> FEAT["Vecteur 224 floats (104 état + 60 légalité + 60 avancement épargne)"]
+    FEAT --> FFI["Rust FFI libbot_ai_ffi.so ABI v4 (tract-onnx, lock-free Arc, 72..224D, strategy 4/6)"]
+    FFI --> HEADS["4 Sorties ONNX: macro_logits[60] pré-masqués, raid_score[1], batch_scale[1], strategy[6]"]
+    HEADS --> EXEC["BotAiFfiService::buildAutonomousActions() -> BotTurnService (100% choix #1 directs, anti-deadlock Lunes, Orion, ACS, ShipArchitect)"]
+    HEADS --> COMBAT["BotCombatService + BotAcsService (Veto raid_score 24D + war_posture + acs_appetite)"]
+    EXEC --> LOG["BotAiTrajectoryLogger (trajectories.jsonl + schema_version=14)"]
+    LOG --> EXPORT["bot:export-ai-dataset (Planètes + Lunes, 168..224D)"]
     DB --> EXPORT
-    EXPORT --> RB["ReplayBuffer Préprod + Prod (.196)"]
-    RB --> COLAB["Entraînement GPU (RTX 5060 Ti local 0 CU ou Colab CLI L4/T4)"]
+    EXPORT --> RB["ReplayBuffer Préprod + Prod (LXC 102 / 192.168.0.188)"]
+    RB --> COLAB["Entraînement GPU (RTX 5060 Ti local 0 CU, horizon 96h, gamma=0.992)"]
     COLAB --> ONNX["Candidat bot_brain.onnx (opset 14, sans LayerNorm, staging)"]
-    ONNX --> GATE["Gate V11 fail-closed: 216 empires (168h) + 1 200 combats FFI + 48 probes Lunes/FV + parité Rust"]
-    GATE -->|PROMOTE| DEPLOY["Promotion atomique bot_brain.onnx + bot_brain.meta.json + champion.pt -> Prod .196"]
+    ONNX --> GATE["Gate V14 fail-closed: 216 empires (168h) + 1 200 combats FFI + 100 probes Lunes/FV/Orion/Guerre/ACS + parité Rust"]
+    GATE -->|PROMOTE| DEPLOY["Promotion atomique bot_brain.onnx + bot_brain.meta.json + champion.pt -> Prod LXC 102"]
     GATE -->|REJECT| ROLLBACK["Rollback atomique champion + snapshot last_candidate.onnx"]
 ```
 

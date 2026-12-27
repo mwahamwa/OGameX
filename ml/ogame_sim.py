@@ -107,6 +107,8 @@ ORION_PRICES: dict[int, tuple[float, float, float, float]] = {
     56: (52500.0, 37500.0, 22500.0, 1.5),       # orion:upgrade_control_center
 }
 
+CUSTOM_SHIP_PRICE: tuple[float, float, float] = (45000.0, 25000.0, 8000.0)  # 59: ship_architect:build_custom_ship
+
 LIFEFORM_PRICES: dict[int, tuple[float, float, float, float]] = {
     48: (800.0, 400.0, 100.0, 1.45),     # lifeform:unlock_pop
     49: (4000.0, 2000.0, 600.0, 1.48),   # lifeform:econ_building
@@ -219,6 +221,21 @@ class SimPlanetState:
     orion_anomalies_ready: int = 0
     in_active_war: bool = False
     alliance_class: int = 0  # 0=NONE, 1=WARRIOR, 2=TRADER, 3=RESEARCHER
+    # v14 War/ACS, Empire/Role, and Custom Module state
+    war_enemy_in_range: float = 0.0
+    war_enemy_fleet_ratio: float = 0.0
+    ally_under_attack: bool = False
+    open_acs_union_available: bool = False
+    war_damage_balance: float = 0.0
+    target_is_war_enemy: bool = False
+    planet_slot: int = 8
+    empire_resource_surplus: float = 0.0
+    sector_threat_density: float = 0.0
+    event_research_speed: float = 0.0
+    event_combat_debris_moon: float = 0.0
+    event_expedition: float = 0.0
+    has_custom_blueprint: bool = False
+    pvp_orion_active: bool = False
     # Telemetry accumulators
     account_points: float = 0.0
     overflow_waste_eq: float = 0.0
@@ -471,6 +488,23 @@ class SimPlanetState:
             clamp(self.orion_anomalies_ready / 3.0, 0.0, 1.0),
             1.0 if self.in_active_war else 0.0,
             clamp(self.alliance_class / 3.0, 0.0, 1.0),
+            # 90..95: War & ACS tactical telemetry (v14)
+            clamp(self.war_enemy_in_range, 0.0, 1.0),
+            clamp(self.war_enemy_fleet_ratio, 0.0, 1.5),
+            1.0 if self.ally_under_attack else 0.0,
+            1.0 if self.open_acs_union_available else 0.0,
+            clamp(self.war_damage_balance, -1.0, 1.0),
+            1.0 if (self.target_is_war_enemy or (len(raid_ctx) >= 4 and raid_ctx[3] >= 0.99 and self.in_active_war)) else 0.0,
+            # 96..99: Empire vision & planet specialization (v14)
+            1.0 if ((not self.is_moon) and (self.levels[0] < 30 or self.levels[1] < 25 or self.levels[2] < 25)) else 0.0,
+            clamp((8.0 - float(self.planet_slot)) / 7.0, -1.0, 1.0),
+            clamp(self.empire_resource_surplus, 0.0, 1.5),
+            clamp(self.sector_threat_density, 0.0, 1.0),
+            # 100..103: Custom modules & GalacticEvents (v14)
+            clamp(self.event_research_speed, 0.0, 1.5),
+            clamp(self.event_combat_debris_moon, 0.0, 1.5),
+            clamp(self.event_expedition, 0.0, 1.5),
+            1.0 if (self.has_custom_blueprint or self.pvp_orion_active) else 0.0,
         ]
 
     def to_features(
@@ -524,6 +558,8 @@ def action_cost(state: SimPlanetState, action_idx: int) -> tuple[float, float, f
         lvl = state.ias_lvl if action_idx == 55 else state.orion_cc_lvl
         mult = fac ** min(25, max(0, lvl))
         return bm * mult, bc * mult, bd * mult
+    if action_idx == 59:
+        return CUSTOM_SHIP_PRICE
     return 0.0, 0.0, 0.0
 
 
@@ -681,6 +717,24 @@ def _requirements_met(state: SimPlanetState, action_idx: int) -> bool:
             )
         # 56: orion:upgrade_control_center
         return state.ias_lvl >= 1 and (not state.orion_cc_busy) and state.orion_cc_lvl < 25
+
+    if action_idx in (57, 58, 59):
+        if state.is_moon or state.energy_balance() < 0:
+            return False
+        if action_idx == 57:  # acs:launch_or_join_attack
+            return (
+                state.combat_ships >= 20
+                and (state.fleet_slots_max() - state.fleet_slots_used) >= 2
+                and (state.in_active_war or state.open_acs_union_available)
+            )
+        if action_idx == 58:  # acs:defend_ally
+            return (
+                state.combat_ships >= 20
+                and (state.fleet_slots_max() - state.fleet_slots_used) >= 2
+                and state.ally_under_attack
+            )
+        # 59: ship_architect:build_custom_ship
+        return state.has_custom_blueprint and state.levels[9] >= 6 and state.unit_queue_fill < 3
 
     if state.is_moon:
         return True
@@ -867,7 +921,30 @@ def compute_strategy_targets(state: SimPlanetState) -> tuple[float, list[float]]
         fleet_agg += 0.10
     fleet_agg = clamp(fleet_agg, 0.05, 1.0)
 
-    return base_scale, [exp_appetite, merchant_urgency, colonize_priority, fleet_agg]
+    acs_appetite = 0.15
+    if state.ally_under_attack:
+        acs_appetite += 0.35
+    if state.open_acs_union_available:
+        acs_appetite += 0.30
+    if state.in_active_war and state.war_enemy_fleet_ratio >= 0.4:
+        acs_appetite += 0.25
+    if state.profile == 1 or state.alliance_class == 1:
+        acs_appetite += 0.15
+    acs_appetite = clamp(acs_appetite, 0.05, 1.0)
+
+    if state.in_active_war:
+        war_posture = 0.62
+        if state.alliance_class == 1:
+            war_posture += 0.18
+        if state.war_enemy_in_range > 0.2:
+            war_posture += 0.12
+        if state.war_damage_balance < 0.0:
+            war_posture += 0.10
+    else:
+        war_posture = 0.15 + (0.12 if state.profile == 1 else 0.0)
+    war_posture = clamp(war_posture, 0.05, 1.0)
+
+    return base_scale, [exp_appetite, merchant_urgency, colonize_priority, fleet_agg, acs_appetite, war_posture]
 
 
 def target_military_caps(state: SimPlanetState) -> tuple[int, int]:
@@ -1027,6 +1104,19 @@ def roi_reference_action(state: SimPlanetState) -> tuple[int, float, list[float]
         if (cm_lf + 1.5 * cc_lf + 2.5 * cd_lf) <= max(20000.0, state.weighted_prod_h(SIM_SPEED) * 0.8):
             return 48, batch_scale, strategy
 
+    # 6.6. V14 War/ACS & ShipArchitect emergency / wartime response
+    if state.ally_under_attack and len(mask) > 58 and mask[58]:
+        return 58, batch_scale, strategy
+    if (state.in_active_war or state.open_acs_union_available) and len(mask) > 57 and mask[57]:
+        if state.open_acs_union_available or state.war_enemy_in_range >= 0.45:
+            return 57, batch_scale, strategy
+    if state.in_active_war and (state.alliance_class == 1 or state.profile == 1 or state.war_enemy_in_range >= 0.50):
+        target_combat_war, _ = target_military_caps(state)
+        if state.combat_ships < int(target_combat_war * 0.85):
+            for war_a in (59, 34, 33, 35, 32, 36, 30):
+                if war_a < len(mask) and mask[war_a]:
+                    return war_a, batch_scale, strategy
+
     # 7. Exact ROI ranking over mines + plasma + astrophysics + Lifeforms econ
     roi_candidates: list[tuple[float, int]] = []
     for cand in (0, 1, 2, 13, 15, 49, 50):
@@ -1049,8 +1139,8 @@ def roi_reference_action(state: SimPlanetState) -> tuple[int, float, list[float]
                         return raider_a, batch_scale, strategy
         return roi_candidates[0][1], batch_scale, strategy
 
-    # 8. Smart saving when high-ROI target is >= 45% ready
-    if mask[47] and readiness[47] >= 0.45:
+    # 8. Smart saving when high-ROI target is >= 65% ready (aligned with V13b/V14 save reward)
+    if mask[47] and readiness[47] >= 0.65:
         return 47, batch_scale, strategy
 
     # 9. Essential tech & facility unlocks + LF fleet tech
@@ -1219,6 +1309,26 @@ def generate_synthetic_macro_dataset(
                 lf_tech_econ_lvl=lf_te,
                 lf_tech_fleet_lvl=lf_tf,
                 empire_moon_count=rng.randint(0, 3) if tier >= 2 else 0,
+                ias_lvl=0 if tier == 0 else (rng.randint(0, 4) if tier == 1 else rng.randint(0, 12)),
+                orion_lithium=rng.uniform(0.0, 500_000.0) if tier >= 1 else 0.0,
+                orion_cc_lvl=rng.randint(0, 3) if tier <= 1 else rng.randint(0, 15),
+                orion_cc_busy=rng.random() < 0.05,
+                orion_anomalies_ready=rng.randint(0, 4) if tier >= 1 else 0,
+                in_active_war=(in_war := (rng.random() < 0.30)),
+                alliance_class=rng.randint(1, 3),
+                war_enemy_in_range=rng.uniform(0.0, 1.0) if in_war else 0.0,
+                war_enemy_fleet_ratio=rng.uniform(0.0, 1.2) if in_war else 0.0,
+                ally_under_attack=rng.random() < (0.25 if in_war else 0.05),
+                open_acs_union_available=rng.random() < (0.30 if in_war else 0.06),
+                war_damage_balance=rng.uniform(-1.0, 1.0) if in_war else 0.0,
+                planet_slot=rng.randint(1, 15),
+                empire_resource_surplus=rng.uniform(0.0, 1.1) if planet_cnt > 1 else 0.0,
+                sector_threat_density=rng.uniform(0.25, 1.0) if in_war else rng.uniform(0.0, 0.35),
+                event_research_speed=rng.uniform(0.0, 0.75) if rng.random() < 0.15 else 0.0,
+                event_combat_debris_moon=rng.uniform(0.0, 1.2) if rng.random() < 0.15 else 0.0,
+                event_expedition=rng.uniform(0.0, 1.0) if rng.random() < 0.15 else 0.0,
+                has_custom_blueprint=(tier >= 2) and (rng.random() < 0.20),
+                pvp_orion_active=(tier >= 1) and (rng.random() < 0.25),
             )
 
         action_idx, batch_scale, strategy = heuristic_teacher_v4(state)
@@ -1359,7 +1469,8 @@ def step_planet(
             irn = state.tech("intergalactic_research_network")
             lab_eff = max(1.0, state.levels[10] * (1.0 + 0.7 * min(irn, max(0, state.planet_count - 1))))
             disc_mult = 0.75 if state.character_class == 3 else 1.0
-            res_h = ((cm + cc) / (1000.0 * (1.0 + lab_eff) * speed)) * disc_mult
+            ev_res_div = 1.0 + clamp(state.event_research_speed, 0.0, 1.5)
+            res_h = ((cm + cc) / (1000.0 * (1.0 + lab_eff) * speed)) * disc_mult / ev_res_div
             state.pending_res_action = t_idx
             state.research_busy_h = min(12.0, res_h)
             state.research_busy = True
@@ -1395,6 +1506,31 @@ def step_planet(
             state.deut -= cd
             state.orion_cc_lvl += 1
             r_lf_milestone = 0.18 if state.profile in (0, 2) else 0.12
+        elif action_idx == 57:  # acs:launch_or_join_attack
+            acs_fuel = min(state.deut * 0.05, 15000.0)
+            state.deut = max(0.0, state.deut - acs_fuel)
+            spent_d = acs_fuel
+            r_lf_milestone = 0.45 if (state.in_active_war or state.open_acs_union_available) else 0.08
+        elif action_idx == 58:  # acs:defend_ally
+            r_lf_milestone = 0.50 if state.ally_under_attack else 0.05
+        elif action_idx == 59:  # ship_architect:build_custom_ship
+            max_m = int(state.metal // cm) if cm > 0.0 else 9999
+            max_c = int(state.crystal // cc) if cc > 0.0 else 9999
+            max_d = int(state.deut // cd) if cd > 0.0 else 9999
+            max_aff = max(1, min(max_m, max_c, max_d))
+            bs = clamp(float(batch_scale), 0.0, 1.0)
+            batch_n = min(max_aff, max(1, int(round(1.0 + bs * 8.0))))
+            spent_m, spent_c, spent_d = cm * batch_n, cc * batch_n, cd * batch_n
+            state.metal -= spent_m
+            state.crystal -= spent_c
+            state.deut -= spent_d
+            unit_h = (spent_m + spent_c) / (2500.0 * (1.0 + state.levels[9]) * (2.0 ** min(10, state.levels[11])) * speed)
+            state.unit_busy_h = min(6.0, state.unit_busy_h + unit_h)
+            unit_val_k = (cm + cc + cd) / 1000.0
+            state.combat_ships += batch_n
+            state.fleet_power += batch_n * unit_val_k * 1.25
+            if state.in_active_war:
+                r_lf_milestone = 0.42 * (1.25 if state.alliance_class == 1 else 1.0) * (0.5 + 0.5 * clamp(state.war_enemy_in_range, 0.0, 1.0))
         else:
             uname = UNIT_NAMES[action_idx - 28]
             max_m = int(state.metal // cm) if cm > 0.0 else 9999
@@ -1447,6 +1583,8 @@ def step_planet(
                 state.fleet_power += batch_n * unit_val_k
                 if state.is_moon:
                     r_moon_milestone = 0.20
+                elif state.in_active_war and (30 <= action_idx <= 36):
+                    r_lf_milestone += 0.38 * (1.25 if state.alliance_class == 1 else 1.0) * (0.5 + 0.5 * clamp(state.war_enemy_in_range, 0.0, 1.0))
 
     delta_points = (spent_m + spent_c + spent_d) / 1000.0
     state.account_points += delta_points
@@ -1464,7 +1602,8 @@ def step_planet(
     raid_rate = (2.8 if state.profile == 1 else (1.5 if state.sub_type == 2 else 0.55)) * combat_mult * (1.0 + lf_ce) * phalanx_mult * war_mult * warrior_mult
     raid_active = (not state.is_moon) and prev_energy >= 0.0 and raid_power > 0.0 and prev_deut >= 500.0
     max_raid_cap = max(50_000.0, prev_prod * 1.6 * war_cap_mult)
-    raid_income = min(max_raid_cap, raid_power * raid_rate * SIM_DT_H) if raid_active else 0.0
+    ev_raid_mult = 1.0 + 0.15 * clamp(state.event_combat_debris_moon, 0.0, 1.5)
+    raid_income = min(max_raid_cap, raid_power * raid_rate * ev_raid_mult * SIM_DT_H) if raid_active else 0.0
     raid_fuel = min(state.deut * 0.04, raid_income * 0.004) if raid_active else 0.0
     raid_income_eq = raid_income * 1.75
     state.raid_loot_eq += raid_income_eq
@@ -1489,16 +1628,18 @@ def step_planet(
         state.crystal = min(c_cap, raw_c)
         state.deut = min(d_cap, raw_d)
 
-    # Enemy raid check using real defense_power (no Rocket Launcher count exploit!)
+    # Enemy raid check using real defense_power (+ wartime fleet deterrence & war pressure!)
     raid_loss_eq = 0.0
     if prev_threat and (not state.is_moon):
         res_eq = state.metal + 1.5 * state.crystal + 2.5 * state.deut
         _, target_def = target_military_caps(state)
-        need_def_pow = min(float(target_def) * 8.0, max(40.0, res_eq / 5000.0))
-        if state.defense_power < need_def_pow:
-            unprotected = clamp(1.0 - (state.defense_power / max(1.0, need_def_pow)), 0.0, 1.0)
+        war_threat_mult = 1.55 if state.in_active_war else 1.0
+        need_def_pow = min(float(target_def) * 8.0, max(40.0, res_eq / 5000.0)) * war_threat_mult
+        eff_protect = state.defense_power + (0.55 * state.fleet_power if state.in_active_war else 0.0)
+        if eff_protect < need_def_pow:
+            unprotected = clamp(1.0 - (eff_protect / max(1.0, need_def_pow)), 0.0, 1.0)
             jg_shield = 0.40 if state.jump_gate >= 1 else 1.0
-            loss_frac = 0.12 * unprotected * jg_shield
+            loss_frac = min(0.45, 0.12 * war_threat_mult * unprotected * jg_shield)
             loss_m = state.metal * loss_frac
             loss_c = state.crystal * loss_frac
             loss_d = state.deut * loss_frac
@@ -1532,7 +1673,7 @@ def step_planet(
     state.unit_queue_fill = min(3, int(math.ceil(state.unit_busy_h))) if state.unit_busy_h > 0.0 else 0
 
     state.colony_warmup = max(0.0, state.colony_warmup - (1.0 / 24.0))
-    state.incoming_threat = rng.random() < 0.08
+    state.incoming_threat = rng.random() < (0.16 if state.in_active_war else 0.08)
 
     # 4. Pure multi-horizon outcome reward (zero fake r_invest spending bribes)
     if state.is_moon:
@@ -1712,6 +1853,12 @@ def generate_combat_rollouts(
             defenses=rng.randint(0, 500),
             character_class=rng.choice([0, 1, 2, 3]),
             heavy_combat_ratio=(att_bs + att_bc) / max(1, total_att),
+            in_active_war=is_war,
+            alliance_class=rng.randint(1, 3),
+            war_enemy_fleet_ratio=min(1.5, total_att / max(1.0, float(total_def_ships + total_def // 4))) if is_war else 0.0,
+            ally_under_attack=(is_war and rng.random() < 0.20),
+            war_damage_balance=rng.uniform(-1.0, 1.0) if is_war else 0.0,
+            target_is_war_enemy=is_war,
         )
         raid_signal = max(
             0.0,

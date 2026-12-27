@@ -14,6 +14,7 @@ use Modules\ProjectOrion\Services\ControlCenterService;
 use Modules\ProjectOrion\Services\LithiumService;
 use Modules\ProjectOrion\Services\OrionAnomalyService;
 use Modules\ProjectOrion\Services\OrionGroupService;
+use Modules\ShipArchitect\Services\CustomShipProductionService;
 use OGame\Enums\CharacterClass;
 use OGame\Factories\PlanetServiceFactory;
 use OGame\Factories\PlayerServiceFactory;
@@ -1456,6 +1457,36 @@ class BotTurnService
                     $context->profile,
                     $logger
                 );
+            }
+
+            if ($decision->type === 'acs') {
+                if ($decision->target === 'launch_or_join_attack') {
+                    $this->botAcsService->coordinateAcsAttacks($context->playerService, $context->profile, $logger);
+
+                    return true;
+                }
+                if ($decision->target === 'defend_ally') {
+                    $this->botAcsDefendService->coordinateAcsDefend($context->playerService, $context->profile, $logger);
+
+                    return true;
+                }
+
+                return false;
+            }
+
+            if ($decision->type === 'ship_architect' && $decision->target === 'build_custom_ship') {
+                $blueprintId = (int) ($decision->payload['blueprint_id'] ?? 0);
+                if ($blueprintId > 0 && class_exists(CustomShipProductionService::class)) {
+                    resolve(CustomShipProductionService::class)->addProductionOrder(
+                        $planet,
+                        $blueprintId,
+                        max(1, $decision->targetLevel)
+                    );
+
+                    return true;
+                }
+
+                return false;
             }
 
             $object = $this->objectService->getObjectByMachineName($decision->target);

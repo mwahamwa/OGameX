@@ -88,10 +88,12 @@ class BotBrainNetV5(nn.Module):
         num_blocks: int = 3,
         base_feature_dim: int = BASE_FEATURE_DIM,
         macro_action_dim: int = MACRO_ACTION_DIM,
+        strategy_dim: int | None = None,
     ) -> None:
         super().__init__()
         self.base_feature_dim = int(base_feature_dim)
         self.macro_action_dim = int(macro_action_dim)
+        self.strategy_dim = int(strategy_dim) if strategy_dim is not None else (4 if self.macro_action_dim <= 57 else STRATEGY_DIM)
         self.feature_dim = self.base_feature_dim + 2 * self.macro_action_dim
         self.macro_stem = nn.Sequential(
             nn.Linear(self.feature_dim, hidden_dim),
@@ -116,6 +118,22 @@ class BotBrainNetV5(nn.Module):
             nn.SiLU(),
             nn.Linear(head_hid, self.macro_action_dim),
         )
+        # V14 Zero-Init Context Residual Adapter: direct 2-layer path from V14 war/ACS/empire/events
+        # features x[:, 88:base_feature_dim] to action logits. Zero-initialized at output so schema
+        # expansion from V11/V12 is 100% lossless at step 0, while PPO gets undiluted wartime gradients.
+        self.v14_ctx_start = min(88, self.base_feature_dim)
+        self.v14_ctx_dim = max(0, self.base_feature_dim - self.v14_ctx_start)
+        if self.v14_ctx_dim > 0:
+            ctx_out = nn.Linear(64, self.macro_action_dim)
+            nn.init.zeros_(ctx_out.weight)
+            nn.init.zeros_(ctx_out.bias)
+            self.v14_context_head: nn.Module | None = nn.Sequential(
+                nn.Linear(self.v14_ctx_dim, 64),
+                nn.SiLU(),
+                ctx_out,
+            )
+        else:
+            self.v14_context_head = None
         self.batch_scale_head = nn.Sequential(
             nn.Linear(hidden_dim, 64),
             nn.SiLU(),
@@ -123,9 +141,9 @@ class BotBrainNetV5(nn.Module):
             nn.Sigmoid(),
         )
         self.strategy_head = nn.Sequential(
-            nn.Linear(hidden_dim, 64),
+            nn.Linear(hidden_dim + self.base_feature_dim, 64),
             nn.SiLU(),
-            nn.Linear(64, STRATEGY_DIM),
+            nn.Linear(64, self.strategy_dim),
             nn.Sigmoid(),
         )
         # Decoupled Action-Aware Value Critic used only during PPO training (never exported to ONNX)
@@ -138,11 +156,12 @@ class BotBrainNetV5(nn.Module):
             nn.Linear(critic_dim, 1),
         )
 
-        # Tactical raid tower reads the exact same 18 combat-invariant features from x[:, :72]
-        # (enables 100% lossless weight transfer of v8's 0.9766-corr Raid Tower into v9!)
+        # Tactical raid/war tower reads SCHEMA_TACTICAL_INDICES (24D in v14: 18D classic + 6D war/ACS)
+        self.tactical_indices = tuple(i for i in SCHEMA_TACTICAL_INDICES if i < self.base_feature_dim)
+        raid_in_dim = len(self.tactical_indices)
         raid_hid = max(64, hidden_dim // 2)
         self.raid_stem = nn.Sequential(
-            nn.Linear(18, raid_hid),
+            nn.Linear(raid_in_dim, raid_hid),
             nn.SiLU(),
         )
         self.raid_block = ResBlock(raid_hid)
@@ -155,18 +174,21 @@ class BotBrainNetV5(nn.Module):
         )
 
     def _slice_tactical(self, x: torch.Tensor) -> torch.Tensor:
-        return torch.cat(
-            [x[:, 18:19], x[:, 27:32], x[:, 43:46], x[:, 47:48], x[:, 58:61], x[:, 67:72]],
-            dim=1,
-        )
+        return torch.stack([x[:, i] for i in self.tactical_indices], dim=1)
 
     def _score_actions(self, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
         legal = x[:, self.base_feature_dim : self.base_feature_dim + self.macro_action_dim]
         readiness = x[:, self.base_feature_dim + self.macro_action_dim : self.feature_dim]
+        ctx_delta = (
+            self.v14_context_head(x[:, self.v14_ctx_start : self.base_feature_dim])
+            if self.v14_context_head is not None
+            else 0.0
+        )
         raw_logits = torch.clamp(
             self.macro_head(h)
             + self.readiness_gate_head(h) * readiness
-            + self.legal_gate_head(h) * legal,
+            + self.legal_gate_head(h) * legal
+            + ctx_delta,
             -40.0,
             40.0,
         )
@@ -175,6 +197,9 @@ class BotBrainNetV5(nn.Module):
         # When legal_mask is all zeros (e.g. raid-only queries), leaves raw_logits untouched.
         has_mask = torch.clamp(legal.sum(dim=1, keepdim=True), 0.0, 1.0)
         return raw_logits - (1.0 - legal) * has_mask * 1000.0
+
+    def _strategy_input(self, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+        return torch.cat([h.detach(), x[:, : self.base_feature_dim]], dim=1)
 
     def forward_with_value(
         self, x: torch.Tensor
@@ -185,7 +210,7 @@ class BotBrainNetV5(nn.Module):
             self._score_actions(x, h),
             self.raid_out(tac),
             self.batch_scale_head(h),
-            self.strategy_head(h.detach()),
+            self.strategy_head(self._strategy_input(x, h)),
             self.value_head(x).squeeze(-1),
         )
 
@@ -198,7 +223,7 @@ class BotBrainNetV5(nn.Module):
             self._score_actions(x, h),
             self.raid_out(tac),
             self.batch_scale_head(h),
-            self.strategy_head(h.detach()),
+            self.strategy_head(self._strategy_input(x, h)),
         )
 
 
@@ -243,7 +268,7 @@ def load_exported_dataset(
         return [], real_raid_rows
 
     default_batch = 0.45
-    default_strat = [0.45, 0.35, 0.45, 0.50]
+    default_strat = [0.45, 0.35, 0.45, 0.50, 0.35, 0.35][:STRATEGY_DIM]
 
     opener = gzip.open if path.endswith(".gz") else open
     with opener(path, "rt", encoding="utf-8") as fh:
@@ -720,6 +745,51 @@ def expand_state_dict_for_schema(
                 expanded = torch.zeros_like(dst_t)
                 expanded[:copy_act] = src_t[:copy_act]
                 matched[k] = expanded
+            continue
+        # Input-expanded tactical raid stem (e.g. 18D -> 24D): [raid_hid, tactical_in]
+        if k == "raid_stem.0.weight" and src_t.ndim == 2 and src_t.shape[0] == dst_t.shape[0]:
+            expanded = torch.zeros_like(dst_t)
+            copy_tac = min(src_t.shape[1], dst_t.shape[1])
+            expanded[:, :copy_tac] = src_t[:, :copy_tac]
+            matched[k] = expanded
+            continue
+        # Input/output-expanded V14 context residual head: [64, v14_ctx_dim] or [action_dim, 64]
+        if k == "v14_context_head.0.weight" and src_t.ndim == 2 and src_t.shape[0] == dst_t.shape[0]:
+            expanded = torch.zeros_like(dst_t)
+            c_in = min(src_t.shape[1], dst_t.shape[1])
+            expanded[:, :c_in] = src_t[:, :c_in]
+            matched[k] = expanded
+            continue
+        if k in ("v14_context_head.2.weight", "v14_context_head.2.bias"):
+            expanded = torch.zeros_like(dst_t)
+            if src_t.ndim == 2 and src_t.shape[1] == dst_t.shape[1]:
+                expanded[:copy_act, :] = src_t[:copy_act, :]
+                matched[k] = expanded
+            elif src_t.ndim == 1:
+                expanded[:copy_act] = src_t[:copy_act]
+                matched[k] = expanded
+            continue
+        # Input-expanded strategy_head.0.weight: [64, hidden_dim (+ base_feature_dim)]
+        if k == "strategy_head.0.weight" and src_t.ndim == 2 and src_t.shape[0] == dst_t.shape[0]:
+            expanded = torch.zeros_like(dst_t)
+            hid_dim = int(cur_sd["macro_stem.0.weight"].shape[0])
+            copy_hid = min(hid_dim, src_t.shape[1], dst_t.shape[1])
+            expanded[:, :copy_hid] = src_t[:, :copy_hid]
+            if src_t.shape[1] > hid_dim and dst_t.shape[1] > hid_dim:
+                copy_sb = min(src_t.shape[1] - hid_dim, dst_t.shape[1] - hid_dim)
+                expanded[:, hid_dim : hid_dim + copy_sb] = src_t[:, hid_dim : hid_dim + copy_sb]
+            matched[k] = expanded
+            continue
+        # Output-expanded strategy head (e.g. 4D -> 6D): [strategy_dim, 64] or [strategy_dim]
+        if k in ("strategy_head.2.weight", "strategy_head.2.bias"):
+            copy_st = min(src_t.shape[0], dst_t.shape[0])
+            expanded = torch.zeros_like(dst_t)
+            if src_t.ndim == 2 and src_t.shape[1] == dst_t.shape[1]:
+                expanded[:copy_st, :] = src_t[:copy_st, :]
+                matched[k] = expanded
+            elif src_t.ndim == 1:
+                expanded[:copy_st] = src_t[:copy_st]
+                matched[k] = expanded
 
     model.load_state_dict(matched, strict=False)
     return len(matched), len(cur_sd)
@@ -760,10 +830,10 @@ def _eval_gate_vec_score(
     raid_prefixes: tuple[str, ...],
     val_states: list[SimPlanetState],
     device: torch.device,
-    horizon: int = 72,
+    horizon: int = 168,
     seed: int = 777,
 ) -> float:
-    """Ultra-fast GPU-vectorized 3-day (72h) 4-tier holdout validation (~45ms on GPU, disjoint from final Gate)."""
+    """Ultra-fast GPU-vectorized 7-day (168h) 4-tier holdout validation (~90ms on GPU, disjoint from final Gate)."""
     live_backup = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
     was_training = model.training
     model.load_state_dict(candidate_state, strict=False)
@@ -1207,11 +1277,13 @@ def train_and_export(args: argparse.Namespace) -> None:
     rl_batch_envs, rl_episodes_pass, rl_mb_size, bc_batch, raid_batch = resolve_gpu_schedule(
         device, args.rl_batch_envs, args.rl_episodes
     )
+    if args.rl_batch_envs == 0 and args.rl_horizon > 48:
+        rl_batch_envs = max(4096, (rl_batch_envs * 48) // args.rl_horizon)
     print(
         f"[BotAI {ver}] Device: {device} (bf16={use_bf16}) | Passes: {args.passes} | Budget cap: {args.max_minutes:.1f} min"
     )
     print(
-        f"[BotAI {ver} Schedule] rl_batch_envs={rl_batch_envs:,} | rl_episodes/pass={rl_episodes_pass} "
+        f"[BotAI {ver} Schedule] rl_batch_envs={rl_batch_envs:,} | rl_horizon={args.rl_horizon} | rl_episodes/pass={rl_episodes_pass} "
         f"| mb_size={rl_mb_size:,} | bc_batch={bc_batch:,} | raid_batch={raid_batch:,}"
     )
 
@@ -1262,7 +1334,7 @@ def train_and_export(args: argparse.Namespace) -> None:
             print(f"[BotAI {ver}] Warm-start skipped ({exc}); using fresh random initialization.")
     ref_model: BotBrainNetV4 | None = None
     ref_forward: Any = None
-    if warm_started:
+    if warm_started and not getattr(args, "no_init_kl", False):
         ref_model = BotBrainNetV4(hidden_dim=args.hidden_dim, num_blocks=args.num_blocks).to(device)
         ref_model.load_state_dict(model.state_dict(), strict=True)
         ref_model.eval()
@@ -1285,9 +1357,10 @@ def train_and_export(args: argparse.Namespace) -> None:
         + list(model.legal_gate_head.parameters())
         + list(model.batch_scale_head.parameters())
     )
+    v14_ctx_params = list(model.v14_context_head.parameters()) if model.v14_context_head is not None else []
     critic_params = list(model.value_head.parameters())
     strat_params = list(model.strategy_head.parameters())
-    macro_params = macro_core_params + strat_params
+    macro_params = macro_core_params + v14_ctx_params + strat_params
     raid_params = (
         list(model.raid_stem.parameters())
         + list(model.raid_block.parameters())
@@ -1344,17 +1417,84 @@ def train_and_export(args: argparse.Namespace) -> None:
             model, best_macro_state, raid_prefixes, device, episodes=gate_eps
         )
         init_raid_mse = eval_raid_mse(model, raid_val, device)
-        best_score = init_val_r
-        best_val_gate_score = init_val_gate_r
-        best_val_gate_state = {k: v.detach().cpu().clone() for k, v in best_macro_state.items()}
-        best_gate_score = init_gate_r
-        best_gate_macro_state = {k: v.detach().cpu().clone() for k, v in best_macro_state.items()}
+        best_score = -1e9 if schema_expanded else init_val_r
+        best_val_gate_score = -1e9 if schema_expanded else init_val_gate_r
+        best_val_gate_state = None if schema_expanded else {k: v.detach().cpu().clone() for k, v in best_macro_state.items()}
+        best_gate_score = -1e9 if schema_expanded else init_gate_r
+        best_gate_macro_state = None if schema_expanded else {k: v.detach().cpu().clone() for k, v in best_macro_state.items()}
         best_raid_mse = init_raid_mse
         print(
             f"[BotAI {ver}] Warm-start baseline floor: 48h_reward={init_val_r:.4f} "
-            f"(tech={init_tech:.1f}%) | val_holdout={init_val_gate_r:.4f} | val_slice={init_gate_r:.4f} "
-            f"| raid_val_mse={init_raid_mse:.4f}"
+            f"(tech={init_tech:.1f}%) | val_holdout_168h={init_val_gate_r:.4f} | val_slice={init_gate_r:.4f} "
+            f"| raid_val_mse={init_raid_mse:.4f} (schema_expanded={schema_expanded})"
         )
+        if schema_expanded:
+            # 1. Fast supervised warm-up on strategy_head ONLY (reads raw [0..base_dim] + detached h).
+            # 2. Frozen-core contrastive warm-up on v14_context_head ONLY (macro_core_params untouched!):
+            #    peacetime states keep ctx_delta ~= 0.0 (preserving 100% of V12's 90-pt economy),
+            #    while wartime/ACS states wake up fleet/ACS/ShipArchitect reflexes before 96h PPO!
+            sx, sy, s_bs, s_st, s_aux, s_w = _pack_macro_tensors(base_synth_rows, device)
+            st_opt = _make_adamw(strat_params, lr=3e-3, weight_decay=1e-4, device=device)
+            n_sx = sx.shape[0]
+            for _ in range(12):
+                model.train()
+                perm_s = torch.randperm(n_sx, device=device)
+                for start in range(0, n_sx, bc_batch):
+                    idx = perm_s[start : start + bc_batch]
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        _, _, _, pred_st_w = compiled_macro_forward(sx[idx])
+                    st_loss = F.mse_loss(pred_st_w.float(), s_st[idx])
+                    st_opt.zero_grad(set_to_none=True)
+                    st_loss.backward()
+                    torch.nn.utils.clip_grad_norm_(strat_params, 2.0)
+                    st_opt.step()
+            if v14_ctx_params and model.v14_context_head is not None:
+                s_mask = infer_bc_legal_mask(sx, sy)
+                ctx_opt = _make_adamw(v14_ctx_params, lr=3e-3, weight_decay=1e-4, device=device)
+                is_war_row = (sx[:, 88] > 0.5) | (sx[:, 92] > 0.5) | (sx[:, 93] > 0.5)
+                is_war_act = ((sy >= 30) & (sy <= 36)) | (sy >= 57)
+                war_sup = is_war_row & is_war_act
+                peace_sup = ~is_war_row
+                for _ in range(8):
+                    model.train()
+                    perm_c = torch.randperm(n_sx, device=device)
+                    for start in range(0, n_sx, bc_batch):
+                        idx = perm_c[start : start + bc_batch]
+                        bx_c = sx[idx]
+                        with torch.no_grad():
+                            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                                h_c = model.macro_blocks(model.macro_stem(bx_c))
+                                leg_c = bx_c[:, model.base_feature_dim : model.base_feature_dim + model.macro_action_dim]
+                                rdy_c = bx_c[:, model.base_feature_dim + model.macro_action_dim : model.feature_dim]
+                                base_logits_c = (
+                                    model.macro_head(h_c)
+                                    + model.readiness_gate_head(h_c) * rdy_c
+                                    + model.legal_gate_head(h_c) * leg_c
+                                ).float()
+                        ctx_out = model.v14_context_head(bx_c[:, model.v14_ctx_start : model.base_feature_dim]).float()
+                        tot_logits = torch.clamp(base_logits_c + ctx_out, -40.0, 40.0).masked_fill(~s_mask[idx], -1e9)
+                        w_sel = war_sup[idx]
+                        p_sel = peace_sup[idx]
+                        loss_c = torch.zeros((), dtype=torch.float32, device=device)
+                        if bool(w_sel.any().item()):
+                            loss_c = loss_c + F.cross_entropy(tot_logits[w_sel], sy[idx][w_sel])
+                        if bool(p_sel.any().item()):
+                            loss_c = loss_c + 2.0 * ctx_out[p_sel].pow(2).mean()
+                        ctx_opt.zero_grad(set_to_none=True)
+                        loss_c.backward()
+                        torch.nn.utils.clip_grad_norm_(v14_ctx_params, 2.0)
+                        ctx_opt.step()
+                del s_mask
+            del sx, sy, s_bs, s_st, s_aux, s_w
+            best_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=True)
+            ema_macro_state = _snapshot_macro_state(model, raid_prefixes, to_cpu=False)
+            if ref_model is not None:
+                ref_model.load_state_dict(model.state_dict(), strict=True)
+            post_val_gate_r = _eval_gate_vec_score(model, best_macro_state, raid_prefixes, val_gate_states, device)
+            print(
+                f"[BotAI {ver}] Completed schema-expansion warm-up (strategy_head 12ep + frozen-core v14_context_head 8ep) "
+                f"| post_warmup_val_168h={post_val_gate_r:.4f}"
+            )
     cumulative_ppo_steps = 0
     total_t0 = time.monotonic()
 
@@ -1444,8 +1584,15 @@ def train_and_export(args: argparse.Namespace) -> None:
                 )
                 replay_parts = [expert_tensors, top_real_awr_tensors] if win_worlds > 0 else [top_real_awr_tensors]
                 if schema_expanded and pass_idx == 1:
-                    # Bootstrap newly expanded Lifeforms (48..51) & Moons (52..54) heads without wiping v9 mastery
-                    lf_moon_rows = [r for r in base_synth_rows if r[1] >= 48 or r[0][57] > 0.5 or r[0][72] > 0.5]
+                    # Bootstrap newly expanded Lifeforms (48..51), Moons (52..54), Orion (55..56), War/ACS (57..58), ShipArchitect (59)
+                    lf_moon_rows = [
+                        r
+                        for r in base_synth_rows
+                        if r[1] >= 48
+                        or r[0][57] > 0.5
+                        or r[0][72] > 0.5
+                        or (len(r[0]) > 103 and (r[0][88] > 0.5 or r[0][90] > 0.5 or r[0][92] > 0.5 or r[0][93] > 0.5 or r[0][103] > 0.5))
+                    ]
                     if lf_moon_rows:
                         replay_parts.append(_pack_macro_tensors(lf_moon_rows[:32768], device))
                 replay_tensors = _concat_macro_tensors(replay_parts)
@@ -1557,12 +1704,15 @@ def train_and_export(args: argparse.Namespace) -> None:
         # Stage B: GPU-Vectorized Masked PPO-clip + GAE optimization (single fused AdamW with decoupled LR param groups)
         ppo_batch_scale = min(1.8 if warm_started else 2.8, math.sqrt(max(1.0, rl_mb_size / 8192.0)))
         ppo_lr = args.lr * (0.18 if pass_idx == 1 else (0.11 if pass_idx == 2 else (0.06 if pass_idx == 3 else 0.035))) * ppo_batch_scale
+        ppo_param_groups = [
+            {"params": macro_core_params, "lr": ppo_lr},
+            {"params": critic_params, "lr": ppo_lr * 3.0},
+            {"params": strat_params, "lr": ppo_lr * 2.0},
+        ]
+        if v14_ctx_params:
+            ppo_param_groups.append({"params": v14_ctx_params, "lr": ppo_lr * 4.0})
         ppo_opt = _make_adamw(
-            [
-                {"params": macro_core_params, "lr": ppo_lr},
-                {"params": critic_params, "lr": ppo_lr * 3.0},
-                {"params": strat_params, "lr": ppo_lr},
-            ],
+            ppo_param_groups,
             lr=ppo_lr,
             weight_decay=1e-4,
             device=device,
@@ -1574,8 +1724,8 @@ def train_and_export(args: argparse.Namespace) -> None:
         )
         vec_gen = torch.Generator(device=device)
         vec_gen.manual_seed(args.seed + pass_idx * 10007)
-        gamma = 0.985
-        gae_lambda = 0.95
+        gamma = 0.992
+        gae_lambda = 0.96
         clip_eps = 0.15 if (warm_started or pass_idx >= 3) else 0.2
         ent_scale = 0.45 if warm_started else 1.0
         ent_base_start, ent_base_end = (
@@ -1742,6 +1892,8 @@ def train_and_export(args: argparse.Namespace) -> None:
                     ppo_opt.zero_grad(set_to_none=True)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(macro_core_params, 1.0)
+                    if v14_ctx_params:
+                        torch.nn.utils.clip_grad_norm_(v14_ctx_params, 2.0)
                     torch.nn.utils.clip_grad_norm_(critic_params, 1.0)
                     torch.nn.utils.clip_grad_norm_(strat_params, 1.0)
                     ppo_opt.step()
@@ -1857,6 +2009,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--init-checkpoint", type=str, default=None, help="Optional .pt state_dict to warm-start fine-tuning")
     p.add_argument("--save-checkpoint", type=str, default=None, help="Optional output path for final .pt state_dict")
+    p.add_argument("--no-init-kl", action="store_true", help="Disable initial KL anchor on warm-start (enables clean-basin V14 expansion)")
     p.add_argument("--cpu", action="store_true")
     return p.parse_args()
 

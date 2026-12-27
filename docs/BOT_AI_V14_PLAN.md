@@ -1,7 +1,7 @@
 # Plan Directeur — Bot AI V14 (`BotBrainNetV6` — Guerre, ACS, Vision Empire & Modules Custom)
 
-> **Statut :** Planifié le `2026-12-22` — **Fenêtre de collecte Prod `LXC 102` en cours (`4–5 jours`, `2026-12-22 → 2026-12-27`, `66` bots + `war#6 [APEX] vs [RAID]`)**.
-> **Objectif :** Passer d'une IA mono-planète (`V12`, `204D → 57`, `strategy[4]`, tour de raid `18D` aveugle à la guerre) à une **vraie IA stratégique V14 (`BotBrainNetV6`, `224D → 60`, `strategy[6]`, tour tactique `24D`)** ayant un **impact visible en jeu réel** pour le joueur, tout en sortant définitivement du plafond d'épargne de V12 (`6,3 %` → `<= 3 %`, `prod/h >= +3,20M`).
+> **Statut :** ✅ **TERMINÉ & PROMU le `2026-12-27`** — Champion actif **`v14+d6dc78e2`** (`BotBrainNetV6`, `224D → 60`, `strategy[6]`, tour tactique `24D`, `v14_context_head` résiduel + `strategy_head` à entrée directe `[0..103]`, Rust FFI `ABI v4`, entraîné `429 M` tours PPO à horizon `96 h` / `gamma=0,992` sur RTX 5060 Ti `0 CU`).
+> **Verdict Gate V14 (`216` empires × `168h`, `seed=99901`) :** **`PROMOTE` (`+1,7926`, `94,1503 → 95,9429`, IC 95 % `[+1,3186 ; +2,2336]`)**, **`+3 271 790 prod/h` (`+153 103 prod/h` / `+4,9 %` vs V12)**, Guerre/Paix **`+0,840`** (`88,3 %` vs `4,3 %`), Sondes ACS **`100 %`** (`+0,631` / `+0,743`), Lunes `0` blocage / `100 %`, Orion `0` IAS interdit / `100 %`, Formes de Vie `0` spam pop / `95,8 %`.
 
 ---
 

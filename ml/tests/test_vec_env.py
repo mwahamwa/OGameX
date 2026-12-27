@@ -309,7 +309,7 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         from train_bot_ai import BotBrainNetV4
 
         net = BotBrainNetV4(hidden_dim=64, num_blocks=1).eval()
-        self.assertEqual(net.raid_stem[0].in_features, 18)
+        self.assertEqual(net.raid_stem[0].in_features, 24)
 
         x_zero = torch.zeros((3, FEATURE_DIM), dtype=torch.float32)
         x_zero[1, 45] = 0.8  # high attacker combat_ships
@@ -458,7 +458,7 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
 
     def test_v5_masked_bc_ema_and_critic_warmup_smoke(self) -> None:
         import math
-        from ogame_sim import FEATURE_DIM
+        from ogame_sim import FEATURE_DIM, STRATEGY_DIM
         from train_bot_ai import (
             BotBrainNetV4,
             _eval_ema_macro_score,
@@ -480,7 +480,7 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         bx[:, 57] = 0.0
         by = torch.zeros(16, dtype=torch.long, device=device)
         b_bs = torch.full((16, 1), 0.5, dtype=torch.float32, device=device)
-        b_st = torch.full((16, 4), 0.5, dtype=torch.float32, device=device)
+        b_st = torch.full((16, STRATEGY_DIM), 0.5, dtype=torch.float32, device=device)
         b_aux = torch.ones((16, 1), dtype=torch.float32, device=device)
         b_w = torch.linspace(0.5, 2.0, 16, dtype=torch.float32, device=device)
 
@@ -505,8 +505,8 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         from train_bot_ai import load_exported_dataset
 
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.assertEqual(BASE_FEATURE_DIM, 90)
-        self.assertEqual(FEATURE_DIM, 204)
+        self.assertEqual(BASE_FEATURE_DIM, 104)
+        self.assertEqual(FEATURE_DIM, 224)
 
         # 1. Piste A+B+C: 1:1 parity on 72 features, colony warmup, deut fuel drain, and continuous strategy_act RL reward
         st = SimPlanetState(
@@ -528,7 +528,7 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
         diff_f = (vec.to_features()[0].cpu() - torch.tensor(st.to_features(), dtype=torch.float32)).abs().max().item()
         self.assertLess(diff_f, 1e-4)
 
-        strat_act = [0.9, 0.9, 0.85, 0.9]
+        strat_act = [0.9, 0.9, 0.85, 0.9, 0.5, 0.5]
         r_st_sc = compute_strategy_rl_reward(st, strat_act)
         self.assertGreater(r_st_sc, 0.0)
         r_sc = step_planet(st, 0, random.Random(9), strategy_act=strat_act)
@@ -767,6 +767,7 @@ class TorchOGameVecEnvParityTest(unittest.TestCase):
                 max_minutes=2.0,
                 seed=11,
                 init_checkpoint=ckpt_path,
+                no_init_kl=False,
                 save_checkpoint=out_ckpt,
                 cpu=not torch.cuda.is_available(),
             )

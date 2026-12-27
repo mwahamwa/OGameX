@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from ogame_sim import (
     BASE_FEATURE_DIM,
     BUILDING_PRICES,
+    CUSTOM_SHIP_PRICE,
     FEATURE_DIM,
     LIFEFORM_PRICES,
     MACRO_ACTION_DIM,
@@ -52,6 +53,8 @@ def _build_price_tables(device: torch.device) -> tuple[torch.Tensor, torch.Tenso
         bm[idx], bc[idx], bd[idx], bfac[idx] = m, c, d, fac
     for idx, (m, c, d, fac) in ORION_PRICES.items():
         bm[idx], bc[idx], bd[idx], bfac[idx] = m, c, d, fac
+    if MACRO_ACTION_DIM > 59:
+        bm[59], bc[59], bd[59], bfac[59] = CUSTOM_SHIP_PRICE[0], CUSTOM_SHIP_PRICE[1], CUSTOM_SHIP_PRICE[2], 1.0
 
     return bm, bc, bd, bfac
 
@@ -120,6 +123,20 @@ class TorchOGameVecEnv:
         orion_anomalies_ready: torch.Tensor | None = None,
         in_active_war: torch.Tensor | None = None,
         alliance_class: torch.Tensor | None = None,
+        war_enemy_in_range: torch.Tensor | None = None,
+        war_enemy_fleet_ratio: torch.Tensor | None = None,
+        ally_under_attack: torch.Tensor | None = None,
+        open_acs_union_available: torch.Tensor | None = None,
+        war_damage_balance: torch.Tensor | None = None,
+        target_is_war_enemy: torch.Tensor | None = None,
+        planet_slot: torch.Tensor | None = None,
+        empire_resource_surplus: torch.Tensor | None = None,
+        sector_threat_density: torch.Tensor | None = None,
+        event_research_speed: torch.Tensor | None = None,
+        event_combat_debris_moon: torch.Tensor | None = None,
+        event_expedition: torch.Tensor | None = None,
+        has_custom_blueprint: torch.Tensor | None = None,
+        pvp_orion_active: torch.Tensor | None = None,
     ) -> None:
         self.batch_size = batch_size
         self.device = device
@@ -250,6 +267,48 @@ class TorchOGameVecEnv:
         self.alliance_class = (
             alliance_class if alliance_class is not None else torch.zeros(batch_size, dtype=torch.long, device=device)
         )
+        self.war_enemy_in_range = (
+            war_enemy_in_range if war_enemy_in_range is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.war_enemy_fleet_ratio = (
+            war_enemy_fleet_ratio if war_enemy_fleet_ratio is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.ally_under_attack = (
+            ally_under_attack if ally_under_attack is not None else torch.zeros(batch_size, dtype=torch.bool, device=device)
+        )
+        self.open_acs_union_available = (
+            open_acs_union_available if open_acs_union_available is not None else torch.zeros(batch_size, dtype=torch.bool, device=device)
+        )
+        self.war_damage_balance = (
+            war_damage_balance if war_damage_balance is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.target_is_war_enemy = (
+            target_is_war_enemy if target_is_war_enemy is not None else torch.zeros(batch_size, dtype=torch.bool, device=device)
+        )
+        self.planet_slot = (
+            planet_slot if planet_slot is not None else torch.full((batch_size,), 8, dtype=torch.long, device=device)
+        )
+        self.empire_resource_surplus = (
+            empire_resource_surplus if empire_resource_surplus is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.sector_threat_density = (
+            sector_threat_density if sector_threat_density is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.event_research_speed = (
+            event_research_speed if event_research_speed is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.event_combat_debris_moon = (
+            event_combat_debris_moon if event_combat_debris_moon is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.event_expedition = (
+            event_expedition if event_expedition is not None else torch.zeros(batch_size, dtype=torch.float32, device=device)
+        )
+        self.has_custom_blueprint = (
+            has_custom_blueprint if has_custom_blueprint is not None else torch.zeros(batch_size, dtype=torch.bool, device=device)
+        )
+        self.pvp_orion_active = (
+            pvp_orion_active if pvp_orion_active is not None else torch.zeros(batch_size, dtype=torch.bool, device=device)
+        )
 
         self.bm, self.bc, self.bd, self.bfac = _build_price_tables(device)
         self._high_roi_indices = torch.tensor([0, 1, 2, 13, 15, 49, 50], dtype=torch.long, device=device)
@@ -344,6 +403,20 @@ class TorchOGameVecEnv:
             orion_anomalies_ready=torch.tensor([s.orion_anomalies_ready for s in states], dtype=torch.long, device=device),
             in_active_war=torch.tensor([s.in_active_war for s in states], dtype=torch.bool, device=device),
             alliance_class=torch.tensor([s.alliance_class for s in states], dtype=torch.long, device=device),
+            war_enemy_in_range=torch.tensor([s.war_enemy_in_range for s in states], dtype=torch.float32, device=device),
+            war_enemy_fleet_ratio=torch.tensor([s.war_enemy_fleet_ratio for s in states], dtype=torch.float32, device=device),
+            ally_under_attack=torch.tensor([s.ally_under_attack for s in states], dtype=torch.bool, device=device),
+            open_acs_union_available=torch.tensor([s.open_acs_union_available for s in states], dtype=torch.bool, device=device),
+            war_damage_balance=torch.tensor([s.war_damage_balance for s in states], dtype=torch.float32, device=device),
+            target_is_war_enemy=torch.tensor([s.target_is_war_enemy for s in states], dtype=torch.bool, device=device),
+            planet_slot=torch.tensor([s.planet_slot for s in states], dtype=torch.long, device=device),
+            empire_resource_surplus=torch.tensor([s.empire_resource_surplus for s in states], dtype=torch.float32, device=device),
+            sector_threat_density=torch.tensor([s.sector_threat_density for s in states], dtype=torch.float32, device=device),
+            event_research_speed=torch.tensor([s.event_research_speed for s in states], dtype=torch.float32, device=device),
+            event_combat_debris_moon=torch.tensor([s.event_combat_debris_moon for s in states], dtype=torch.float32, device=device),
+            event_expedition=torch.tensor([s.event_expedition for s in states], dtype=torch.float32, device=device),
+            has_custom_blueprint=torch.tensor([s.has_custom_blueprint for s in states], dtype=torch.bool, device=device),
+            pvp_orion_active=torch.tensor([s.pvp_orion_active for s in states], dtype=torch.bool, device=device),
         )
 
     def repeat_interleave(self, k: int) -> TorchOGameVecEnv:
@@ -410,6 +483,20 @@ class TorchOGameVecEnv:
             orion_anomalies_ready=self.orion_anomalies_ready.repeat_interleave(k, dim=0),
             in_active_war=self.in_active_war.repeat_interleave(k, dim=0),
             alliance_class=self.alliance_class.repeat_interleave(k, dim=0),
+            war_enemy_in_range=self.war_enemy_in_range.repeat_interleave(k, dim=0),
+            war_enemy_fleet_ratio=self.war_enemy_fleet_ratio.repeat_interleave(k, dim=0),
+            ally_under_attack=self.ally_under_attack.repeat_interleave(k, dim=0),
+            open_acs_union_available=self.open_acs_union_available.repeat_interleave(k, dim=0),
+            war_damage_balance=self.war_damage_balance.repeat_interleave(k, dim=0),
+            target_is_war_enemy=self.target_is_war_enemy.repeat_interleave(k, dim=0),
+            planet_slot=self.planet_slot.repeat_interleave(k, dim=0),
+            empire_resource_surplus=self.empire_resource_surplus.repeat_interleave(k, dim=0),
+            sector_threat_density=self.sector_threat_density.repeat_interleave(k, dim=0),
+            event_research_speed=self.event_research_speed.repeat_interleave(k, dim=0),
+            event_combat_debris_moon=self.event_combat_debris_moon.repeat_interleave(k, dim=0),
+            event_expedition=self.event_expedition.repeat_interleave(k, dim=0),
+            has_custom_blueprint=self.has_custom_blueprint.repeat_interleave(k, dim=0),
+            pvp_orion_active=self.pvp_orion_active.repeat_interleave(k, dim=0),
         )
 
     @classmethod
@@ -658,8 +745,22 @@ class TorchOGameVecEnv:
             ),
             orion_cc_busy=torch.rand(b, **kw) < 0.05,
             orion_anomalies_ready=torch.where(tier >= 1, torch.randint(0, 4, (b,), **kw), 0),
-            in_active_war=torch.rand(b, **kw) < 0.25,
+            in_active_war=(in_war := (torch.rand(b, **kw) < 0.30)),
             alliance_class=torch.randint(1, 4, (b,), **kw),
+            war_enemy_in_range=torch.where(in_war, torch.rand(b, **kw), 0.0),
+            war_enemy_fleet_ratio=torch.where(in_war, torch.rand(b, **kw) * 1.2, 0.0),
+            ally_under_attack=torch.rand(b, **kw) < torch.where(in_war, 0.25, 0.05),
+            open_acs_union_available=torch.rand(b, **kw) < torch.where(in_war, 0.30, 0.06),
+            war_damage_balance=torch.where(in_war, torch.rand(b, **kw) * 2.0 - 1.0, 0.0),
+            target_is_war_enemy=torch.zeros(b, dtype=torch.bool, device=device),
+            planet_slot=torch.randint(1, 16, (b,), **kw),
+            empire_resource_surplus=torch.where(planet_count > 1, torch.rand(b, **kw) * 1.1, 0.0),
+            sector_threat_density=torch.where(in_war, 0.25 + torch.rand(b, **kw) * 0.75, torch.rand(b, **kw) * 0.35),
+            event_research_speed=torch.where(torch.rand(b, **kw) < 0.15, torch.rand(b, **kw) * 0.75, 0.0),
+            event_combat_debris_moon=torch.where(torch.rand(b, **kw) < 0.15, torch.rand(b, **kw) * 1.2, 0.0),
+            event_expedition=torch.where(torch.rand(b, **kw) < 0.15, torch.rand(b, **kw) * 1.0, 0.0),
+            has_custom_blueprint=(tier >= 2) & (torch.rand(b, **kw) < 0.20),
+            pvp_orion_active=(tier >= 1) & (torch.rand(b, **kw) < 0.25),
         )
 
     def storage_cap(self, lvl: torch.Tensor) -> torch.Tensor:
@@ -825,6 +926,7 @@ class TorchOGameVecEnv:
                 self.bm[48:52].unsqueeze(0) * mult_lf,
                 self.bm[52:55].unsqueeze(0) * mult_moon,
                 self.bm[55:57].unsqueeze(0) * mult_orion,
+                self.bm[57:].unsqueeze(0).expand(b, -1),
             ],
             dim=1,
         )
@@ -835,6 +937,7 @@ class TorchOGameVecEnv:
                 self.bc[48:52].unsqueeze(0) * mult_lf,
                 self.bc[52:55].unsqueeze(0) * mult_moon,
                 self.bc[55:57].unsqueeze(0) * mult_orion,
+                self.bc[57:].unsqueeze(0).expand(b, -1),
             ],
             dim=1,
         )
@@ -845,6 +948,7 @@ class TorchOGameVecEnv:
                 self.bd[48:52].unsqueeze(0) * mult_lf,
                 self.bd[52:55].unsqueeze(0) * mult_moon,
                 self.bd[55:57].unsqueeze(0) * mult_orion,
+                self.bd[57:].unsqueeze(0).expand(b, -1),
             ],
             dim=1,
         )
@@ -1023,6 +1127,14 @@ class TorchOGameVecEnv:
         orion_base_ok = non_moon & (eb >= 0.0)
         req[:, 55] = orion_base_ok & bqueue_ok & (remaining_fields >= 10) & (self.ias_lvl < 18) & (astro >= 5) & (sy >= 5) & (comb >= 1)
         req[:, 56] = orion_base_ok & (self.ias_lvl >= 1) & (~self.orion_cc_busy) & (self.orion_cc_lvl < 25)
+
+        # 57..59 War/ACS & ShipArchitect macro actions (v14)
+        if MACRO_ACTION_DIM >= 60:
+            free_fleet = (self.fleet_slots_max() - self.fleet_slots_used) >= 2
+            acs_base_ok = orion_base_ok & (self.combat_ships >= 20) & free_fleet
+            req[:, 57] = acs_base_ok & (self.in_active_war | self.open_acs_union_available)
+            req[:, 58] = acs_base_ok & self.ally_under_attack
+            req[:, 59] = orion_base_ok & self.has_custom_blueprint & (sy >= 6) & (self.unit_queue_fill < 3)
 
         # Affordability mask
         if cm is None or cc is None or cd is None:
@@ -1239,6 +1351,23 @@ class TorchOGameVecEnv:
                 (self.orion_anomalies_ready.float() / 3.0).clamp(0.0, 1.0),
                 self.in_active_war.float(),
                 (self.alliance_class.float() / 3.0).clamp(0.0, 1.0),
+                # 90..95: War & ACS tactical telemetry (v14)
+                self.war_enemy_in_range.clamp(0.0, 1.0),
+                self.war_enemy_fleet_ratio.clamp(0.0, 1.5),
+                self.ally_under_attack.float(),
+                self.open_acs_union_available.float(),
+                self.war_damage_balance.clamp(-1.0, 1.0),
+                self.target_is_war_enemy.float(),
+                # 96..99: Empire vision & planet specialization (v14)
+                ((~self.is_moon) & ((self.levels[:, 0] < 30) | (self.levels[:, 1] < 25) | (self.levels[:, 2] < 25))).float(),
+                ((8.0 - self.planet_slot.float()) / 7.0).clamp(-1.0, 1.0),
+                self.empire_resource_surplus.clamp(0.0, 1.5),
+                self.sector_threat_density.clamp(0.0, 1.0),
+                # 100..103: Custom modules & GalacticEvents (v14)
+                self.event_research_speed.clamp(0.0, 1.5),
+                self.event_combat_debris_moon.clamp(0.0, 1.5),
+                self.event_expedition.clamp(0.0, 1.5),
+                (self.has_custom_blueprint | self.pvp_orion_active).float(),
             ],
             dim=1,
         )
@@ -1378,7 +1507,24 @@ class TorchOGameVecEnv:
         fleet_agg = torch.where(self.sub_type == 2, fleet_agg + 0.18, torch.where(self.sub_type == 0, fleet_agg - 0.15, fleet_agg))
         fleet_agg = torch.where(self.character_class == 2, fleet_agg + 0.10, fleet_agg).clamp(0.05, 1.0)
 
-        strat = torch.stack([exp_appetite, merchant_urgency, colonize_priority, fleet_agg], dim=1)
+        acs_appetite = (
+            0.15
+            + torch.where(self.ally_under_attack, 0.35, 0.0)
+            + torch.where(self.open_acs_union_available, 0.30, 0.0)
+            + torch.where(self.in_active_war & (self.war_enemy_fleet_ratio >= 0.4), 0.25, 0.0)
+            + torch.where((self.profile == 1) | (self.alliance_class == 1), 0.15, 0.0)
+        ).clamp(0.05, 1.0)
+
+        war_active_p = (
+            0.62
+            + torch.where(self.alliance_class == 1, 0.18, 0.0)
+            + torch.where(self.war_enemy_in_range > 0.2, 0.12, 0.0)
+            + torch.where(self.war_damage_balance < 0.0, 0.10, 0.0)
+        )
+        peace_p = 0.15 + torch.where(self.profile == 1, 0.12, 0.0)
+        war_posture = torch.where(self.in_active_war, war_active_p, peace_p).clamp(0.05, 1.0)
+
+        strat = torch.stack([exp_appetite, merchant_urgency, colonize_priority, fleet_agg, acs_appetite, war_posture], dim=1)
         return base_scale.unsqueeze(1), strat
 
     def step(
@@ -1450,6 +1596,9 @@ class TorchOGameVecEnv:
 
         # 2. Execute & debit legal action at state t
         is_unit = active & (actions >= 28) & (actions <= 46)
+        is_custom_ship = active & (actions == 59)
+        is_acs_atk = active & (actions == 57)
+        is_acs_def = active & (actions == 58)
         max_m = torch.where(act_cm > 0.0, torch.floor(self.metal / act_cm.clamp(min=1e-6)), torch.full_like(act_cm, 9999.0))
         max_c = torch.where(act_cc > 0.0, torch.floor(self.crystal / act_cc.clamp(min=1e-6)), torch.full_like(act_cc, 9999.0))
         max_d = torch.where(act_cd > 0.0, torch.floor(self.deut / act_cd.clamp(min=1e-6)), torch.full_like(act_cd, 9999.0))
@@ -1461,6 +1610,7 @@ class TorchOGameVecEnv:
             else torch.full((b,), 0.5, dtype=torch.float32, device=self.device)
         )
         desired_batch = torch.round(1.0 + bs_vec * 15.0).long().clamp(min=1)
+        desired_custom = torch.round(1.0 + bs_vec * 8.0).long().clamp(min=1)
 
         u_sc = is_unit & self._unit_sc[actions]
         u_lc = is_unit & self._unit_lc[actions]
@@ -1478,14 +1628,23 @@ class TorchOGameVecEnv:
             torch.full_like(max_aff, 2),
         )
         unit_batch = torch.where(
-            u_col,
-            torch.ones_like(max_aff),
-            torch.where(u_sat, torch.minimum(max_aff, sat_need), torch.minimum(max_aff, desired_batch)),
+            is_custom_ship,
+            torch.minimum(max_aff, desired_custom),
+            torch.where(
+                u_col,
+                torch.ones_like(max_aff),
+                torch.where(u_sat, torch.minimum(max_aff, sat_need), torch.minimum(max_aff, desired_batch)),
+            ),
         )
-        cost_mult = torch.where(is_unit, unit_batch.float(), 1.0)
-        spent_m = torch.where(active, act_cm * cost_mult, 0.0)
-        spent_c = torch.where(active, act_cc * cost_mult, 0.0)
-        spent_d = torch.where(active, act_cd * cost_mult, 0.0)
+        cost_mult = torch.where(is_unit | is_custom_ship, unit_batch.float(), 1.0)
+        acs_fuel = torch.minimum(self.deut * 0.05, torch.full_like(self.deut, 15000.0))
+        spent_m = torch.where(active & (~is_acs_atk) & (~is_acs_def), act_cm * cost_mult, 0.0)
+        spent_c = torch.where(active & (~is_acs_atk) & (~is_acs_def), act_cc * cost_mult, 0.0)
+        spent_d = torch.where(
+            is_acs_atk,
+            acs_fuel,
+            torch.where(active & (~is_acs_def), act_cd * cost_mult, 0.0),
+        )
 
         self.metal = self.metal - spent_m
         self.crystal = self.crystal - spent_c
@@ -1530,7 +1689,8 @@ class TorchOGameVecEnv:
         irn = self.techs[:, 14].float()
         lab_eff = (self.levels[:, 10].float() * (1.0 + 0.7 * torch.minimum(irn, (self.planet_count - 1).clamp(min=0).float()))).clamp(min=1.0)
         disc_mult = torch.where(self.character_class == 3, 0.75, 1.0)
-        res_h = ((spent_m + spent_c) / (1000.0 * (1.0 + lab_eff) * speed)) * disc_mult
+        ev_res_div = 1.0 + self.event_research_speed.clamp(0.0, 1.5)
+        res_h = ((spent_m + spent_c) / (1000.0 * (1.0 + lab_eff) * speed)) * disc_mult / ev_res_div
         self.pending_res_action = torch.where(is_tech, tech_col, self.pending_res_action)
         self.research_busy_h = torch.where(is_tech, res_h.clamp(max=12.0), self.research_busy_h)
         self.research_busy = self.research_busy | is_tech
@@ -1577,11 +1737,28 @@ class TorchOGameVecEnv:
         )
         r_lf_milestone = r_lf_milestone + r_orion_ms
 
-        # Units & Defenses (28..46) with real fleet_power, cargo_capacity, defense_power & unit_busy_h
+        # War/ACS & ShipArchitect milestones (v14)
+        r_acs_ms = torch.where(
+            is_acs_atk,
+            torch.where(self.in_active_war | self.open_acs_union_available, 0.45, 0.08),
+            torch.where(is_acs_def, torch.where(self.ally_under_attack, 0.50, 0.05), 0.0),
+        )
+        war_build_scale = torch.where(self.alliance_class == 1, 1.25, 1.0) * (0.5 + 0.5 * self.war_enemy_in_range.clamp(0.0, 1.0))
+        is_war_combat_build = self.in_active_war & (~self.is_moon) & (
+            (is_unit & (actions >= 30) & (actions <= 36)) | is_custom_ship
+        )
+        r_war_build = torch.where(
+            is_war_combat_build,
+            torch.where(is_custom_ship, 0.42, 0.38) * war_build_scale,
+            0.0,
+        )
+        r_lf_milestone = r_lf_milestone + r_acs_ms + r_war_build
+
+        # Units & Defenses (28..46) + Custom Ships (59) with real fleet_power, cargo_capacity, defense_power & unit_busy_h
         unit_h = (spent_m + spent_c) / (
             2500.0 * (1.0 + self.levels[:, 9].float()) * (2.0 ** self.levels[:, 11].float().clamp(max=10.0)) * speed
         )
-        self.unit_busy_h = torch.where(is_unit, (self.unit_busy_h + unit_h).clamp(max=6.0), self.unit_busy_h)
+        self.unit_busy_h = torch.where(is_unit | is_custom_ship, (self.unit_busy_h + unit_h).clamp(max=6.0), self.unit_busy_h)
         unit_val_k = (act_cm + act_cc + act_cd) / 1000.0
         self.cargos = torch.where(u_cargo, self.cargos + unit_batch, self.cargos)
         self.cargo_capacity = torch.where(
@@ -1597,8 +1774,12 @@ class TorchOGameVecEnv:
         self.colony_warmup = torch.where(can_expand, (self.colony_warmup + 1.0).clamp(max=10.0), self.colony_warmup)
         self.defenses = torch.where(u_def, self.defenses + unit_batch, self.defenses)
         self.defense_power = torch.where(u_def, self.defense_power + unit_batch.float() * unit_val_k, self.defense_power)
-        self.combat_ships = torch.where(u_comb, self.combat_ships + unit_batch, self.combat_ships)
-        self.fleet_power = torch.where(u_comb, self.fleet_power + unit_batch.float() * unit_val_k, self.fleet_power)
+        self.combat_ships = torch.where(u_comb | is_custom_ship, self.combat_ships + unit_batch, self.combat_ships)
+        self.fleet_power = torch.where(
+            is_custom_ship,
+            self.fleet_power + unit_batch.float() * unit_val_k * 1.25,
+            torch.where(u_comb, self.fleet_power + unit_batch.float() * unit_val_k, self.fleet_power),
+        )
 
         # 3. Advance 1 virtual OGame hour (t -> t+1)
         _, _, _, lf_ce_cur = self._lifeform_bonuses()
@@ -1622,7 +1803,8 @@ class TorchOGameVecEnv:
         )
         raid_active = (~self.is_moon) & (prev_energy >= 0.0) & (raid_power > 0.0) & (prev_deut >= 500.0)
         max_raid_cap = (prev_prod * 1.6 * war_cap_mult).clamp(min=50_000.0)
-        raid_income = torch.where(raid_active, torch.minimum(max_raid_cap, raid_power * raid_rate * SIM_DT_H), 0.0)
+        ev_raid_mult = 1.0 + 0.15 * self.event_combat_debris_moon.clamp(0.0, 1.5)
+        raid_income = torch.where(raid_active, torch.minimum(max_raid_cap, raid_power * raid_rate * ev_raid_mult * SIM_DT_H), 0.0)
         raid_fuel = torch.where(raid_active, torch.minimum(self.deut * 0.04, raid_income * 0.004), 0.0)
         raid_income_eq = raid_income * 1.75
         self.raid_loot_eq = self.raid_loot_eq + raid_income_eq
@@ -1643,15 +1825,17 @@ class TorchOGameVecEnv:
         self.crystal = torch.where(self.is_moon, raw_c, torch.minimum(c_cap, raw_c))
         self.deut = torch.where(self.is_moon, raw_d, torch.minimum(d_cap, raw_d))
 
-        # Enemy raid check using real defense_power + Jump Gate protection + small combat attrition
+        # Enemy raid check using real defense_power (+ wartime fleet deterrence & war pressure!)
         econ_lvl = (self.levels[:, 0] + self.levels[:, 1] + self.levels[:, 2]).float() / 3.0
         _, target_def = self.target_military_caps(econ_lvl=econ_lvl)
         res_eq_pre = self.metal + 1.5 * self.crystal + 2.5 * self.deut
-        need_def_pow = torch.minimum(target_def.float() * 8.0, (res_eq_pre / 5000.0).clamp(min=40.0))
-        under_attack = prev_threat & (~self.is_moon) & (self.defense_power < need_def_pow)
-        unprotected = (1.0 - (self.defense_power / need_def_pow.clamp(min=1.0))).clamp(0.0, 1.0)
+        war_threat_mult = torch.where(self.in_active_war, 1.55, 1.0)
+        need_def_pow = torch.minimum(target_def.float() * 8.0, (res_eq_pre / 5000.0).clamp(min=40.0)) * war_threat_mult
+        eff_protect = self.defense_power + torch.where(self.in_active_war, 0.55 * self.fleet_power, 0.0)
+        under_attack = prev_threat & (~self.is_moon) & (eff_protect < need_def_pow)
+        unprotected = (1.0 - (eff_protect / need_def_pow.clamp(min=1.0))).clamp(0.0, 1.0)
         jg_shield = torch.where(self.jump_gate >= 1, 0.40, 1.0)
-        loss_frac = torch.where(under_attack, 0.12 * unprotected * jg_shield, 0.0)
+        loss_frac = torch.where(under_attack, (0.12 * war_threat_mult * unprotected * jg_shield).clamp(max=0.45), 0.0)
         loss_m = self.metal * loss_frac
         loss_c = self.crystal * loss_frac
         loss_d = self.deut * loss_frac
@@ -1704,7 +1888,8 @@ class TorchOGameVecEnv:
         )
         self.colony_warmup = (self.colony_warmup - (1.0 / 24.0)).clamp(min=0.0)
         if next_threat is None:
-            self.incoming_threat = torch.rand(b, device=self.device, generator=generator) < 0.08
+            threat_p = torch.where(self.in_active_war, 0.16, 0.08)
+            self.incoming_threat = torch.rand(b, device=self.device, generator=generator) < threat_p
         else:
             self.incoming_threat = next_threat
 

@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use Modules\GalacticEvents\Services\GalacticEventService;
+use Modules\ShipArchitect\Models\CustomShipBlueprint;
 use OGame\Enums\AllianceClass;
 use OGame\Enums\CharacterClass;
 use OGame\GameConstants\UniverseConstants;
@@ -46,7 +48,9 @@ class BotAiFfiService
     {
         $modelPath = (string) config('bots.ai_model_path', __DIR__ . '/../../resources/models/bot_brain.onnx');
         $mtime = is_file($modelPath) ? (int) @filemtime($modelPath) : 0;
-        $verPrefix = self::$loadedActionDim >= self::MACRO_ACTION_DIM ? 'v12' : self::MODEL_VERSION;
+        $verPrefix = self::$loadedActionDim >= self::MACRO_ACTION_DIM
+            ? 'v14'
+            : (self::$loadedActionDim >= self::V12_MACRO_ACTION_DIM ? 'v12' : self::MODEL_VERSION);
         $cacheKey = $verPrefix . '|' . $mtime . '|' . $modelPath;
         if (isset(self::$modelBuildVersionCache[$cacheKey])) {
             return self::$modelBuildVersionCache[$cacheKey];
@@ -62,15 +66,21 @@ class BotAiFfiService
         return self::$modelBuildVersionCache[$cacheKey] = $verPrefix;
     }
 
-    public const int SCHEMA_VERSION = 12;
+    public const int SCHEMA_VERSION = 14;
 
     public const int MIN_ABI_VERSION = 2;
 
-    public const int BASE_FEATURE_DIM = 90;
+    public const int BASE_FEATURE_DIM = 104;
 
-    public const int FEATURE_DIM = 204;
+    public const int FEATURE_DIM = 224;
 
-    public const int MACRO_ACTION_DIM = 57;
+    public const int MACRO_ACTION_DIM = 60;
+
+    public const int V12_BASE_FEATURE_DIM = 90;
+
+    public const int V12_FEATURE_DIM = 204;
+
+    public const int V12_MACRO_ACTION_DIM = 57;
 
     public const int V11_BASE_FEATURE_DIM = 84;
 
@@ -90,7 +100,9 @@ class BotAiFfiService
 
     public const int V10_MACRO_ACTION_DIM = 52;
 
-    public const int STRATEGY_DIM = 4;
+    public const int LEGACY_STRATEGY_DIM = 4;
+
+    public const int STRATEGY_DIM = 6;
 
     /**
      * Single source of truth for per-planet defense caps shared by BotAiFfiService & BotTurnService.
@@ -206,6 +218,10 @@ class BotAiFfiService
         // 55..56: Project Orion macro actions (v12)
         55 => 'orion:upgrade_ias',
         56 => 'orion:upgrade_control_center',
+        // 57..59: War/ACS & ShipArchitect macro actions (v14)
+        57 => 'acs:launch_or_join_attack',
+        58 => 'acs:defend_ally',
+        59 => 'ship_architect:build_custom_ship',
     ];
 
     /**
@@ -298,9 +314,13 @@ class BotAiFfiService
 
     private static int $loadedActionDim = self::V11_MACRO_ACTION_DIM;
 
+    private static int $loadedStrategyDim = self::LEGACY_STRATEGY_DIM;
+
     private static int $loadedAbiVersion = 0;
 
     private static bool $hasActionDimSymbol = false;
+
+    private static bool $hasStrategyDimSymbol = false;
 
     private static bool $unavailableLogged = false;
 
@@ -309,17 +329,19 @@ class BotAiFfiService
     private static float $turnTotalLatencyUs = 0.0;
 
     /**
-     * @var array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float}
+     * @var array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float, acs_appetite: float, war_posture: float}
      */
     private static array $lastStrategy = [
         'expedition_appetite' => 0.5,
         'merchant_urgency' => 0.5,
         'colonize_priority' => 0.5,
         'fleet_aggression' => 0.5,
+        'acs_appetite' => 0.5,
+        'war_posture' => 0.5,
     ];
 
     /**
-     * @var array{batch_scale: float, strategy: array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float}}
+     * @var array{batch_scale: float, strategy: array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float, acs_appetite: float, war_posture: float}}
      */
     private static array $lastAux = [
         'batch_scale' => 0.5,
@@ -328,6 +350,8 @@ class BotAiFfiService
             'merchant_urgency' => 0.5,
             'colonize_priority' => 0.5,
             'fleet_aggression' => 0.5,
+            'acs_appetite' => 0.5,
+            'war_posture' => 0.5,
         ],
     ];
 
@@ -407,9 +431,27 @@ class BotAiFfiService
      * @var array<string, mixed>|null
      */
     /**
-     * Zero-SQL per-bot memoized Orion + alliance war/class telemetry preloaded before inference loops.
+     * Zero-SQL per-bot memoized Orion, alliance war/ACS, sector threat, and custom-module telemetry preloaded before inference loops.
      *
-     * @var array<int, array{lithium: float, cc_avg_lvl: float, cc_busy: bool, anomalies_ready: int, in_active_war: bool, alliance_class: int}>
+     * @var array<int, array{
+     *     lithium: float,
+     *     cc_avg_lvl: float,
+     *     cc_busy: bool,
+     *     anomalies_ready: int,
+     *     in_active_war: bool,
+     *     alliance_class: int,
+     *     war_enemy_in_range: float,
+     *     war_enemy_fleet_ratio: float,
+     *     ally_under_attack: bool,
+     *     open_acs_union_available: bool,
+     *     war_damage_balance: float,
+     *     sector_threat_density: float,
+     *     event_research_speed: float,
+     *     event_combat_debris_moon: float,
+     *     event_expedition: float,
+     *     pvp_orion_active: bool,
+     *     custom_blueprint: array{id: int, metal: float, crystal: float, deut: float}|null,
+     * }>
      */
     private static array $orionWarTelemetryCache = [];
 
@@ -436,6 +478,7 @@ class BotAiFfiService
         $ccAvgLvl = 0.0;
         $ccBusy = false;
         $anomaliesReady = 0;
+        $pvpOrionActive = false;
 
         try {
             if (Schema::hasTable('orion_profiles')) {
@@ -456,6 +499,10 @@ class BotAiFfiService
                     ->where('user_id', $userId)
                     ->whereIn('status', ['discovered', 'completed'])
                     ->count();
+                $pvpOrionActive = DB::table('orion_anomalies')
+                    ->where('type', 'pvp')
+                    ->whereIn('status', ['discovered', 'in_progress'])
+                    ->exists();
             }
         } catch (Throwable) {
             // Keep safe defaults when Orion tables are absent
@@ -464,13 +511,143 @@ class BotAiFfiService
         $allianceId = $player->getUser()->alliance_id;
         $inActiveWar = false;
         $allianceClassVal = 0;
+        $warEnemyInRange = 0.0;
+        $warEnemyFleetRatio = 0.0;
+        $allyUnderAttack = false;
+        $openAcsUnionAvailable = false;
+        $warDamageBalance = 0.0;
+        $sectorThreatDensity = 0.0;
+        $nowTs = (int) Date::now()->timestamp;
+
         if ($allianceId !== null) {
-            $enemyIds = resolve(BotCombatService::class)->getEnemyAllianceIds((int) $allianceId);
+            $aid = (int) $allianceId;
+            $enemyIds = resolve(BotCombatService::class)->getEnemyAllianceIds($aid);
             $inActiveWar = $enemyIds !== [];
-            $rawCls = Alliance::where('id', (int) $allianceId)->value('alliance_class');
+            $rawCls = Alliance::where('id', $aid)->value('alliance_class');
             $allianceClassVal = $rawCls instanceof AllianceClass
                 ? $rawCls->value
                 : (is_numeric($rawCls) ? (int) $rawCls : 0);
+
+            try {
+                $allyUserIds = DB::table('users')
+                    ->where('alliance_id', $aid)
+                    ->where('id', '!=', $userId)
+                    ->pluck('id')
+                    ->all();
+
+                if ($allyUserIds !== []) {
+                    $allyPlanetIds = DB::table('planets')->whereIn('user_id', $allyUserIds)->pluck('id')->all();
+                    if ($allyPlanetIds !== []) {
+                        $allyUnderAttack = DB::table('fleet_missions')
+                            ->whereIn('mission_type', [1, 2])
+                            ->whereIn('planet_id_to', $allyPlanetIds)
+                            ->where('processed', 0)
+                            ->where('canceled', 0)
+                            ->where('time_arrival', '>', $nowTs)
+                            ->exists();
+                    }
+                    if (Schema::hasTable('fleet_unions')) {
+                        $openAcsUnionAvailable = DB::table('fleet_unions')
+                            ->whereIn('user_id', $allyUserIds)
+                            ->where('time_arrival', '>', $nowTs + 30)
+                            ->exists();
+                    }
+                }
+
+                if ($inActiveWar && Schema::hasTable('alliance_wars')) {
+                    $activeWar = DB::table('alliance_wars')
+                        ->where('status', 'active')
+                        ->where(static function ($q) use ($aid): void {
+                            $q->where('attacker_alliance_id', $aid)->orWhere('defender_alliance_id', $aid);
+                        })
+                        ->orderByDesc('id')
+                        ->first(['attacker_alliance_id', 'attacker_damage_points', 'defender_damage_points']);
+                    if ($activeWar !== null) {
+                        $isAtk = (int) $activeWar->attacker_alliance_id === $aid;
+                        $ownDmg = (float) ($isAtk ? $activeWar->attacker_damage_points : $activeWar->defender_damage_points);
+                        $eneDmg = (float) ($isAtk ? $activeWar->defender_damage_points : $activeWar->attacker_damage_points);
+                        $denom = max(1.0, $ownDmg + $eneDmg);
+                        $warDamageBalance = max(-1.0, min(1.0, ($ownDmg - $eneDmg) / $denom));
+                    }
+
+                    $botGalaxies = [];
+                    foreach ($player->planets->all() as $bPlanet) {
+                        $botGalaxies[$bPlanet->getPlanetCoordinates()->galaxy] = true;
+                    }
+                    $enemyUserIds = DB::table('users')->whereIn('alliance_id', $enemyIds)->pluck('id')->all();
+                    if ($enemyUserIds !== [] && $botGalaxies !== []) {
+                        $inRangeCount = DB::table('planets')
+                            ->whereIn('user_id', $enemyUserIds)
+                            ->whereIn('galaxy', array_keys($botGalaxies))
+                            ->count();
+                        $warEnemyInRange = $inRangeCount > 0 ? min(1.0, $inRangeCount / 6.0) : 0.0;
+
+                        $ownMil = max(1.0, (float) (DB::table('highscores')->where('player_id', $userId)->value('military') ?? 1.0));
+                        $enemyMilAvg = (float) (DB::table('highscores')->whereIn('player_id', $enemyUserIds)->avg('military') ?? 0.0);
+                        if ($enemyMilAvg > 0.0) {
+                            $warEnemyFleetRatio = max(0.0, min(1.5, log1p($enemyMilAvg / $ownMil) / 2.5));
+                        }
+                    }
+                }
+            } catch (Throwable) {
+                // Keep safe defaults on missing tables or test fixtures
+            }
+        }
+
+        try {
+            $ownPlanetIds = [];
+            foreach ($player->planets->all() as $ownBody) {
+                $ownPlanetIds[] = $ownBody->getPlanetId();
+            }
+            if ($ownPlanetIds !== []) {
+                $recentHostiles = DB::table('fleet_missions')
+                    ->whereIn('mission_type', [1, 2, 6])
+                    ->whereIn('planet_id_to', $ownPlanetIds)
+                    ->where('user_id', '!=', $userId)
+                    ->where('time_departure', '>=', $nowTs - 86400)
+                    ->count();
+                $sectorThreatDensity = min(1.0, $recentHostiles / 6.0);
+            }
+        } catch (Throwable) {
+            // Keep 0.0
+        }
+
+        $eventResearchSpeed = 0.0;
+        $eventCombatDebrisMoon = 0.0;
+        $eventExpedition = 0.0;
+        try {
+            if (class_exists(GalacticEventService::class)) {
+                $evSvc = resolve(GalacticEventService::class);
+                $resMult = $evSvc->getResearchSpeedMultiplier();
+                $eventResearchSpeed = max(0.0, min(1.5, max(0.0, $resMult - 1.0)));
+                $moonBonus = $evSvc->getMoonChanceBonus();
+                $debrisPct = $evSvc->getDebrisFieldPercentage();
+                $eventCombatDebrisMoon = max(0.0, min(1.5, ($moonBonus > 0 ? 0.6 : 0.0) + ($debrisPct >= 50 ? 0.6 : 0.0)));
+                $expMult = $evSvc->getExpeditionDarkMatterMultiplier();
+                $eventExpedition = max(0.0, min(1.5, max(0.0, ($expMult - 1) * 0.25)));
+            }
+        } catch (Throwable) {
+            // Keep 0.0 when GalacticEvents module is unbound
+        }
+
+        $customBlueprint = null;
+        try {
+            if (class_exists(CustomShipBlueprint::class) && Schema::hasTable('custom_ship_blueprints')) {
+                $bp = DB::table('custom_ship_blueprints')
+                    ->where('user_id', $userId)
+                    ->orderByDesc('id')
+                    ->first(['id', 'cost_metal', 'cost_crystal', 'cost_deuterium']);
+                if ($bp !== null) {
+                    $customBlueprint = [
+                        'id' => (int) $bp->id,
+                        'metal' => max(0.0, (float) ($bp->cost_metal ?? 0.0)),
+                        'crystal' => max(0.0, (float) ($bp->cost_crystal ?? 0.0)),
+                        'deut' => max(0.0, (float) ($bp->cost_deuterium ?? 0.0)),
+                    ];
+                }
+            }
+        } catch (Throwable) {
+            // Keep null when ShipArchitect is absent
         }
 
         self::$orionWarTelemetryCache[$userId] = [
@@ -480,6 +657,17 @@ class BotAiFfiService
             'anomalies_ready' => max(0, $anomaliesReady),
             'in_active_war' => $inActiveWar,
             'alliance_class' => max(0, min(3, $allianceClassVal)),
+            'war_enemy_in_range' => $warEnemyInRange,
+            'war_enemy_fleet_ratio' => $warEnemyFleetRatio,
+            'ally_under_attack' => $allyUnderAttack,
+            'open_acs_union_available' => $openAcsUnionAvailable,
+            'war_damage_balance' => $warDamageBalance,
+            'sector_threat_density' => $sectorThreatDensity,
+            'event_research_speed' => $eventResearchSpeed,
+            'event_combat_debris_moon' => $eventCombatDebrisMoon,
+            'event_expedition' => $eventExpedition,
+            'pvp_orion_active' => $pvpOrionActive,
+            'custom_blueprint' => $customBlueprint,
         ];
     }
 
@@ -503,6 +691,8 @@ class BotAiFfiService
             'merchant_urgency' => 0.5,
             'colonize_priority' => 0.5,
             'fleet_aggression' => 0.5,
+            'acs_appetite' => 0.5,
+            'war_posture' => 0.5,
         ];
         self::$lastAux = [
             'batch_scale' => 0.5,
@@ -518,8 +708,10 @@ class BotAiFfiService
         self::$initializedModelSize = 0;
         self::$loadedInputDim = 0;
         self::$loadedActionDim = self::V11_MACRO_ACTION_DIM;
+        self::$loadedStrategyDim = self::LEGACY_STRATEGY_DIM;
         self::$loadedAbiVersion = 0;
         self::$hasActionDimSymbol = false;
+        self::$hasStrategyDimSymbol = false;
         self::$unavailableLogged = false;
         self::clearCache();
     }
@@ -532,6 +724,11 @@ class BotAiFfiService
     public function getLoadedActionDim(): int
     {
         return self::$loadedActionDim;
+    }
+
+    public function getLoadedStrategyDim(): int
+    {
+        return self::$loadedStrategyDim;
     }
 
     public function getLoadedAbiVersion(): int
@@ -551,11 +748,16 @@ class BotAiFfiService
 
     public function supportsOrionActions(): bool
     {
+        return self::$loadedActionDim >= self::V12_MACRO_ACTION_DIM;
+    }
+
+    public function supportsV14Actions(): bool
+    {
         return self::$loadedActionDim >= self::MACRO_ACTION_DIM;
     }
 
     /**
-     * @return array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float}
+     * @return array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float, acs_appetite: float, war_posture: float}
      */
     public function getLastStrategy(): array
     {
@@ -563,7 +765,7 @@ class BotAiFfiService
     }
 
     /**
-     * @return array{batch_scale: float, strategy: array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float}}
+     * @return array{batch_scale: float, strategy: array{expedition_appetite: float, merchant_urgency: float, colonize_priority: float, fleet_aggression: float, acs_appetite: float, war_posture: float}}
      */
     public function getLastAux(): array
     {
@@ -1191,7 +1393,40 @@ class BotAiFfiService
             'anomalies_ready' => 0,
             'in_active_war' => false,
             'alliance_class' => 0,
+            'war_enemy_in_range' => 0.0,
+            'war_enemy_fleet_ratio' => 0.0,
+            'ally_under_attack' => false,
+            'open_acs_union_available' => false,
+            'war_damage_balance' => 0.0,
+            'sector_threat_density' => 0.0,
+            'event_research_speed' => 0.0,
+            'event_combat_debris_moon' => 0.0,
+            'event_expedition' => 0.0,
+            'pvp_orion_active' => false,
+            'custom_blueprint' => null,
         ];
+
+        $isYoungColony = !$planet->isMoon() && (
+            (int) ($planetModel->metal_mine ?? 0) < 30
+            || (int) ($planetModel->crystal_mine ?? 0) < 25
+            || (int) ($planetModel->deuterium_synthesizer ?? 0) < 25
+        );
+        $slotPos = (int) $planet->getPlanetCoordinates()->position;
+        $slotTempRole = $this->clamp((8.0 - $slotPos) / 7.0, -1.0, 1.0);
+        $empireStockSum = 0.0;
+        foreach ($player->planets->all() as $empBody) {
+            if ($empBody->isMoon()) {
+                continue;
+            }
+            $em = $empBody->getPlanet();
+            $empireStockSum += max(0.0, (float) ($em->metal ?? 0.0)) + 1.5 * max(0.0, (float) ($em->crystal ?? 0.0));
+        }
+        $empireResourceSurplus = $this->clamp(log1p(max(0.0, $empireStockSum - $totalRes)) / 22.0, 0.0, 1.5);
+        $targetIsWarEnemy = !empty($raidContext['is_war_target']) ? 1.0 : 0.0;
+        $raidFleetRatio = $targetUnits > 0.0
+            ? $this->clamp(log1p($targetUnits / max(1.0, (float) $combatShips)) / 3.0, 0.0, 1.5)
+            : (float) $orionWar['war_enemy_fleet_ratio'];
+        $customBpOrPvpOrion = ($orionWar['custom_blueprint'] !== null || !empty($orionWar['pvp_orion_active'])) ? 1.0 : 0.0;
 
         return [
             // 0..31: Core v3 features
@@ -1290,6 +1525,23 @@ class BotAiFfiService
             87 => $this->clamp($orionWar['anomalies_ready'] / 3.0, 0.0, 1.0),
             88 => $orionWar['in_active_war'] ? 1.0 : 0.0,
             89 => $this->clamp($orionWar['alliance_class'] / 3.0, 0.0, 1.0),
+            // 90..95: War & ACS tactical telemetry (v14)
+            90 => $this->clamp((float) $orionWar['war_enemy_in_range'], 0.0, 1.0),
+            91 => $raidFleetRatio,
+            92 => !empty($orionWar['ally_under_attack']) ? 1.0 : 0.0,
+            93 => !empty($orionWar['open_acs_union_available']) ? 1.0 : 0.0,
+            94 => $this->clamp((float) $orionWar['war_damage_balance'], -1.0, 1.0),
+            95 => $targetIsWarEnemy,
+            // 96..99: Empire vision & planet specialization (v14)
+            96 => $isYoungColony ? 1.0 : 0.0,
+            97 => $slotTempRole,
+            98 => $empireResourceSurplus,
+            99 => $this->clamp((float) $orionWar['sector_threat_density'], 0.0, 1.0),
+            // 100..103: Custom modules & GalacticEvents (v14)
+            100 => $this->clamp((float) $orionWar['event_research_speed'], 0.0, 1.5),
+            101 => $this->clamp((float) $orionWar['event_combat_debris_moon'], 0.0, 1.5),
+            102 => $this->clamp((float) $orionWar['event_expedition'], 0.0, 1.5),
+            103 => $customBpOrPvpOrion,
         ];
     }
 
@@ -1360,6 +1612,8 @@ class BotAiFfiService
      *     units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>,
      *     lifeforms: array<int, array{target: string, roi: float}>,
      *     orion: array<int, array{target: string}>,
+     *     acs: array<int, array{target: string}>,
+     *     shipArchitect: array{target: string, blueprint_id: int}|null,
      *     lifeform: array<string, mixed>,
      *     metal: float,
      *     crystal: float,
@@ -1483,7 +1737,7 @@ class BotAiFfiService
             . '|' . sprintf('%.3f', $fleetAggression);
 
         if (self::$lastPlanetSnapshot !== null && self::$lastPlanetSnapshotKey === $snapshotKey) {
-            /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, bestSaveProg: float, bestSaveIdx: int, unreachableTargets: int, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, lifeforms: array<int, array{target: string, roi: float}>, orion: array<int, array{target: string}>, lifeform: array<string, mixed>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
+            /** @var array{legal: array<int, float>, readiness: array<int, float>, affordable: array<int, bool>, saveEligible: array<int, bool>, bestSaveProg: float, bestSaveIdx: int, unreachableTargets: int, buildings: array<int, array{name: string, targetLevel: int, isEnergyRescue: bool, isStorageOverflow: bool}>, researches: array<int, array{name: string, targetLevel: int}>, units: array<int, array{name: string, unitTotal: int, maxBuild: int, isCombat: bool}>, lifeforms: array<int, array{target: string, roi: float}>, orion: array<int, array{target: string}>, acs: array<int, array{target: string}>, shipArchitect: array{target: string, blueprint_id: int}|null, lifeform: array<string, mixed>, metal: float, crystal: float, deut: float, metalCap: float, crystalCap: float, deutCap: float, maxFields: int, usedFields: int, unitQueueCount: int, researchInProgress: bool, hasCargoShips: bool, hasEnergyEmergency: bool, energy: float, buildingQueueFull: bool, remainingFields: int, queuedCount: int, queuedBuildingObjectIds: array<int, bool>, econLvl: float, overflowWithoutQueuedStore: bool, probeCap: int, recyclerCap: int, pathfinderCap: int, defenseCaps: array<string, int>, totalCombatShips: int, empireCombatShips: int, planetCount: int} $cached */
             $cached = self::$lastPlanetSnapshot;
 
             return $cached;
@@ -1825,6 +2079,43 @@ class BotAiFfiService
             }
         }
 
+        // 57..59: War/ACS & ShipArchitect macro actions (v14)
+        $acsActions = [];
+        $shipArchitectAction = null;
+        $slots = $this->getPlayerSlotsCached($player);
+        $freeFleetSlots = max(0, $slots['fleet_max'] - $slots['fleet_used']);
+        if (!$isMoon && !$hasEnergyEmergency && $totalCombatShips >= 20 && $freeFleetSlots >= 2) {
+            if (!empty($orionMeta['in_active_war']) || !empty($orionMeta['open_acs_union_available'])) {
+                $legal[57] = 1.0;
+                $readiness[57] = 1.0;
+                $affordable[57] = true;
+                $anyLegal = true;
+                $acsActions[57] = ['target' => 'launch_or_join_attack'];
+            }
+            if (!empty($orionMeta['ally_under_attack'])) {
+                $legal[58] = 1.0;
+                $readiness[58] = 1.0;
+                $affordable[58] = true;
+                $anyLegal = true;
+                $acsActions[58] = ['target' => 'defend_ally'];
+            }
+        }
+        $bp = $orionMeta['custom_blueprint'] ?? null;
+        if (!$isMoon && !$hasEnergyEmergency && $bp !== null && $shipyardLevel >= 6 && $unitQueueCount < 3) {
+            $cm = (float) $bp['metal'];
+            $cc = (float) $bp['crystal'];
+            $cd = (float) $bp['deut'];
+            if (($cm + $cc + $cd) > 0.0 && $this->hasResourcesFast($metalAmt, $crystalAmt, $deutAmt, $energy, $cm, $cc, $cd, 0.0)) {
+                $legal[59] = 1.0;
+                $readiness[59] = 1.0;
+                $affordable[59] = true;
+                $anyLegal = true;
+                $shipArchitectAction = ['target' => 'build_custom_ship', 'blueprint_id' => (int) $bp['id']];
+            } elseif (($cm + $cc + $cd) > 0.0) {
+                $readiness[59] = $computeReadiness($cm, $cc, $cd);
+            }
+        }
+
         // 47: save_resources (block only when a real energy emergency or a legally buildable overflow store exists)
         $storeIds = $this->getStoreObjectIds();
         $overflowWithoutQueuedStore = !$isMoon && (
@@ -1868,6 +2159,8 @@ class BotAiFfiService
             'units' => $units,
             'lifeforms' => $lifeforms,
             'orion' => $orion,
+            'acs' => $acsActions,
+            'shipArchitect' => $shipArchitectAction,
             'lifeform' => $lifeformState,
             'metal' => $metalAmt,
             'crystal' => $crystalAmt,
@@ -1996,13 +2289,14 @@ class BotAiFfiService
 
             $effectiveDim = self::$loadedInputDim > 0 ? self::$loadedInputDim : self::FEATURE_DIM;
             $effectiveActionDim = self::$loadedActionDim > 0 ? self::$loadedActionDim : self::MACRO_ACTION_DIM;
+            $effectiveStrategyDim = self::$loadedStrategyDim > 0 ? self::$loadedStrategyDim : self::LEGACY_STRATEGY_DIM;
             $projected = $this->projectFeaturesForDim($features, $effectiveDim);
 
             $inBuf = $ffi->new('float[' . $effectiveDim . ']');
             $outMacroBuf = $ffi->new('float[' . $effectiveActionDim . ']');
             $outRaidBuf = $ffi->new('float[1]');
             $outBatchBuf = $ffi->new('float[1]');
-            $outStratBuf = $ffi->new('float[' . self::STRATEGY_DIM . ']');
+            $outStratBuf = $ffi->new('float[' . $effectiveStrategyDim . ']');
 
             for ($i = 0; $i < $effectiveDim; $i++) {
                 $inBuf[$i] = $projected[$i] ?? 0.0;
@@ -2017,7 +2311,7 @@ class BotAiFfiService
                 $outRaidBuf,
                 $outBatchBuf,
                 $outStratBuf,
-                self::STRATEGY_DIM
+                $effectiveStrategyDim
             );
             if ($rc !== 0) {
                 if (!self::$unavailableLogged) {
@@ -2085,6 +2379,8 @@ class BotAiFfiService
                 'merchant_urgency' => round($this->clamp((float) $outStratBuf[1], 0.0, 1.0), 4),
                 'colonize_priority' => round($this->clamp((float) $outStratBuf[2], 0.0, 1.0), 4),
                 'fleet_aggression' => round($this->clamp((float) $outStratBuf[3], 0.0, 1.0), 4),
+                'acs_appetite' => $effectiveStrategyDim >= 6 ? round($this->clamp((float) $outStratBuf[4], 0.0, 1.0), 4) : 0.5,
+                'war_posture' => $effectiveStrategyDim >= 6 ? round($this->clamp((float) $outStratBuf[5], 0.0, 1.0), 4) : 0.5,
             ];
             $batchScaleVal = round($this->clamp((float) $outBatchBuf[0], 0.0, 1.0), 4);
             // Only macro queries update process-wide strategy/aux cache (raid queries zero [72..167] and would poison macro strategy)
@@ -2358,6 +2654,33 @@ class BotAiFfiService
                         'ai_bucket' => $bucketName,
                     ]
                 );
+            } elseif (isset($state['acs'][$bucketIdx])) {
+                $acs = $state['acs'][$bucketIdx];
+                $actions[] = new BotAction(
+                    'acs',
+                    $acs['target'],
+                    1,
+                    $prob <= 0.0001 ? 0.0003 : round($prob * 1000.0, 4),
+                    [
+                        'source' => self::DECISION_SOURCE,
+                        'ai_prob' => round($prob, 4),
+                        'ai_bucket' => $bucketName,
+                    ]
+                );
+            } elseif ($bucketIdx === 59 && !empty($state['shipArchitect'])) {
+                $sa = $state['shipArchitect'];
+                $actions[] = new BotAction(
+                    'ship_architect',
+                    $sa['target'],
+                    max(1, (int) round(1 + ($batchScale * 4))),
+                    $prob <= 0.0001 ? 0.0003 : round($prob * 1000.0, 4),
+                    [
+                        'source' => self::DECISION_SOURCE,
+                        'ai_prob' => round($prob, 4),
+                        'ai_bucket' => $bucketName,
+                        'blueprint_id' => (int) $sa['blueprint_id'],
+                    ]
+                );
             } elseif ($bucketIdx === 47) {
                 if (($state['legal'][47] ?? 0.0) < 0.5) {
                     continue;
@@ -2505,11 +2828,19 @@ class BotAiFfiService
                     int32_t bot_ai_predict_v4(const float* features, size_t features_len, float* out_macro, size_t macro_len, float* out_raid_score, float* out_batch_scale, float* out_strategy, size_t strategy_len);
                     int32_t bot_ai_predict_v5(const float* features, size_t features_len, float* out_macro_logits, size_t macro_len, float* out_raid_score, float* out_batch_scale, float* out_strategy, size_t strategy_len);';
                 try {
-                    self::$sharedFfi = FFI::cdef("size_t bot_ai_action_dim(void);\n" . $baseCdef, $libPath);
+                    self::$sharedFfi = FFI::cdef("size_t bot_ai_action_dim(void);\nsize_t bot_ai_strategy_dim(void);\n" . $baseCdef, $libPath);
                     self::$hasActionDimSymbol = true;
+                    self::$hasStrategyDimSymbol = true;
                 } catch (Throwable) {
-                    self::$sharedFfi = FFI::cdef($baseCdef, $libPath);
-                    self::$hasActionDimSymbol = false;
+                    try {
+                        self::$sharedFfi = FFI::cdef("size_t bot_ai_action_dim(void);\n" . $baseCdef, $libPath);
+                        self::$hasActionDimSymbol = true;
+                        self::$hasStrategyDimSymbol = false;
+                    } catch (Throwable) {
+                        self::$sharedFfi = FFI::cdef($baseCdef, $libPath);
+                        self::$hasActionDimSymbol = false;
+                        self::$hasStrategyDimSymbol = false;
+                    }
                 }
 
                 // @phpstan-ignore-next-line
@@ -2548,14 +2879,23 @@ class BotAiFfiService
                         self::LEGACY_BASE_FEATURE_DIM, self::LEGACY_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
                         self::V10_FEATURE_DIM => self::V10_MACRO_ACTION_DIM,
                         self::V11_FEATURE_DIM => self::V11_MACRO_ACTION_DIM,
+                        self::V12_FEATURE_DIM => self::V12_MACRO_ACTION_DIM,
                         default => self::MACRO_ACTION_DIM,
                     };
+                $detectedStrategyDim = self::$hasStrategyDimSymbol
+                    // @phpstan-ignore-next-line
+                    ? (int) self::$sharedFfi->bot_ai_strategy_dim()
+                    : ($detectedDim >= self::FEATURE_DIM ? self::STRATEGY_DIM : self::LEGACY_STRATEGY_DIM);
+                if (!in_array($detectedStrategyDim, [self::LEGACY_STRATEGY_DIM, self::STRATEGY_DIM], true)) {
+                    $detectedStrategyDim = self::LEGACY_STRATEGY_DIM;
+                }
 
                 $validLayouts = [
                     self::LEGACY_BASE_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
                     self::LEGACY_FEATURE_DIM => self::LEGACY_MACRO_ACTION_DIM,
                     self::V10_FEATURE_DIM => self::V10_MACRO_ACTION_DIM,
                     self::V11_FEATURE_DIM => self::V11_MACRO_ACTION_DIM,
+                    self::V12_FEATURE_DIM => self::V12_MACRO_ACTION_DIM,
                     self::FEATURE_DIM => self::MACRO_ACTION_DIM,
                 ];
                 if (!isset($validLayouts[$detectedDim]) || $validLayouts[$detectedDim] !== $detectedActionDim) {
@@ -2572,6 +2912,7 @@ class BotAiFfiService
                 self::$initializedModelSize = $size;
                 self::$loadedInputDim = $detectedDim;
                 self::$loadedActionDim = $detectedActionDim;
+                self::$loadedStrategyDim = $detectedStrategyDim;
             }
 
             return true;
@@ -2798,6 +3139,13 @@ class BotAiFfiService
                 ...array_slice($features, 0, self::V11_BASE_FEATURE_DIM),
                 ...array_slice($features, self::BASE_FEATURE_DIM, self::V11_MACRO_ACTION_DIM),
                 ...array_slice($features, self::BASE_FEATURE_DIM + self::MACRO_ACTION_DIM, self::V11_MACRO_ACTION_DIM),
+            ];
+        }
+        if ($targetDim === self::V12_FEATURE_DIM) {
+            return [
+                ...array_slice($features, 0, self::V12_BASE_FEATURE_DIM),
+                ...array_slice($features, self::BASE_FEATURE_DIM, self::V12_MACRO_ACTION_DIM),
+                ...array_slice($features, self::BASE_FEATURE_DIM + self::MACRO_ACTION_DIM, self::V12_MACRO_ACTION_DIM),
             ];
         }
 

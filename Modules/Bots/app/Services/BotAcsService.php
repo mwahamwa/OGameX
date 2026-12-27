@@ -89,8 +89,11 @@ class BotAcsService
         string $profile,
         callable|null $logger = null,
     ): void {
-        // Only RAIDER bots initiate ACS attacks
-        if (!in_array($profile, self::INITIATOR_PROFILES, true)) {
+        // Allow RAIDER bots OR bots driven by V14 AI strategy (acs_appetite / war_posture) to initiate ACS attacks
+        $aiStrat = resolve(BotAiFfiService::class)->getLastStrategy();
+        $aiAllowsAcs = ((float) ($aiStrat['acs_appetite'] ?? 0.5)) >= 0.72
+            || ((float) ($aiStrat['war_posture'] ?? 0.5)) >= 0.75;
+        if (!in_array($profile, self::INITIATOR_PROFILES, true) && !$aiAllowsAcs) {
             return;
         }
 

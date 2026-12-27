@@ -358,6 +358,10 @@ def _load_rust_ffi_predictor(onnx_path: str):
     ]
     lib.bot_ai_predict_v5.restype = ctypes.c_int32
 
+    has_strategy_dim = hasattr(lib, "bot_ai_strategy_dim")
+    if has_strategy_dim:
+        lib.bot_ai_strategy_dim.restype = ctypes.c_size_t
+
     rc = lib.bot_ai_init(os.path.abspath(onnx_path).encode("utf-8"))
     if rc != 0:
         raise RuntimeError(f"bot_ai_init failed with code {rc}")
@@ -365,6 +369,9 @@ def _load_rust_ffi_predictor(onnx_path: str):
     out_action_dim = int(lib.bot_ai_action_dim()) if has_action_dim else MACRO_ACTION_DIM
     if out_action_dim <= 0:
         out_action_dim = MACRO_ACTION_DIM
+    out_strat_dim = int(lib.bot_ai_strategy_dim()) if has_strategy_dim else (STRATEGY_DIM if expected_dim >= FEATURE_DIM else 4)
+    if out_strat_dim not in (4, 6):
+        out_strat_dim = 4
 
     def run_ffi(feats: list[float]) -> tuple[np.ndarray, float, float, np.ndarray]:
         vec = project_features(
@@ -377,7 +384,7 @@ def _load_rust_ffi_predictor(onnx_path: str):
         out_macro = (ctypes.c_float * out_action_dim)()
         out_raid = ctypes.c_float(0.0)
         out_batch = ctypes.c_float(0.5)
-        out_strat = (ctypes.c_float * STRATEGY_DIM)()
+        out_strat = (ctypes.c_float * out_strat_dim)()
         pred_rc = lib.bot_ai_predict_v5(
             in_arr,
             expected_dim,
@@ -386,7 +393,7 @@ def _load_rust_ffi_predictor(onnx_path: str):
             ctypes.byref(out_raid),
             ctypes.byref(out_batch),
             out_strat,
-            STRATEGY_DIM,
+            out_strat_dim,
         )
         if pred_rc != 0:
             raise RuntimeError(f"bot_ai_predict_v5 failed with code {pred_rc}")
@@ -394,7 +401,10 @@ def _load_rust_ffi_predictor(onnx_path: str):
         if len(raw_logits) < MACRO_ACTION_DIM:
             raw_logits.extend([-1000.0] * (MACRO_ACTION_DIM - len(raw_logits)))
         logits = np.asarray(raw_logits[:MACRO_ACTION_DIM], dtype=np.float32)
-        strat = np.asarray([float(out_strat[i]) for i in range(STRATEGY_DIM)], dtype=np.float32)
+        raw_strat = [float(out_strat[i]) for i in range(out_strat_dim)]
+        if len(raw_strat) < STRATEGY_DIM:
+            raw_strat.extend([0.5] * (STRATEGY_DIM - len(raw_strat)))
+        strat = np.asarray(raw_strat[:STRATEGY_DIM], dtype=np.float32)
         return logits, float(out_raid.value), float(out_batch.value), strat
 
     run_ffi.input_dim = expected_dim  # type: ignore[attr-defined]
@@ -430,11 +440,18 @@ def load_onnx_predictor(onnx_path: str):
                 logits = padded
             elif logits.shape[0] > MACRO_ACTION_DIM:
                 logits = logits[:MACRO_ACTION_DIM]
+            strat = strategy[0]
+            if strat.shape[0] < STRATEGY_DIM:
+                s_pad = np.full((STRATEGY_DIM,), 0.5, dtype=np.float32)
+                s_pad[: strat.shape[0]] = strat
+                strat = s_pad
+            elif strat.shape[0] > STRATEGY_DIM:
+                strat = strat[:STRATEGY_DIM]
             return (
                 logits,
                 float(raid_score[0, 0]),
                 float(batch_scale[0, 0]),
-                strategy[0],
+                strat,
             )
 
         run.input_dim = expected_dim  # type: ignore[attr-defined]
@@ -661,10 +678,10 @@ def eval_orion_probes(onnx_predict, n_planets: int = 24, horizon: int = 48, seed
 
 
 def eval_war_probes(onnx_predict, n_pairs: int = 12) -> dict[str, Any]:
-    """Compare WARRIOR-at-war vs TRADER-at-peace paired planets when building queue is busy (fleet vs defense vs save)."""
+    """Compare WARRIOR-at-war vs TRADER-at-peace paired planets when building queue is busy (fleet/ACS vs defense vs save)."""
     war_combat_prob: list[float] = []
     peace_combat_prob: list[float] = []
-    combat_idx = [30, 31, 32, 33, 34, 35, 36]
+    combat_idx = [30, 31, 32, 33, 34, 35, 36, 57, 59]
     for i in range(n_pairs):
         common = dict(
             profile=1 if i % 2 == 0 else 0,
@@ -678,10 +695,19 @@ def eval_war_probes(onnx_predict, n_pairs: int = 12) -> dict[str, Any]:
             max_fields=240,
             planet_count=6,
             cargos=80,
+            combat_ships=60,
             building_queue_fill=2,
             ias_lvl=2,
         )
-        st_war = SimPlanetState(**common, in_active_war=True, alliance_class=1)
+        st_war = SimPlanetState(
+            **common,
+            in_active_war=True,
+            alliance_class=1,
+            war_enemy_in_range=0.8,
+            war_enemy_fleet_ratio=0.6,
+            war_damage_balance=-0.2,
+            open_acs_union_available=(i % 3 == 0),
+        )
         st_peace = SimPlanetState(**common, in_active_war=False, alliance_class=2)
         for st, dst in ((st_war, war_combat_prob), (st_peace, peace_combat_prob)):
             logits, _, _, _ = onnx_predict(st.to_features())
@@ -698,6 +724,59 @@ def eval_war_probes(onnx_predict, n_pairs: int = 12) -> dict[str, Any]:
         "warrior_war_combat_prob": round(w_mean, 4),
         "trader_peace_combat_prob": round(p_mean, 4),
         "war_minus_peace_delta": round(w_mean - p_mean, 4),
+    }
+
+
+def eval_acs_probes(onnx_predict, n_pairs: int = 16) -> dict[str, Any]:
+    """Verify V14 acs_appetite & war_posture separation on strong war/ally-under-attack vs peacetime solo states."""
+    acs_high: list[float] = []
+    acs_low: list[float] = []
+    war_high: list[float] = []
+    war_low: list[float] = []
+    passed = 0
+    for i in range(n_pairs):
+        common = dict(
+            profile=i % 3,
+            sub_type=(i // 3) % 3,
+            metal=1_500_000.0,
+            crystal=1_000_000.0,
+            deut=500_000.0,
+            levels=[26, 23, 20, 28, 10, 11, 11, 10, 10, 8, 10, 3, 0],
+            techs={"astrophysics": 10, "combustion_drive": 8, "impulse_drive": 6, "hyperspace_drive": 5, "energy_technology": 12, "weapon_technology": 11, "shielding_technology": 11, "armor_technology": 11, "plasma_technology": 9},
+            solar_satellites=150,
+            max_fields=240,
+            planet_count=6,
+            cargos=120,
+            combat_ships=120,
+        )
+        st_hi = SimPlanetState(
+            **common,
+            in_active_war=True,
+            alliance_class=1,
+            war_enemy_in_range=0.85,
+            war_enemy_fleet_ratio=0.80,
+            ally_under_attack=(i % 2 == 0),
+            open_acs_union_available=(i % 2 == 1),
+            war_damage_balance=-0.25,
+        )
+        st_lo = SimPlanetState(**common, in_active_war=False, alliance_class=2)
+        _, _, _, s_hi = onnx_predict(st_hi.to_features())
+        _, _, _, s_lo = onnx_predict(st_lo.to_features())
+        a_hi = float(s_hi[4]) if len(s_hi) >= 6 else 0.5
+        a_lo = float(s_lo[4]) if len(s_lo) >= 6 else 0.5
+        w_hi = float(s_hi[5]) if len(s_hi) >= 6 else 0.5
+        w_lo = float(s_lo[5]) if len(s_lo) >= 6 else 0.5
+        acs_high.append(a_hi)
+        acs_low.append(a_lo)
+        war_high.append(w_hi)
+        war_low.append(w_lo)
+        if (a_hi - a_lo) >= 0.15 and (w_hi - w_lo) >= 0.25:
+            passed += 1
+    return {
+        "n_pairs": n_pairs,
+        "acs_delta": round(float(statistics.mean(acs_high)) - float(statistics.mean(acs_low)), 4),
+        "war_posture_delta": round(float(statistics.mean(war_high)) - float(statistics.mean(war_low)), 4),
+        "pass_pct": round(100.0 * passed / max(1, n_pairs), 1),
     }
 
 
@@ -870,6 +949,15 @@ def is_candidate_better(cand: dict[str, Any], base: dict[str, Any]) -> tuple[boo
         if int(orion_probes.get("unsafe_ias_violations", 0)) > 0:
             return False, f"orion_probes unsafe_ias_violations={orion_probes['unsafe_ias_violations']} > 0"
 
+    is_v14_native = int(cand.get("action_dim", 55)) >= 60
+    if is_v14_native:
+        war_probes = cand.get("war_probes")
+        if isinstance(war_probes, dict) and float(war_probes.get("war_minus_peace_delta", 0.0)) < 0.05:
+            return False, f"war_probes delta {war_probes.get('war_minus_peace_delta')} < +0.05"
+        acs_probes = cand.get("acs_probes")
+        if isinstance(acs_probes, dict) and float(acs_probes.get("pass_pct", 0.0)) < 90.0:
+            return False, f"acs_probes pass_pct {acs_probes.get('pass_pct')}% < 90%"
+
     parity = cand.get("rust_ffi_parity")
     if isinstance(parity, dict) and parity.get("checked") and not parity.get("passed"):
         return False, f"rust_ffi_parity failed (max_abs_diff={parity.get('max_abs_diff')})"
@@ -1038,6 +1126,7 @@ def evaluate_onnx_summary(
     lifeform_probes = eval_lifeform_probes(onnx_predict)
     orion_probes = eval_orion_probes(onnx_predict)
     war_probes = eval_war_probes(onnx_predict)
+    acs_probes = eval_acs_probes(onnx_predict)
     rust_ffi_parity = verify_rust_ffi_parity(onnx_path, onnx_predict)
 
     profiles: dict[str, dict[str, Any]] = {}
@@ -1072,6 +1161,7 @@ def evaluate_onnx_summary(
         "lifeform_probes": lifeform_probes,
         "orion_probes": orion_probes,
         "war_probes": war_probes,
+        "acs_probes": acs_probes,
         "rust_ffi_parity": rust_ffi_parity,
         "batch_mae": round(float(statistics.mean(batch_errs)), 4),
         "strat_mae": round(float(statistics.mean(strat_errs)), 4),
@@ -1160,7 +1250,8 @@ def main() -> int:
             return 1
 
         ok, reason = is_candidate_better(cand, base)
-        ver_tag = "V12" if int(cand.get("action_dim", 55)) >= 57 else "V11"
+        act_dim_c = int(cand.get("action_dim", 55))
+        ver_tag = "V14" if act_dim_c >= 60 else ("V12" if act_dim_c >= 57 else "V11")
         print(f"=== Tournoi OGame {ver_tag} ({args.episodes} empires x {args.horizon}h) — Ancien vs Nouveau ===")
         _print_french_scoreboard("Référence Math ROI", cand["roi_reference"])
         _print_french_scoreboard("Ancien modèle (Base)", base["masked"], base["raw"]["valid_action_pct"])
@@ -1183,6 +1274,12 @@ def main() -> int:
                 f"  Probes Guerre/Paix (12)  : flotte WARRIOR guerre={cand['war_probes']['warrior_war_combat_prob']:.3f} "
                 f"| TRADER paix={cand['war_probes']['trader_peace_combat_prob']:.3f} "
                 f"| delta={cand['war_probes']['war_minus_peace_delta']:+.3f}"
+            )
+        if "acs_probes" in cand:
+            print(
+                f"  Probes ACS/Posture (16)  : acs_delta={cand['acs_probes']['acs_delta']:+.3f} "
+                f"| war_posture_delta={cand['acs_probes']['war_posture_delta']:+.3f} "
+                f"| pass={cand['acs_probes']['pass_pct']}%"
             )
         print(
             f"  Parité Python <-> Rust   : checked={cand['rust_ffi_parity']['checked']} "

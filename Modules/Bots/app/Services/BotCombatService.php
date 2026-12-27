@@ -1052,13 +1052,16 @@ class BotCombatService
                         $phpRaidScore = $score;
 
                         if ($aiMode === 'autonomous') {
-                            // Use macro-derived fleet_aggression (raid queries have zero-padded [72..167] action signals)
-                            $aggression = (float) ($this->botAiFfiService->getLastStrategy()['fleet_aggression'] ?? 0.5);
-                            $vetoThreshold = -0.35 + ((1.0 - $aggression) * 0.45);
+                            // Use macro-derived fleet_aggression & V14 war_posture (raid queries zero-pad action signals)
+                            $lastStrategy = $this->botAiFfiService->getLastStrategy();
+                            $aggression = (float) ($lastStrategy['fleet_aggression'] ?? 0.5);
+                            $warPosture = (float) ($lastStrategy['war_posture'] ?? 0.5);
+                            $vetoThreshold = -0.35 + ((1.0 - $aggression) * 0.45) - ($isWarTarget ? ($warPosture * 0.15) : 0.0);
                             if (!$isPureFrigo && $aiRaidScore < $vetoThreshold) {
                                 continue;
                             }
-                            $score = max(1.0, ($aiRaidScore + 1.0) * 5000.0) * (log1p(max(0.0, $netProfit)) / max(1.0, $distance / 100.0));
+                            $warBoost = $isWarTarget ? (1.0 + (0.35 * $warPosture)) : 1.0;
+                            $score = max(1.0, ($aiRaidScore + 1.0) * 5000.0) * $warBoost * (log1p(max(0.0, $netProfit)) / max(1.0, $distance / 100.0));
                             if (config('bots.ai_shadow_log', true)) {
                                 $decisionJson = json_encode([
                                     'timestamp' => Date::now()->format('Y-m-d H:i:s'),
