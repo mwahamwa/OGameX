@@ -106,9 +106,18 @@ elif [ "$role" = "app" ]; then
         echo "APP_KEY is set to: $app_key"
     fi
 
-    # Compile rust modules only when the FFI library is missing or Rust sources are newer
+    # Compile rust modules only when a crate's FFI library is missing or that crate's own sources are newer
     chmod +x ./rust/compile.sh
-    if [ ! -f /var/www/storage/rust-libs/libbattle_engine_ffi.so ] || [ ! -f /var/www/storage/rust-libs/libbot_ai_ffi.so ] || [ -n "$(find /var/www/rust -maxdepth 3 \( -name '*.rs' -o -name 'Cargo.toml' \) -newer /var/www/storage/rust-libs/libbattle_engine_ffi.so 2>/dev/null)" ]; then
+    need_rust_build=0
+    if [ ! -f /var/www/storage/rust-libs/libbattle_engine_ffi.so ] \
+        || [ -n "$(find /var/www/rust/battle_engine_ffi -maxdepth 3 \( -name '*.rs' -o -name 'Cargo.toml' \) -newer /var/www/storage/rust-libs/libbattle_engine_ffi.so 2>/dev/null)" ]; then
+        need_rust_build=1
+    fi
+    if [ ! -f /var/www/storage/rust-libs/libbot_ai_ffi.so ] \
+        || [ -n "$(find /var/www/rust/bot_ai_ffi -maxdepth 3 \( -name '*.rs' -o -name 'Cargo.toml' \) -newer /var/www/storage/rust-libs/libbot_ai_ffi.so 2>/dev/null)" ]; then
+        need_rust_build=1
+    fi
+    if [ "$need_rust_build" -eq 1 ]; then
         ./rust/compile.sh
     fi
 
