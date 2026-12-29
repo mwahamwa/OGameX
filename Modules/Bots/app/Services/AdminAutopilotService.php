@@ -47,6 +47,7 @@ class AdminAutopilotService
         'recycler',
         'pathfinder',
         'solar_satellite',
+        'crawler',
     ];
 
     /** @var array<int, string> */
@@ -348,8 +349,13 @@ class AdminAutopilotService
                 }
                 $planetSavingMap[$planet->getPlanetId()] = $planetSaving;
 
-                // Re-optimize Fusion % / scrap redundant satellites and proactively reclaim obsolete solar_plant fields (0 DM)
+                // Queue missing Crawlers (up to usable cap, respecting savings), re-optimize Fusion % / 150% crawler overload,
+                // scrap redundant satellites, and proactively reclaim obsolete solar_plant fields (0 DM).
                 if (!$dryRun) {
+                    $savingForUpgrade = $planetSaving || isset($bunkerSaveReasonMap[$planet->getPlanetId()]);
+                    if ($this->botTurnService->ensureOptimalCrawlers($playerService, $planet, $savingForUpgrade, $logger)) {
+                        $executed++;
+                    }
                     $this->botTurnService->managePlanetEnergyAndPower($playerService, $planet, $logger);
                     $this->botTurnService->manageFullPlanetFields($playerService, $planet, $logger, false);
                 }

@@ -1059,6 +1059,9 @@ class BotTurnService
                 }
 
                 try {
+                    if (!$fleetsaved) {
+                        $this->ensureOptimalCrawlers($playerService, $planetService, $shouldSaveResources, $logger);
+                    }
                     $this->manageFullPlanetFields($playerService, $planetService, $logger);
                 } catch (Throwable $e) {
                     $this->logJson('PLANET_FIELD_RESCUE_ERROR', ['bot' => $bot->username, 'planet' => $planetName, 'profile' => $profile], $e);
@@ -2740,6 +2743,131 @@ class BotTurnService
             'deuterium' => $returnDeut,
             'fusion_level' => $fusionLevel,
         ]);
+    }
+
+    /**
+     * Proactively queues missing Crawlers up to the exact OGame usable cap when energy headroom
+     * (including throttled Fusion reserve) and shipyard/tech prerequisites allow it.
+     * Works for both autonomous AI bots and AdminAutopilotService; managePlanetEnergyAndPower()
+     * then automatically overloads Collector crawlers up to 150%.
+     */
+    public function ensureOptimalCrawlers(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        bool $shouldSaveResources = false,
+        callable|null $logger = null
+    ): bool {
+        if ($planetService->isMoon() || $shouldSaveResources) {
+            return false;
+        }
+
+        // Exact OGame crawler requirements: shipyard >= 5, combustion >= 4, armor >= 4, laser >= 4
+        if (
+            $planetService->getObjectLevel('shipyard') < 5
+            || $playerService->getResearchLevel('combustion_drive') < 4
+            || $playerService->getResearchLevel('armor_technology') < 4
+            || $playerService->getResearchLevel('laser_technology') < 4
+        ) {
+            return false;
+        }
+
+        $baseMaxUseful = ($planetService->getObjectLevel('metal_mine')
+            + $planetService->getObjectLevel('crystal_mine')
+            + $planetService->getObjectLevel('deuterium_synthesizer')) * 8;
+        if ($baseMaxUseful <= 0) {
+            return false;
+        }
+
+        $user = $playerService->getUser();
+        $characterClassService = app(CharacterClassService::class);
+        $maxUseful = (int) floor(
+            $baseMaxUseful * $characterClassService->getUsableCrawlersMultiplier($user, $playerService->hasGeologist())
+        );
+        if ($maxUseful <= 0) {
+            return false;
+        }
+
+        $crawlerObj = $this->objectService->getObjectByMachineName('crawler');
+        $unitQueueItems = $this->unitQueueService->retrieveQueueItems($planetService);
+        if (count($unitQueueItems) >= 3) {
+            return false;
+        }
+
+        $queuedCrawlers = 0;
+        foreach ($unitQueueItems as $qItem) {
+            if ((int) $qItem->object_id === $crawlerObj->id) {
+                $queuedCrawlers += max(0, (int) $qItem->object_amount - (int) $qItem->object_amount_progress);
+            }
+        }
+        // Avoid stacking duplicate crawler batches in the same queue
+        if ($queuedCrawlers > 0) {
+            return false;
+        }
+
+        $currentCrawlers = $planetService->getObjectAmount('crawler');
+        $missing = $maxUseful - $currentCrawlers;
+        if ($missing <= 0) {
+            return false;
+        }
+
+        $economySpeed = max(1, $this->resolveEconomySpeed());
+        $effectiveEnergy = $planetService->energy()->get() + self::computePotentialFusionReserve($planetService, $economySpeed);
+        $energyHeadroom = (int) floor($effectiveEnergy - 200);
+        if ($energyHeadroom < 50) {
+            return false;
+        }
+
+        $maxCrawlerPct = max(10, (int) floor($characterClassService->getMaxCrawlerOverload($user) / 10));
+        $isCollector = $maxCrawlerPct > 10;
+        // Prefer 100 energy/crawler headroom for Collector 150% overload, falling back to 50/crawler (100%) on younger planets
+        $maxByEnergy = $isCollector ? (int) floor($energyHeadroom / 100) : (int) floor($energyHeadroom / 50);
+        if ($maxByEnergy <= 0 && $isCollector) {
+            $maxByEnergy = (int) floor($energyHeadroom / 50);
+        }
+
+        $targetToAdd = min($missing, $maxByEnergy);
+        if ($targetToAdd <= 0) {
+            return false;
+        }
+
+        $costM = max(1.0, (float) $crawlerObj->price->resources->metal->get());
+        $costC = max(1.0, (float) $crawlerObj->price->resources->crystal->get());
+        $costD = max(1.0, (float) $crawlerObj->price->resources->deuterium->get());
+
+        // Spend up to 50% of liquid resources for Collector catching up (< 50% cap), 25% otherwise
+        $budgetFraction = ($isCollector && $currentCrawlers < (int) floor($maxUseful * 0.5)) ? 0.50 : 0.25;
+        $maxAff = min(
+            (int) floor(($planetService->metal()->get() * $budgetFraction) / $costM),
+            (int) floor(($planetService->crystal()->get() * $budgetFraction) / $costC),
+            (int) floor(($planetService->deuterium()->get() * $budgetFraction) / $costD)
+        );
+        $amount = min($targetToAdd, $maxAff, 500);
+        if ($amount < 5 && $amount < $targetToAdd) {
+            return false;
+        }
+        if ($amount <= 0) {
+            return false;
+        }
+
+        try {
+            $this->unitQueueService->add($planetService, $crawlerObj->id, $amount);
+            UnitQueueService::clearCache($planetService->getPlanetId());
+            if ($logger) {
+                $logger("   🚜 [Foreuses] +{$amount}x crawler ({$currentCrawlers}/{$maxUseful}) sur {$planetService->getPlanetName()}");
+            }
+            $this->logJson('BOT_ACTION_CRAWLER_BUILD', [
+                'bot' => $playerService->getUsername(),
+                'planet' => $planetService->getPlanetName(),
+                'amount' => $amount,
+                'current' => $currentCrawlers,
+                'max_useful' => $maxUseful,
+                'target_overload_pct' => $maxCrawlerPct * 10,
+            ]);
+
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     private function manageBotCrawlerEnergy(PlanetService $planetService, callable|null $logger = null): void

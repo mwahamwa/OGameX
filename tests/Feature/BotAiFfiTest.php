@@ -39,6 +39,7 @@ use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
 use OGame\Services\SettingsService;
+use OGame\Services\UnitQueueService;
 use ReflectionMethod;
 use RuntimeException;
 use Tests\IsolatedAccountTestCase;
@@ -2912,5 +2913,69 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $planet->reloadPlanet();
         $this->assertGreaterThan(0, $planet->getBuildingPercent('fusion_plant'), 'Fusion % must instantly ramp up on energy deficit.');
         $this->assertGreaterThanOrEqual(0, $planet->energy()->get(), 'Energy must be restored to >= 0 after Fusion ramp-up.');
+    }
+
+    public function test_collector_auto_builds_crawlers_and_overloads_to_150_percent(): void
+    {
+        $botTurnService = resolve(BotTurnService::class);
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $user = $playerService->getUser();
+        $user->character_class = 1; // Collector
+        $user->save();
+
+        $playerService->setResearchLevel('energy_technology', 18, false);
+        $playerService->setResearchLevel('combustion_drive', 6, false);
+        $playerService->setResearchLevel('armor_technology', 6, false);
+        $playerService->setResearchLevel('laser_technology', 6, true);
+
+        $planet = $playerService->planets->current();
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 25, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 22, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 20, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('fusion_plant')->id, 20, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 8, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 12, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_store')->id, 12, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 12, true);
+
+        Planet::where('id', $planet->getPlanetId())->update([
+            'metal' => 5_000_000,
+            'crystal' => 5_000_000,
+            'deuterium' => 2_000_000,
+            'crawler' => 0,
+            'crawler_percent' => 10,
+            'fusion_plant_percent' => 2, // Throttled to 20% — potential reserve must still unlock crawlers!
+        ]);
+        $planet->reloadPlanet();
+        $planet->updateResourceStorageStats(true);
+        $planet->updateResourceProductionStats(true);
+
+        // 1. Respects $shouldSaveResources = true (does not spend savings)
+        $this->assertFalse($botTurnService->ensureOptimalCrawlers($playerService, $planet, true));
+
+        // 2. Queues crawlers when not saving (up to 500 per batch, capped at maxUseful = (25+22+20)*8 = 536)
+        $this->assertTrue($botTurnService->ensureOptimalCrawlers($playerService, $planet, false));
+        $unitQueue = resolve(UnitQueueService::class)->retrieveQueueItems($planet);
+        $this->assertCount(1, $unitQueue);
+        $firstItem = $unitQueue->first();
+        $this->assertNotNull($firstItem);
+        $crawlerObj = ObjectService::getObjectByMachineName('crawler');
+        $this->assertSame($crawlerObj->id, (int) $firstItem->object_id);
+        $queuedAmt = (int) $firstItem->object_amount;
+        $this->assertGreaterThanOrEqual(300, $queuedAmt, 'Must queue crawlers up to exact 150%-overload energy headroom.');
+        $this->assertLessThanOrEqual(500, $queuedAmt);
+
+        // 3. Does not stack a duplicate crawler batch while one is already queued
+        $this->assertFalse($botTurnService->ensureOptimalCrawlers($playerService, $planet, false));
+
+        // 4. Once crawlers arrive on planet, managePlanetEnergyAndPower() ramps Fusion as needed and sets crawler_percent = 15 (150%)!
+        Planet::where('id', $planet->getPlanetId())->update(['crawler' => $queuedAmt, 'crawler_percent' => 10]);
+        $planet->reloadPlanet();
+        $planet->updateResourceProductionStats(true);
+
+        $botTurnService->managePlanetEnergyAndPower($playerService, $planet);
+        $planet->reloadPlanet();
+        $this->assertSame(15, $planet->getBuildingPercent('crawler'), 'Collector crawlers must automatically overload to 150%.');
+        $this->assertGreaterThanOrEqual(0, $planet->energy()->get(), 'Energy must stay non-negative after 150% crawler overload.');
     }
 }
