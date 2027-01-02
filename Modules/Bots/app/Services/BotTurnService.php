@@ -1539,7 +1539,19 @@ class BotTurnService
 
                         $hasFreeField = !$object->consumesPlanetField || (($planet->getBuildingCount() + $queuedCount) < $planet->getPlanetFieldMax());
                         $price = $this->objectService->getObjectPrice($decision->target, $planet);
-                        if ($hasFreeField && $planet->hasResources($price) && $this->objectService->objectRequirementsMetWithQueue($decision->target, $nextLevel, $planet)) {
+                        $useProductionEnergy = in_array($decision->target, ['terraformer', 'space_dock'], true);
+                        // If Terraformer/Space Dock needs more energy_max and Fusion is throttled, ramp Fusion % up to 100% first.
+                        if (
+                            $useProductionEnergy
+                            && $price->energy->get() > 0
+                            && $planet->energyProduction()->get() < $price->energy->get()
+                            && $planet->getObjectLevel('fusion_plant') > 0
+                            && $planet->getBuildingPercent('fusion_plant') < 10
+                        ) {
+                            $fusionObj = $this->objectService->getObjectByMachineName('fusion_plant');
+                            $planet->setBuildingPercent($fusionObj->id, 10, true);
+                        }
+                        if ($hasFreeField && $planet->hasResources($price, $useProductionEnergy) && $this->objectService->objectRequirementsMetWithQueue($decision->target, $nextLevel, $planet)) {
                             $this->buildingQueueService->add($planet, $object->id);
                             if ($logger) {
                                 $logger("      🏗️ Action exécutée : Construction de {$object->title} (Niv. {$nextLevel})");
@@ -2690,6 +2702,15 @@ class BotTurnService
             return;
         }
 
+        // Preserve solar satellites when planet is near field cap and satellites are needed for next Terraformer energy.
+        $freeFields = $planetService->getPlanetFieldMax() - $planetService->getBuildingCount();
+        if ($freeFields <= 3 && $planetService->getObjectLevel('nano_factory') >= 1) {
+            $nextTerraEnergy = (int) $this->objectService->getObjectPrice('terraformer', $planetService)->energy->get();
+            if ($nextTerraEnergy > $nonSatMaxEnergy) {
+                return;
+            }
+        }
+
         $satObj = $this->objectService->getObjectByMachineName('solar_satellite');
         $offerFraction = 0.35; // Base Scrap Merchant offer (0 Dark Matter spent)
         $metalPerUnit = (int) floor($satObj->price->resources->metal->get() * $offerFraction);
@@ -3072,6 +3093,25 @@ class BotTurnService
         $fusion100 = $fusionLevel > 0 ? self::computeFusionEnergyAt100($planetService, $fusionLevel, max(1, $this->resolveEconomySpeed())) : 0;
         $fusionDominatesAlone = $fusionLevel >= 8 && $fusion100 >= ((int) ceil($energyUsed * 1.2) + 500);
 
+        $economySpeed = max(1, $this->resolveEconomySpeed());
+        $nanoLevel = $planetService->getObjectLevel('nano_factory');
+        $energyTechLevel = $playerService->getResearchLevel('energy_technology');
+        $computerTechLevel = $playerService->getResearchLevel('computer_technology');
+
+        // Variant D rescue: proactively research Computer Tech 10 (for Nanites) or Energy Tech 12 (for Terraformer)
+        // as soon as a planet gets tight on fields (<= 3 free).
+        if ($remainingFields <= 3 && $planetService->getObjectLevel('research_lab') >= 1 && !$playerService->isResearching()) {
+            $rescueTech = null;
+            if ($nanoLevel < 1 && $computerTechLevel < 10) {
+                $rescueTech = 'computer_technology';
+            } elseif ($energyTechLevel < 12) {
+                $rescueTech = 'energy_technology';
+            }
+            if ($rescueTech !== null) {
+                $this->tryQueueDeadlockRescueResearch($playerService, $planetService, $rescueTech, $logger);
+            }
+        }
+
         if ($remainingFields > 1) {
             if (
                 $queuedCount < $maxQueueFill
@@ -3086,21 +3126,44 @@ class BotTurnService
             return;
         }
 
-        $hasTerraformerUnlocked = $planetService->getObjectLevel('nano_factory') >= 1
-            && $playerService->getResearchLevel('energy_technology') >= 12
-            && ($planetService->energy()->get() + self::computePotentialFusionReserve($planetService)) >= 0;
+        $terraPrice = $this->objectService->getObjectPrice('terraformer', $planetService);
+        $terraNeedCrystal = (float) $terraPrice->crystal->get();
+        $terraNeedDeut = (float) $terraPrice->deuterium->get();
+        $terraNeedEnergy = (float) $terraPrice->energy->get();
+        $energyProdAtFullFusion = (float) $planetService->energyProduction()->get()
+            + (float) self::computePotentialFusionReserve($planetService, $economySpeed);
 
-        // If 1 field is reserved and terraformer is unlocked, let normal build handle it
-        // (unless fusion >= 8 already makes solar_plant obsolete).
-        if ($remainingFields === 1 && $hasTerraformerUnlocked && $fusionLevel < 8) {
+        $terraBlockedByPrereq = $nanoLevel < 1 || $energyTechLevel < 12;
+        $terraNeedsCrystalCap = $terraNeedCrystal > $planetService->crystalStorage()->get();
+        $terraNeedsDeutCap = $terraNeedDeut > $planetService->deuteriumStorage()->get();
+        $terraBlockedByStorage = $terraNeedsCrystalCap || $terraNeedsDeutCap;
+        $terraBlockedByEnergy = !$terraBlockedByPrereq && $terraNeedEnergy > $energyProdAtFullFusion;
+        $terraformerActuallyUnblocked = !$terraBlockedByPrereq && !$terraBlockedByStorage && !$terraBlockedByEnergy;
+
+        // If 1 field is reserved and terraformer is genuinely buildable (prereqs, storage cap, and energy_max all met),
+        // let normal build handle it (unless fusion >= 8 already makes solar_plant obsolete).
+        if ($remainingFields === 1 && $terraformerActuallyUnblocked && $fusionLevel < 8) {
             return;
+        }
+
+        // Variant B rescue: Terraformer is unlocked and fits in storage, but needs more total energy_max.
+        // Build the missing Solar Satellites batch so Terraformer becomes buildable without demolishing buildings.
+        if (
+            $remainingFields === 1
+            && !$terraBlockedByPrereq
+            && !$terraBlockedByStorage
+            && $terraBlockedByEnergy
+            && $planetService->getObjectLevel('shipyard') >= 1
+        ) {
+            if ($this->tryQueueSolarSatellitesForTerraformer($playerService, $planetService, (int) ceil($terraNeedEnergy - $energyProdAtFullFusion), $logger)) {
+                return;
+            }
         }
 
         // 1. Purchase & activate Planet Fields item if Dark Matter reserve permits (keep >= 50k DM buffer)
         if ($allowDmFieldItems) {
             /** @var ItemService $itemService */
             $itemService = resolve(ItemService::class);
-            $economySpeed = max(1, $this->resolveEconomySpeed());
             $user = $playerService->getUser();
             foreach (['e103_planet_fields_gold', 'e102_planet_fields_silver', 'e101_planet_fields_bronze'] as $itemRef) {
                 $item = $itemService->getItemByRef($itemRef);
@@ -3151,8 +3214,171 @@ class BotTurnService
             return;
         }
 
+        $skipStorageNames = [];
+        if ($terraNeedsCrystalCap) {
+            $skipStorageNames[] = 'crystal_store';
+        }
+        if ($terraNeedsDeutCap) {
+            $skipStorageNames[] = 'deuterium_store';
+        }
+
         // 3. Reclaim fields from overbuilt storages when stored resources fit comfortably in level - 1
-        $this->tryDowngradeOverbuiltStorage($playerService, $planetService, $logger);
+        if ($this->tryDowngradeOverbuiltStorage($playerService, $planetService, $logger, false, $skipStorageNames)) {
+            return;
+        }
+
+        // 4. Emergency hard-deadlock escape (bots only, never unexpected on Admin Autopilot):
+        // Planet is stuck at <= 1 free field with Terraformer impossible (Nanites = 0, Energy Tech < 12,
+        // or Terraformer exceeds storage cap), and storages are 100% full precisely BECAUSE the planet is frozen.
+        $isHardDeadlock = $allowDmFieldItems && (
+            $remainingFields <= 0
+            || $terraBlockedByPrereq
+            || $terraBlockedByStorage
+        );
+        if (!$isHardDeadlock) {
+            return;
+        }
+
+        // 4a. Force-downgrade an overbuilt storage (even at 100% fill) to break the deadlock, skipping any bottleneck storage.
+        if ($this->tryDowngradeOverbuiltStorage($playerService, $planetService, $logger, true, $skipStorageNames)) {
+            return;
+        }
+
+        // 4b. Final fallback: downgrade 1 level of a non-essential surplus building so Nanites/Terraformer can proceed.
+        $this->tryEmergencyDeadlockBuildingDowngrade($playerService, $planetService, $logger);
+    }
+
+    private function tryQueueDeadlockRescueResearch(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        string $techName,
+        callable|null $logger = null
+    ): bool {
+        try {
+            $techObj = $this->objectService->getObjectByMachineName($techName);
+            $price = $this->objectService->getObjectPrice($techName, $planetService);
+            if (
+                $planetService->hasResources($price)
+                && $this->objectService->objectRequirementsMet($techName, $planetService)
+            ) {
+                $this->researchQueueService->add($playerService, $planetService, $techObj->id);
+                if ($logger) {
+                    $logger("   🔬 [Déblocage Cases] Recherche prioritaire {$techName} lancée sur {$planetService->getPlanetName()}");
+                }
+                $this->logJson('BOT_ACTION_RESEARCH_DEADLOCK_RESCUE', [
+                    'bot' => $playerService->getUsername(),
+                    'planet' => $planetService->getPlanetName(),
+                    'research' => $techName,
+                    'target_level' => $playerService->getResearchLevel($techName) + 1,
+                ]);
+
+                return true;
+            }
+        } catch (Throwable) {
+            // Non-blocking
+        }
+
+        return false;
+    }
+
+    private function tryQueueSolarSatellitesForTerraformer(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        int $missingEnergy,
+        callable|null $logger = null
+    ): bool {
+        if ($missingEnergy <= 0) {
+            return false;
+        }
+
+        $satObj = $this->objectService->getObjectByMachineName('solar_satellite');
+        if (!$this->objectService->objectRequirementsMet('solar_satellite', $planetService)) {
+            return false;
+        }
+
+        $unitQueueItems = $this->unitQueueService->retrieveQueueItems($planetService);
+        if (count($unitQueueItems) >= 3) {
+            return false;
+        }
+        foreach ($unitQueueItems as $qItem) {
+            if ((int) $qItem->object_id === $satObj->id) {
+                return false;
+            }
+        }
+
+        try {
+            $satEnergy = max(1, (int) $planetService->getObjectProduction('solar_satellite', 1, true)->energy->get());
+        } catch (Throwable) {
+            $satEnergy = max(1, (int) floor(($planetService->getPlanetTempMax() + 140) / 6));
+        }
+
+        $satsNeeded = (int) ceil($missingEnergy / $satEnergy) + 5;
+        $costC = max(1.0, (float) $satObj->price->resources->crystal->get());
+        $costD = max(1.0, (float) $satObj->price->resources->deuterium->get());
+        $maxAff = min(
+            (int) floor($planetService->crystal()->get() / $costC),
+            (int) floor($planetService->deuterium()->get() / $costD)
+        );
+        $amount = min($satsNeeded, $maxAff, 5000);
+        if ($amount <= 0) {
+            return false;
+        }
+
+        try {
+            $this->unitQueueService->add($planetService, $satObj->id, $amount);
+            UnitQueueService::clearCache($planetService->getPlanetId());
+            if ($logger) {
+                $logger("   🛰️ [Déblocage Terraformeur] +{$amount}x solar_satellite (manque {$missingEnergy} énergie) sur {$planetService->getPlanetName()}");
+            }
+            $this->logJson('BOT_ACTION_TERRAFORMER_SATELLITES', [
+                'bot' => $playerService->getUsername(),
+                'planet' => $planetService->getPlanetName(),
+                'amount' => $amount,
+                'missing_energy' => $missingEnergy,
+                'terra_level' => $planetService->getObjectLevel('terraformer') + 1,
+            ]);
+
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    private function tryEmergencyDeadlockBuildingDowngrade(
+        PlayerService $playerService,
+        PlanetService $planetService,
+        callable|null $logger = null
+    ): bool {
+        $unitQueueBusy = count($this->unitQueueService->retrieveQueueItems($planetService)) > 0;
+        $isResearching = $playerService->isResearching();
+
+        $fallbacks = [
+            ['name' => 'alliance_depot', 'min' => 0, 'allowed' => true],
+            [
+                'name' => 'missile_silo',
+                'min' => 0,
+                'allowed' => $planetService->getObjectAmount('interplanetary_missile') === 0
+                    && $planetService->getObjectAmount('anti_ballistic_missile') === 0,
+            ],
+            ['name' => 'research_lab', 'min' => 10, 'allowed' => !$isResearching],
+            ['name' => 'robot_factory', 'min' => 10, 'allowed' => true],
+            ['name' => 'shipyard', 'min' => 8, 'allowed' => !$unitQueueBusy],
+        ];
+
+        foreach ($fallbacks as $entry) {
+            if (!$entry['allowed']) {
+                continue;
+            }
+            $curLvl = $planetService->getObjectLevel($entry['name']);
+            if ($curLvl <= $entry['min']) {
+                continue;
+            }
+            if ($this->tryQueueBuildingDowngrade($playerService, $planetService, $entry['name'], $curLvl, $logger)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -3192,12 +3418,17 @@ class BotTurnService
     }
 
     /**
-     * Safely step down overbuilt resource storages above floor levels without overflowing current stockpiles.
+     * Safely step down overbuilt resource storages above floor levels without overflowing current stockpiles
+     * (or forcefully in emergency field-deadlock mode when a frozen planet is stuck at 100% storage).
+     *
+     * @param array<int, string> $skipStorageNames
      */
     private function tryDowngradeOverbuiltStorage(
         PlayerService $playerService,
         PlanetService $planetService,
-        callable|null $logger = null
+        callable|null $logger = null,
+        bool $forceEmergency = false,
+        array $skipStorageNames = []
     ): bool {
         $metalMineLvl = $planetService->getObjectLevel('metal_mine');
         $crystalMineLvl = $planetService->getObjectLevel('crystal_mine');
@@ -3209,19 +3440,19 @@ class BotTurnService
         $candidates = [
             [
                 'name' => 'metal_store',
-                'floor' => 12,
+                'floor' => $forceEmergency ? 10 : 12,
                 'amount' => max((float) $planetService->metal()->get(), $nextMetalMineMetal),
                 'level' => $planetService->getObjectLevel('metal_store'),
             ],
             [
                 'name' => 'crystal_store',
-                'floor' => 11,
+                'floor' => $forceEmergency ? 10 : 11,
                 'amount' => max((float) $planetService->crystal()->get(), $nextCrystalMineCrystal),
                 'level' => $planetService->getObjectLevel('crystal_store'),
             ],
             [
                 'name' => 'deuterium_store',
-                'floor' => 10,
+                'floor' => $forceEmergency ? 8 : 10,
                 'amount' => max((float) $planetService->deuterium()->get(), $nextDeutMineDeut),
                 'level' => $planetService->getObjectLevel('deuterium_store'),
             ],
@@ -3230,8 +3461,17 @@ class BotTurnService
         usort($candidates, static fn (array $a, array $b): int => $b['level'] <=> $a['level']);
 
         foreach ($candidates as $entry) {
+            if (in_array($entry['name'], $skipStorageNames, true)) {
+                continue;
+            }
             $curLvl = $entry['level'];
             if ($curLvl <= $entry['floor']) {
+                continue;
+            }
+            if ($forceEmergency) {
+                if ($this->tryQueueBuildingDowngrade($playerService, $planetService, $entry['name'], $curLvl, $logger)) {
+                    return true;
+                }
                 continue;
             }
             $postCap = 5000.0 * floor(2.5 * exp(20.0 * ($curLvl - 1) / 33.0));
@@ -3250,7 +3490,7 @@ class BotTurnService
         int $currentLevel,
         callable|null $logger = null
     ): bool {
-        if ($currentLevel <= 0) {
+        if ($currentLevel <= 0 || !ObjectService::canDowngradeBuilding($machineName, $planetService)) {
             return false;
         }
 

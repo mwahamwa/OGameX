@@ -38,6 +38,7 @@ use OGame\Services\LifeformService;
 use OGame\Services\ObjectService;
 use OGame\Services\PlanetService;
 use OGame\Services\PlayerService;
+use OGame\Services\ResearchQueueService;
 use OGame\Services\SettingsService;
 use OGame\Services\UnitQueueService;
 use ReflectionMethod;
@@ -2977,5 +2978,162 @@ class BotAiFfiTest extends IsolatedAccountTestCase
         $planet->reloadPlanet();
         $this->assertSame(15, $planet->getBuildingPercent('crawler'), 'Collector crawlers must automatically overload to 150%.');
         $this->assertGreaterThanOrEqual(0, $planet->energy()->get(), 'Energy must stay non-negative after 150% crawler overload.');
+    }
+
+    public function test_field_deadlock_krypton_pattern_forces_storage_demolition_and_reserves_nano_fields(): void
+    {
+        $botTurnService = resolve(BotTurnService::class);
+        $ffiService = resolve(BotAiFfiService::class);
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $playerService->setResearchLevel('energy_technology', 12, false);
+        $playerService->setResearchLevel('computer_technology', 12, true);
+
+        $planet = $playerService->planets->current();
+        // Exact Krypton_Unit_23 deadlock: 162/163 fields (1 free), Nan=0, Ship=0, Sol=27, Fus=0, Stor=17/11/8, 100% full
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 32, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 27, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 16, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('solar_plant')->id, 27, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('robot_factory')->id, 12, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('research_lab')->id, 12, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 17, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_store')->id, 11, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 8, true);
+
+        Planet::where('id', $planet->getPlanetId())->update([
+            'field_max' => 163,
+            'metal' => 372_785_000,
+            'crystal' => 9_820_000,
+            'deuterium' => 1_590_000,
+        ]);
+        $planet->reloadPlanet();
+        $planet->updateResourceStorageStats(true);
+        $planet->updateResourceProductionStats(true);
+
+        // 1. Admin Autopilot mode (allowDmFieldItems=false) must NOT force-demolish full storages
+        $botTurnService->manageFullPlanetFields($playerService, $planet, null, false);
+        $this->assertSame(0, resolve(BuildingQueueService::class)->retrieveQueue($planet)->count());
+
+        // 2. Autonomous bot mode (allowDmFieldItems=true) MUST force-demolish metal_store 17 -> 16 even at 100% fill
+        $botTurnService->manageFullPlanetFields($playerService, $planet, null, true);
+        $queue = resolve(BuildingQueueService::class)->retrieveQueue($planet);
+        $this->assertSame(1, $queue->count(), 'Hard deadlock at 1 free field + Nan=0 must force-downgrade overbuilt storage.');
+        $this->assertSame('metal_store', $queue->queue[0]->object->machine_name);
+        $this->assertSame(16, $queue->queue[0]->level_target);
+
+        // 3. Once a field is freed (161/163, 2 free) with Nan=0, preventive guard blocks mines/storages and keeps nano_factory legal
+        resolve(BuildingQueueService::class)->cancel($planet, $queue->queue[0]->id, $queue->queue[0]->object->id);
+        BuildingQueueService::clearCache($planet->getPlanetId());
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 16, true);
+        $planet->reloadPlanet();
+        BotAiFfiService::clearCache();
+
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'Krypton_Unit_23',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_SCIENTIST,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['energy_technology' => 12, 'computer_technology' => 12],
+            characterClass: 3,
+            subType: BotTurnService::SUBTYPE_DEFENSIVE,
+        );
+        $signals = $ffiService->computeActionSignals($context);
+        $this->assertSame(1.0, $signals['legal'][11], 'nano_factory must be legal once field is freed.');
+        $this->assertSame(0.0, $signals['legal'][0], 'metal_mine must be blocked when <=4 fields remain without Nanites.');
+        $this->assertSame(0.0, $signals['legal'][5], 'metal_store must be blocked when <=4 fields remain without Nanites.');
+    }
+
+    public function test_terraformer_energy_max_fusion_rampup_and_solar_satellites_rescue(): void
+    {
+        $botTurnService = resolve(BotTurnService::class);
+        $ffiService = resolve(BotAiFfiService::class);
+        $playerService = resolve(PlayerService::class, ['player_id' => $this->currentUserId]);
+        $playerService->setResearchLevel('energy_technology', 18, false);
+        $playerService->setResearchLevel('computer_technology', 12, true);
+
+        $planet = $playerService->planets->current();
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_mine')->id, 25, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_mine')->id, 22, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_synthesizer')->id, 20, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('fusion_plant')->id, 18, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('robot_factory')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('nano_factory')->id, 2, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('shipyard')->id, 6, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('research_lab')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('metal_store')->id, 15, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('crystal_store')->id, 15, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('deuterium_store')->id, 15, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('terraformer')->id, 4, true);
+
+        // Total buildings = 25+22+20+18+10+2+6+10+15+15+15+4 = 162. With Terra=4 (+22 fields), field_max=141 -> max=163 (free=1)
+        Planet::where('id', $planet->getPlanetId())->update([
+            'field_max' => 141,
+            'temp_max' => 40,
+            'metal' => 50_000_000,
+            'crystal' => 50_000_000,
+            'deuterium' => 50_000_000,
+            'fusion_plant_percent' => 1, // Throttled to 10%: current energy_max < T5 (16k), but Fusion@100% covers it!
+        ]);
+        $planet->reloadPlanet();
+        $planet->updateResourceStorageStats(true);
+        $planet->updateResourceProductionStats(true);
+
+        // 1. Terraformer 5 (needs 16,000 total energy_max) must be LEGAL when throttled Fusion@100% covers it
+        BotAiFfiService::clearCache();
+        $context = new BotContext(
+            botId: $this->currentUserId,
+            botName: 'TerraBot',
+            planetId: $planet->getPlanetId(),
+            planetName: $planet->getPlanetName(),
+            profile: BotTurnService::PROFILE_MINER,
+            playerService: $playerService,
+            planetService: $planet,
+            researches: ['energy_technology' => 18, 'computer_technology' => 12],
+            characterClass: 1,
+            subType: BotTurnService::SUBTYPE_BALANCED,
+        );
+        $signals = $ffiService->computeActionSignals($context);
+        $this->assertSame(1.0, $signals['legal'][12], 'Terraformer must check total energyProduction + throttled Fusion reserve.');
+
+        // 2. Variant B: When next Terraformer genuinely exceeds Fusion@100% (T7 needs 64k, Fusion 10 @100% ~12k),
+        //    manageFullPlanetFields must queue solar_satellite batch, and Scrap Merchant must NOT scrap them.
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('fusion_plant')->id, 10, false);
+        $planet->setObjectLevel(ObjectService::getObjectByMachineName('terraformer')->id, 6, true);
+        // Total buildings = 156, Terra=6 (+33 fields) -> field_max=124 => max=157 (free=1)
+        Planet::where('id', $planet->getPlanetId())->update([
+            'field_max' => 124,
+            'fusion_plant_percent' => 10,
+        ]);
+        $planet->reloadPlanet();
+        $planet->updateResourceProductionStats(true);
+
+        $botTurnService->manageFullPlanetFields($playerService, $planet, null, false);
+        $unitQueue = resolve(UnitQueueService::class)->retrieveQueueItems($planet);
+        $this->assertCount(1, $unitQueue, 'Energy-blocked Terraformer must queue missing solar_satellites.');
+        $satObj = ObjectService::getObjectByMachineName('solar_satellite');
+        $firstUnit = $unitQueue->first();
+        $this->assertNotNull($firstUnit);
+        $this->assertSame($satObj->id, (int) $firstUnit->object_id);
+        $this->assertGreaterThan(100, (int) $firstUnit->object_amount);
+
+        // Verify Scrap Merchant preserves satellites needed for next Terraformer
+        Planet::where('id', $planet->getPlanetId())->update(['solar_satellite' => 2500]);
+        $planet->reloadPlanet();
+        $planet->updateResourceProductionStats(true);
+        $botTurnService->managePlanetEnergyAndPower($playerService, $planet);
+        $planet->reloadPlanet();
+        $this->assertSame(2500, $planet->getObjectAmount('solar_satellite'), 'Satellites required for Terraformer must not be scrapped.');
+
+        // 3. Variant D: Energy Tech < 12 with <= 3 free fields triggers priority energy_technology rescue research
+        $playerService->setResearchLevel('energy_technology', 11, true);
+        $botTurnService->manageFullPlanetFields($playerService, $planet, null, false);
+        $resQueue = resolve(ResearchQueueService::class)->retrieveQueueItemsForPlayer($playerService);
+        $this->assertCount(1, $resQueue, 'Tight planet with Energy Tech < 12 must auto-queue energy_technology.');
+        $firstRes = $resQueue->first();
+        $this->assertNotNull($firstRes);
+        $this->assertSame(ObjectService::getObjectByMachineName('energy_technology')->id, (int) $firstRes->object_id);
     }
 }

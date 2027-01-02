@@ -1876,7 +1876,10 @@ class BotAiFfiService
 
                 $nextLevel = (int) ($planetModel->{$machineName} ?? 0) + 1;
                 [$cm, $cc, $cd, $ce] = $this->computeActionPriceFast($machineName, $nextLevel);
-                $hasRes = $this->hasResourcesFast($metalAmt, $crystalAmt, $deutAmt, $energy, $cm, $cc, $cd, $ce);
+                $energyForCheck = in_array($machineName, ['terraformer', 'space_dock'], true)
+                    ? ((float) $planet->energyProduction()->get() + (float) $potentialFusionReserve)
+                    : $energy;
+                $hasRes = $this->hasResourcesFast($metalAmt, $crystalAmt, $deutAmt, $energyForCheck, $cm, $cc, $cd, $ce);
                 if ($hasRes) {
                     $affordable[$bIdx] = true;
                 }
@@ -3043,6 +3046,18 @@ class BotAiFfiService
         $nanoLevel = (int) ($planetModel->nano_factory ?? 0);
         $fusionLevel = (int) ($planetModel->fusion_plant ?? 0);
 
+        // Preventive anti-deadlock guard: never let a planet consume its final <= 4 fields
+        // without unlocking nano_factory >= 1 (prerequisite for Terraformer).
+        if (!$isMoon && $remainingFields <= 4 && $nanoLevel < 1) {
+            $isNanoPrereq = ($machineName === 'robot_factory' && $robotLevel < 10)
+                || $machineName === 'nano_factory'
+                || $machineName === 'terraformer'
+                || ($hasEnergyEmergency && in_array($machineName, ['solar_plant', 'fusion_plant'], true));
+            if (!$isNanoPrereq) {
+                return false;
+            }
+        }
+
         if (in_array($machineName, ['metal_mine', 'crystal_mine', 'deuterium_synthesizer'], true)) {
             if ($hasEnergyEmergency) {
                 return false;
@@ -3078,14 +3093,33 @@ class BotAiFfiService
                 default => $deutRatio,
             };
             $storageCap = self::getStorageLevelCap($econLvl);
-            if ($curLvl >= $storageCap) {
-                return false;
+            // Allow upgrading crystal/deuterium storage above normal cap/fill ratio when
+            // the planet is near full and the next Terraformer exceeds current storage capacity.
+            $neededForTerraformer = false;
+            if (
+                !$isMoon
+                && $remainingFields >= 2
+                && $freeFields <= 10
+                && $nanoLevel >= 1
+                && $context->getResearchLevel('energy_technology') >= 12
+                && in_array($machineName, ['crystal_store', 'deuterium_store'], true)
+                && $curLvl < 26
+            ) {
+                $nextTerraLvl = (int) ($planetModel->terraformer ?? 0) + 1;
+                [, $terraC, $terraD] = $this->computeActionPriceFast('terraformer', $nextTerraLvl);
+                $neededForTerraformer = ($machineName === 'crystal_store' && $terraC > $context->getCrystalStorage())
+                    || ($machineName === 'deuterium_store' && $terraD > $context->getDeuteriumStorage());
             }
-            if ($curLvl >= 1 && $ratio < 0.72) {
-                return false;
-            }
-            if (!$isMoon && $remainingFields <= 3 && $curLvl >= 10 && $ratio < 0.92) {
-                return false;
+            if (!$neededForTerraformer) {
+                if ($curLvl >= $storageCap) {
+                    return false;
+                }
+                if ($curLvl >= 1 && $ratio < 0.72) {
+                    return false;
+                }
+                if (!$isMoon && $remainingFields <= 3 && $curLvl >= 10 && $ratio < 0.92) {
+                    return false;
+                }
             }
         } elseif ($machineName === 'nano_factory') {
             if ($robotLevel < 10 || $context->getResearchLevel('computer_technology') < 10) {
